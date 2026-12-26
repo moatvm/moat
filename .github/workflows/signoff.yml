@@ -1,0 +1,31 @@
+# Checks that all commits of a pull request are signed off (CONTRIBUTING.md, "Sign your work"; docs/ci.md).
+#
+# The rules of the moatvm organization at the top of ci.yml hold here, too.
+name: Sign-off
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: signoff-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  signoff:
+    name: All commits are signed off
+    # Our own runner, except for a pull request from a fork: that code never runs there (docs/ci.md).
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-26.04"' || '["self-hosted", "moat"]') }}
+    timeout-minutes: 5
+    steps:
+      # GitHub's merge of the pull request into its base, with the history of both.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The first parent of that merge is the base, the second is the head of the pull request.
+      - name: Check the sign-offs
+        run: .github/scripts/check-signoff.sh HEAD^1 HEAD^2
