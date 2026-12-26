@@ -1,4 +1,4 @@
-//! The host's client against the guest's server, over a Unix socket instead of vsock and without a VM.
+//! The host's client against the guest's server, over socket pairs instead of vsock and without a VM.
 //!
 //! What needs to be PID 1 (mounts, network, vsock, the end of the VM) is tested in `microvm.rs`.
 #![cfg(target_os = "linux")]
@@ -7,8 +7,8 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
@@ -30,7 +30,8 @@ const OK: Exit = Exit { code: 0, signal: None };
 
 struct Shared {
     dir: PathBuf,
-    socket: PathBuf,
+    /// Takes the guest's end of a new connection.
+    connections: Mutex<Sender<UnixStream>>,
     shutdowns: Mutex<Receiver<Duration>>,
 }
 
@@ -38,11 +39,11 @@ struct Shared {
 static SHARED: LazyLock<Shared> = LazyLock::new(|| {
     // As for PID 1, orphans end up here.
     prctl::set_child_subreaper(true).expect("subreaper");
-    let dir = std::env::temp_dir().join(format!("moat-init-guest-{}", std::process::id()));
+    // In the target directory, and always the same one: nothing piles up.
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("moat-init-guest");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("mkdir");
-    let socket = dir.join("socket");
-    let listener = UnixListener::bind(&socket).expect("listen");
+    let (connections, accept) = mpsc::channel();
     let (sender, shutdowns): (Sender<Duration>, _) = mpsc::channel();
     let sender = Mutex::new(sender);
     let server = Arc::new(Server {
@@ -52,16 +53,22 @@ static SHARED: LazyLock<Shared> = LazyLock::new(|| {
         ready_us: 2,
         shutdown: Box::new(move |grace| sender.lock().expect("lock").send(grace).expect("send")),
     });
-    thread::spawn(move || server.run(|| listener.accept().map(|(stream, _)| stream)));
+    thread::spawn(move || server.run(|| accept.recv().map_err(io::Error::other)));
     Shared {
         dir,
-        socket,
+        connections: Mutex::new(connections),
         shutdowns: Mutex::new(shutdowns),
     }
 });
 
+fn connect() -> UnixStream {
+    let (host, guest) = UnixStream::pair().expect("pair");
+    SHARED.connections.lock().expect("lock").send(guest).expect("send");
+    host
+}
+
 fn guest() -> Guest<impl Dial> {
-    Guest::new(|_| UnixStream::connect(&SHARED.socket))
+    Guest::new(|_| Ok(connect()))
 }
 
 fn sh(script: &str) -> Exec {
@@ -405,7 +412,7 @@ fn files_there_and_back() {
 #[test]
 fn a_broken_upload_leaves_nothing() {
     let dir = SHARED.dir.join("broken");
-    let stream = UnixStream::connect(&SHARED.socket).expect("connect");
+    let stream = connect();
     let request = Request::PutFile {
         path: dir.join("file").to_str().expect("UTF-8").to_owned(),
         mode: 0o600,
@@ -512,7 +519,7 @@ fn nonsense_does_not_stop_the_server() {
         b"\x01\0\0\0\x02{}",
         b"\x03\0\0\0\x01x",
     ] {
-        let mut stream = UnixStream::connect(&SHARED.socket).expect("connect");
+        let mut stream = connect();
         stream.write_all(bytes).expect("write");
         stream.shutdown(std::net::Shutdown::Write).expect("finish");
         let _ = stream.read_to_end(&mut Vec::new());

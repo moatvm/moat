@@ -32,7 +32,8 @@ fn artifact(name: &str) -> PathBuf {
 
 /// A directory for all tests, with a root file system that each VM gets a copy of.
 static DIR: LazyLock<PathBuf> = LazyLock::new(|| {
-    let dir = env::temp_dir().join(format!("moat-init-vm-{}", std::process::id()));
+    // In the target directory, and always the same one: nothing piles up.
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("moat-init-vm");
     let _ = fs::remove_dir_all(&dir);
     let root = dir.join("root");
     // No /proc, /sys, /tmp, /run: init has to make them. /dev is where the kernel mounts devtmpfs.

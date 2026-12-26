@@ -91,7 +91,7 @@ reboots: with `reboot=k` on the kernel command line that ends Firecracker. If th
 
 ## Tests
 
-`make check` runs the server against the host's client over a Unix socket, without a VM and without root
+`make check` runs the server against the host's client over socket pairs, without a VM and without root
 (`tests/guest.rs`).
 
 `make test-init-vm` boots it as PID 1 in Firecracker (`tests/microvm.rs`): what the guest looks like, that programs in
