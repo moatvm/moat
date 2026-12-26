@@ -21,7 +21,7 @@ rustix = { version = "1.1", features = ["event", "fs", "net", "process", "thread
 
 [dev-dependencies]
 # The tests boot a real image.
-moatvm-rootfs = { path = "../moatvm-rootfs" }
+moatvm-rootfs.workspace = true
 
 [lints]
 workspace = true

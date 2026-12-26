@@ -24,6 +24,29 @@ const TIME: &[BorrowedFormatItem<'_>] =
 #[serde(tag = "event", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Event<'a> {
+    /// The session starts. Always the first event.
+    Session {
+        /// Its name, which is also in the name of the branch.
+        name: &'a str,
+        /// The digest of the image.
+        image: &'a str,
+        /// The commit the agent starts from.
+        base: &'a str,
+        /// What applies to requests no rule and no preset is about: `deny`, `ask` or `allow`.
+        mode: &'a str,
+        presets: &'a [&'a str],
+        /// How many rules of the user there are.
+        rules: usize,
+    },
+    /// The session has ended.
+    End {
+        /// The exit code of the agent, as the guest says. `None` if it did not get that far.
+        exit: Option<u8>,
+        /// The branch with the result. `None` if there is nothing new.
+        branch: Option<&'a str>,
+        /// The commit the branch points to.
+        commit: Option<&'a str>,
+    },
     /// The resolver answered a query.
     Dns {
         name: &'a str,

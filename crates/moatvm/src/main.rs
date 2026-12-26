@@ -4,12 +4,10 @@ use std::io;
 use std::process::ExitCode;
 
 mod cli;
+mod run;
 
 fn main() -> ExitCode {
-    let code = cli::run(
-        std::env::args_os().skip(1),
-        &mut io::stdout().lock(),
-        &mut io::stderr().lock(),
-    );
+    // Not locked: during a session other threads write to these streams as well.
+    let code = cli::run(std::env::args_os().skip(1), &mut io::stdout(), &mut io::stderr());
     ExitCode::from(code)
 }

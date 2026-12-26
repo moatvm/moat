@@ -1,0 +1,500 @@
+//! The way of a repository into the guest and back, with the real `moat-init` server but without a VM: the guest is this
+//! machine. The second half plays the attacker, who may write anything into the bundle.
+
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::{Arc, LazyLock};
+
+use moatvm_init::processes::Processes;
+use moatvm_init::serve::Server;
+use rustix::process::{getegid, geteuid};
+
+use super::*;
+
+/// Where the guest's server listens, in the process that [`GUEST`] starts.
+const SOCKET: &str = "MOAT_TEST_GUEST_SOCKET";
+
+/// One server for all tests. It collects every child of its process, so it needs one of its own.
+static GUEST: LazyLock<PathBuf> = LazyLock::new(|| {
+    let socket = std::env::temp_dir().join(format!("moat-workspace-guest-{}.sock", std::process::id()));
+    let _ = fs::remove_file(&socket);
+    let child = Command::new(std::env::current_exe().expect("this program"))
+        .args(["--exact", "--ignored", "workspace::tests::guest_process"])
+        .env(SOCKET, &socket)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("start the guest");
+    // Its standard input stays open as long as this process lives.
+    std::mem::forget(child);
+    while !socket.exists() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    socket
+});
+
+#[test]
+#[ignore = "not a test, but the guest of the others"]
+fn guest_process() {
+    let Some(socket) = std::env::var_os(SOCKET) else {
+        return;
+    };
+    let server = Arc::new(Server {
+        processes: Processes::new().expect("reaper"),
+        hostname: "vm".to_owned(),
+        started_us: 1,
+        ready_us: 2,
+        shutdown: Box::new(|_| {}),
+    });
+    let listener = UnixListener::bind(&socket).expect("listen");
+    std::thread::spawn(move || server.run(|| Ok(listener.accept()?.0)));
+    let _ = io::stdin().read_to_end(&mut Vec::new());
+    let _ = fs::remove_file(&socket);
+}
+
+/// The guest of the tests, also for other modules.
+pub(crate) fn guest() -> Guest<impl Dial + Send + Sync + 'static> {
+    Guest::new(|_| UnixStream::connect(&*GUEST))
+}
+
+/// A directory with the user's repository, the place of the guest's workspace, and one for the import.
+struct Setup {
+    dir: PathBuf,
+    repository: Repository,
+    agent: Exec,
+}
+
+const BRANCH: &str = "moat/test";
+
+/// Runs a shell script and returns what it prints.
+fn sh(dir: &Path, script: &str) -> String {
+    let mut command = Command::new("sh");
+    command
+        .args(["-ec", script])
+        .current_dir(dir)
+        .env("HOME", dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+    let output = command.output().expect("sh");
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_owned();
+    assert!(output.status.success(), "{script}: {}", text(&output.stderr));
+    text(&output.stdout)
+}
+
+impl Setup {
+    /// The user's repository has two commits, another branch, a stash of secrets and a file that is not committed.
+    fn new(name: &str) -> Self {
+        Self::with(name, "git init -q -b main")
+    }
+
+    fn with(name: &str, init: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("moat-workspace-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for sub in ["user", "guest", "import"] {
+            fs::create_dir_all(dir.join(sub)).expect("mkdir");
+        }
+        sh(&dir.join("user"), init);
+        sh(
+            &dir.join("user"),
+            r#"git config user.name "Jane Doe"; git config user.email jane@example.com
+            echo one >file; git add .; git commit -qm one
+            echo two >file; git commit -qam two
+            git checkout -qb private; echo secret >secret; git add .; git commit -qm secret; git checkout -q main
+            echo draft >draft"#,
+        );
+        let mut repository = Repository::open(&dir.join("user"), User::current().expect("user")).expect("open");
+        repository.guest_dir = dir.join("guest").display().to_string();
+        repository.guest_transfer = dir.join("transfer").display().to_string();
+        let agent = Exec {
+            user: format!("{}:{}", geteuid(), getegid()),
+            env: [("HOME".to_owned(), dir.display().to_string())].into(),
+            ..Exec::default()
+        };
+        Self { dir, repository, agent }
+    }
+
+    fn send(&self) {
+        self.repository.send(&guest(), &self.agent, BRANCH).expect("send");
+    }
+
+    /// Runs a script as the agent.
+    fn in_guest(&self, script: &str) -> String {
+        sh(&self.dir.join("guest"), script)
+    }
+
+    fn user(&self, script: &str) -> String {
+        sh(&self.dir.join("user"), script)
+    }
+
+    fn bundle(&self) -> PathBuf {
+        self.dir.join("import/result.bundle")
+    }
+
+    fn collected(&self) -> Result<Collected> {
+        let mut file = File::create(self.bundle()).expect("create");
+        self.repository.collect(&guest(), &self.agent, &mut file)
+    }
+
+    /// Collects, and nothing stays behind. Returns whether there is anything.
+    fn collect(&self) -> Result<bool> {
+        let collected = self.collected()?;
+        assert_eq!(collected.left_behind, [""; 0]);
+        Ok(collected.any)
+    }
+
+    fn import(&self) -> Result<Option<Imported>> {
+        self.repository.import(&self.bundle(), &self.dir.join("import"), BRANCH)
+    }
+
+    /// The import has to fail and must not leave a branch.
+    fn refused(&self) -> String {
+        let err = self.import().expect_err("refused").to_string();
+        assert_eq!(self.user("git for-each-ref refs/heads/moat"), "", "{err}");
+        err
+    }
+}
+
+impl Drop for Setup {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[test]
+fn a_session_goes_in_and_comes_back_as_a_branch() {
+    for (name, init) in [
+        ("sha1", "git init -q -b main"),
+        ("sha256", "git init -q -b main --object-format=sha256"),
+    ] {
+        let setup = Setup::with(name, init);
+        assert!(setup.repository.dirty);
+        setup.send();
+        assert_eq!(setup.in_guest("git branch --show-current; cat file"), "moat/test\ntwo");
+        assert_eq!(setup.in_guest("git log --format=%s"), "two\none");
+        // What is not in HEAD's history stays here.
+        assert_eq!(setup.in_guest("ls; git branch --list 'p*'; git remote"), "file");
+
+        setup.in_guest("echo three >file; git commit -qam three; echo four >new");
+        let before = setup.user("git status --porcelain; git rev-parse HEAD main private");
+        assert!(setup.collect().expect("collect"));
+        let imported = setup.import().expect("import").expect("something new");
+        assert_eq!((imported.branch.as_str(), imported.commits), (BRANCH, 2));
+        assert_eq!(setup.user("git rev-parse moat/test"), imported.commit);
+        assert_eq!(
+            setup.user("git log --format='%s|%an' main..moat/test"),
+            "Uncommitted changes at the end of the Moat session|Jane Doe\nthree|Jane Doe"
+        );
+        assert_eq!(setup.user("git show moat/test:new"), "four");
+        setup.user("git fsck --strict");
+        // Nothing else has changed.
+        assert_eq!(
+            setup.user("git status --porcelain; git rev-parse HEAD main private"),
+            before
+        );
+        assert_eq!(setup.user("git remote; ls .git/FETCH_HEAD 2>/dev/null || true"), "");
+    }
+}
+
+#[test]
+fn nothing_new_is_no_branch() {
+    let setup = Setup::new("nothing");
+    setup.send();
+    assert!(!setup.collect().expect("collect"));
+    // Going back is nothing new either.
+    setup.in_guest("git reset -q --hard HEAD~1");
+    assert!(!setup.collect().expect("collect"));
+}
+
+#[test]
+fn work_survives_a_mess() {
+    let setup = Setup::new("mess");
+    setup.send();
+    // On another branch, in the middle of a merge with a conflict, locked, and with hooks that refuse everything.
+    setup.in_guest(
+        r#"git checkout -qb other; echo a >file; git commit -qam a
+        git checkout -q moat/test; echo b >file; git commit -qam b; git checkout -q other
+        git merge -q moat/test || true
+        printf '#!/bin/sh\nexit 1\n' >.git/hooks/pre-commit; cp .git/hooks/pre-commit .git/hooks/commit-msg
+        chmod +x .git/hooks/*; touch .git/index.lock"#,
+    );
+    assert!(setup.collect().expect("collect"));
+    let imported = setup.import().expect("import").expect("something new");
+    assert_eq!(imported.commits, 3);
+}
+
+#[test]
+fn commits_come_back_even_if_the_rest_does_not() {
+    // The last commit fails, because a file cannot be added.
+    let setup = Setup::new("filter");
+    setup.send();
+    setup.in_guest(
+        "echo three >file; git commit -qam three
+        git config filter.broken.clean false; git config filter.broken.required true
+        echo '*.x filter=broken' >.git/info/attributes; echo x >a.x",
+    );
+    let collected = setup.collected().expect("collect");
+    assert!(collected.any);
+    assert!(
+        matches!(&collected.left_behind[..], [what] if what.contains("uncommitted") && what.contains("a.x")),
+        "{:?}",
+        collected.left_behind
+    );
+    assert_eq!(setup.import().expect("import").expect("new").commits, 1);
+    assert_eq!(setup.user("git show moat/test:file"), "three");
+
+    // The last commit makes the result too large.
+    let mut setup = Setup::new("large");
+    setup.repository.max_result = 100_000;
+    setup.send();
+    setup.in_guest("echo three >file; git commit -qam three; head -c 200000 /dev/urandom >build");
+    let collected = setup.collected().expect("collect");
+    assert!(collected.any);
+    assert!(collected.left_behind[0].contains("larger than 100000 bytes"));
+    assert_eq!(setup.import().expect("import").expect("new").commits, 1);
+
+    // There is nothing else that could come back. The user still hears about it.
+    let mut setup = Setup::new("only-large");
+    setup.repository.max_result = 100_000;
+    setup.send();
+    setup.in_guest("head -c 200000 /dev/urandom >build");
+    let collected = setup.collected().expect("collect");
+    assert!(!collected.any && collected.left_behind.len() == 1, "{collected:?}");
+
+    // The commits themselves are too large.
+    setup.in_guest("git add build; git commit -qm build");
+    let err = setup.collected().expect_err("too large").to_string();
+    assert!(err.contains("larger than 100000 bytes"), "{err}");
+}
+
+#[test]
+fn locks_of_a_git_that_was_killed_do_not_matter() {
+    let setup = Setup::new("locks");
+    setup.send();
+    setup.in_guest("echo x >x; touch .git/index.lock .git/HEAD.lock .git/refs/heads/moat/test.lock .git/config.lock");
+    assert!(setup.collect().expect("collect"));
+    assert_eq!(setup.import().expect("import").expect("new").commits, 1);
+}
+
+/// Git would take over only a link to them.
+#[test]
+fn repositories_in_the_repository_come_back_as_files() {
+    let setup = Setup::new("nested");
+    setup.send();
+    setup.in_guest(
+        r#"git() { command git -c user.name=x -c user.email=x@example.com -c protocol.file.allow=always "$@"; }
+        for dir in linked new unborn "with space*" ignored/x; do
+          mkdir -p "$dir"; git -C "$dir" init -q; echo "in $dir" >"$dir/file"
+        done
+        for dir in linked new "with space*" ignored/x; do git -C "$dir" add .; git -C "$dir" commit -qm in; done
+        echo /ignored >.gitignore; mkdir new/deep; git -C new/deep init -q; echo deep >new/deep/file
+        git add linked .gitignore 2>/dev/null; git commit -qm 'with a link'
+        git submodule --quiet add "$PWD/../user/.git" module 2>/dev/null; git commit -qm module
+        git worktree add -q tree -b other; git worktree add -q 'tree[2]' -b another; echo x >'tree[2]/x'"#,
+    );
+    let mut collected = setup.collected().expect("collect");
+    collected.left_behind.sort();
+    let names = ["linked", "new", "new/deep", "unborn", "with space*"];
+    let mut want: Vec<_> = names
+        .map(|name| format!("{name} was a Git repository of its own: its files are on the branch, its history is not"))
+        .into();
+    want.push("the worktree tree[2] had changes that did not come back".to_owned());
+    want.sort();
+    assert_eq!(collected.left_behind, want);
+    setup.import().expect("import").expect("something new");
+    assert_eq!(
+        setup.user("git ls-tree -r --format='%(objecttype) %(path)' moat/test"),
+        "blob .gitignore\nblob .gitmodules\nblob file\nblob linked/file\ncommit module\nblob new/deep/file\n\
+         blob new/file\nblob unborn/file\nblob with space*/file"
+    );
+
+    setup.in_guest("echo changed >module/file");
+    assert_eq!(
+        setup.collected().expect("collect").left_behind[0],
+        "the submodule module had changes that did not come back"
+    );
+}
+
+/// With this setting Git does not find a bare repository by itself, and the quarantine is one.
+#[test]
+fn a_strict_configuration_of_the_user_does_not_refuse_the_result() {
+    let mut setup = Setup::new("strict");
+    fs::write(setup.dir.join(".gitconfig"), "[safe]\n\tbareRepository = explicit\n").expect("write");
+    setup.repository.user = setup.repository.user.clone().with_home(&setup.dir);
+    setup.send();
+    setup.in_guest("echo x >x");
+    assert!(setup.collect().expect("collect"));
+    assert_eq!(setup.import().expect("import").expect("new").commits, 1);
+}
+
+#[test]
+fn repositories_that_cannot_be_used_say_why() {
+    let setup = Setup::new("unusable");
+    let open = |dir: &str| {
+        Repository::open(&setup.dir.join(dir), User::current().expect("user"))
+            .expect_err("unusable")
+            .to_string()
+    };
+    assert!(open("guest").contains("Git repository"));
+    setup.in_guest("git init -q");
+    assert!(open("guest").contains("no commit"));
+    setup.user("git branch moat");
+    assert!(open("user").contains("a branch called moat"));
+    sh(
+        &setup.dir,
+        "git clone -q --depth 1 file://$PWD/user shallow; git clone -q --bare user bare",
+    );
+    assert!(open("shallow").contains("unshallow"));
+    assert!(open("bare").contains("Git repository"));
+}
+
+#[test]
+fn works_from_a_subdirectory_and_a_worktree() {
+    let setup = Setup::new("worktree");
+    setup.user("git worktree add -q ../tree -b feature; mkdir ../tree/sub");
+    let mut repository =
+        Repository::open(&setup.dir.join("tree/sub"), User::current().expect("user")).expect("open the worktree");
+    repository.guest_dir = setup.repository.guest_dir.clone();
+    repository.guest_transfer = setup.repository.guest_transfer.clone();
+    let setup = Setup {
+        dir: setup.dir.clone(),
+        agent: setup.agent.clone(),
+        repository,
+    };
+    setup.send();
+    setup.in_guest("echo x >x; git add x; git commit -qm x");
+    assert!(setup.collect().expect("collect"));
+    assert_eq!(setup.import().expect("import").expect("new").commits, 1);
+}
+
+#[test]
+fn the_policy_file_is_not_followed() {
+    let setup = Setup::new("policy");
+    assert_eq!(setup.repository.policy_file().expect("none"), None);
+    setup.user("ln -s /etc/passwd moat.toml");
+    assert!(setup.repository.policy_file().is_err());
+    setup.user("rm moat.toml; mkfifo moat.toml");
+    assert!(setup.repository.policy_file().is_err());
+    setup.user("rm moat.toml; echo '[network]' >moat.toml");
+    assert_eq!(
+        setup.repository.policy_file().expect("text").as_deref(),
+        Some("[network]\n")
+    );
+}
+
+// From here on the guest is hostile.
+
+#[test]
+fn hooks_and_settings_of_the_guest_never_run_here() {
+    let setup = Setup::new("hooks");
+    setup.send();
+    let trap = setup.dir.join("trap");
+    let hook = format!("#!/bin/sh\ntouch {}\n", trap.display());
+    // In the guest's repository, in the commit, and as the user's own hook on the host, which must not run either.
+    setup.in_guest(&format!(
+        "printf '%s' '{hook}' >hook; chmod +x hook; mkdir -p .githooks; cp hook .githooks/post-checkout
+        echo '* filter=evil diff=evil' >.gitattributes
+        git add .; git commit -qm hooks
+        git config core.fsmonitor \"$PWD/hook\"; git config core.hooksPath .githooks"
+    ));
+    let own = setup.dir.join("user/.git/hooks/reference-transaction");
+    fs::create_dir_all(own.parent().expect("hooks")).expect("mkdir");
+    fs::write(&own, &hook).expect("write");
+    fs::set_permissions(&own, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    // The guest's own Git runs its fsmonitor, in the guest.
+    assert!(setup.collect().expect("collect"));
+    let _ = fs::remove_file(&trap);
+    setup.import().expect("import").expect("something new");
+    assert!(!trap.exists(), "something from the guest has run on the host");
+}
+
+#[test]
+fn trees_that_would_write_into_git_directories_are_refused() {
+    let setup = Setup::new("dotgit");
+    setup.send();
+    // git add refuses this, so the attacker writes the tree by hand.
+    setup.in_guest(
+        r#"blob=$(echo evil | git hash-object -w --stdin)
+        sub=$(printf '100755 blob %s\tpost-checkout\n' "$blob" | git mktree)
+        tree=$(printf '040000 tree %s\t.GIT\n' "$sub" | git mktree)
+        git update-ref HEAD "$(git commit-tree -p HEAD -m evil "$tree")"
+        git bundle create -q ../import/result.bundle HEAD ^HEAD~1"#,
+    );
+    let err = setup.refused();
+    assert!(err.contains("hasDotgit"), "{err}");
+}
+
+#[test]
+fn modules_that_run_commands_are_refused() {
+    let setup = Setup::new("modules");
+    setup.send();
+    setup.in_guest(
+        r#"printf '[submodule "x"]\n\tpath = x\n\turl = --upload-pack=evil\n' >.gitmodules
+        git add .; git commit -qm evil; git bundle create -q ../import/result.bundle HEAD ^HEAD~1"#,
+    );
+    let err = setup.refused();
+    assert!(err.contains("gitmodules"), "{err}");
+}
+
+#[test]
+fn bundles_that_are_none_or_incomplete_are_refused() {
+    let setup = Setup::new("broken");
+    setup.send();
+    let try_with = |script: &str| {
+        let _ = fs::remove_dir_all(setup.dir.join("import/quarantine"));
+        setup.in_guest(script);
+        setup.refused()
+    };
+    for script in [
+        ": >../import/result.bundle",
+        "echo garbage >../import/result.bundle",
+        "printf '# v2 git bundle\\n0000000000000000000000000000000000000000 HEAD\\n\\n' >../import/result.bundle",
+        // Commits the user does not have.
+        "echo a >a; git add a; git commit -qm a; echo b >b; git add b; git commit -qm b
+         git bundle create -q ../import/result.bundle HEAD ^HEAD~1",
+        // No HEAD in it, and one that is no commit.
+        "git bundle create -q ../import/result.bundle moat/test ^HEAD~1",
+        "git tag -am t t; printf '# v2 git bundle\\n%s HEAD\\n\\n' $(git rev-parse t) >../import/result.bundle
+         git rev-parse t t^{commit} | git pack-objects --stdout -q >>../import/result.bundle",
+        // A pack with its end missing.
+        "git bundle create -q ../b HEAD ^HEAD~1; head -c 200 ../b >../import/result.bundle",
+    ] {
+        try_with(script);
+    }
+}
+
+#[test]
+fn an_object_that_unpacks_to_gigabytes_does_not_take_the_memory() {
+    let setup = Setup::new("bomb");
+    setup.send();
+    // The import may use this much and no more, however large the object says it is.
+    setup.in_guest(
+        r#"head -c 300000000 /dev/zero >zero; git add zero; git commit -qm bomb
+        git bundle create -q ../import/result.bundle HEAD ^HEAD~1"#,
+    );
+    assert!(fs::metadata(setup.bundle()).expect("bundle").len() < 1 << 20);
+    let limited = |kib: &str| {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "ulimit -v $0; exec git \"$@\"", kib, "-C"])
+            .arg(setup.dir.join("user"));
+        for setting in SAFE {
+            command.args(["-c", setting]);
+        }
+        command
+            .args(["bundle", "unbundle"])
+            .arg(setup.bundle())
+            .stdout(Stdio::null());
+        command.status().expect("git").success()
+    };
+    assert!(limited("250000"), "a large object is read in pieces");
+}
+
+#[test]
+fn what_the_guest_says_cannot_drive_the_terminal() {
+    let setup = Setup::new("message");
+    setup.send();
+    setup.in_guest(r#"rm -rf .git; printf '\033]52;c;AAAA\007' >.git"#);
+    let err = setup.collect().expect_err("no repository").to_string();
+    assert!(!err.contains('\x1b'), "{err:?}");
+}

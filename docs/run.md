@@ -1,0 +1,183 @@
+# Sessions and `moat run`
+
+`moat run claude` starts Claude Code in a microVM of its own, on a clone of the current repository, and brings its
+commits back as a branch. The crate [`moatvm-session`](../crates/moatvm-session) joins the parts: [VM](vm.md),
+[init](init.md), [resolver](dns.md), [proxy](proxy.md) and [log](log.md). The command in
+[`moatvm`](../crates/moatvm) only reads arguments, policy and credentials. A host agent can later use the same crate.
+
+```bash
+make dist                                                       # once: target/dist/bin/moat and all it needs
+export ANTHROPIC_API_KEY=…
+sudo --preserve-env=ANTHROPIC_API_KEY target/dist/bin/moat run claude
+sudo --preserve-env=ANTHROPIC_API_KEY target/dist/bin/moat run claude --policy npm,github-read -- \
+  --dangerously-skip-permissions -p "Fix the failing tests"
+```
+
+## A session from start to end
+
+1. **Before anything runs:** the repository, the policy and the credentials are checked.
+2. **The image** becomes a file system ([rootfs.md](rootfs.md)), once per image, and the session gets a copy.
+3. **The network:** the VM's namespace and firewall, then the resolver and the proxy on its sockets. Everything the
+   guest can reach is there before the guest is.
+4. **The VM boots.** Over vsock it gets the certificate of the session's certificate authority, the
+   [workspace](#workspace) and the first settings of the agent.
+5. **The agent runs** as the user of the image, on the user's [terminal](#terminal).
+6. **The result:** when the agent ends, however it ends, everything else in the VM is killed, and its work is packed
+   and fetched. Then the VM is ended. Only after that does the host look at what it got.
+7. **The branch** `moat/<session>` appears in the user's repository, if there is something new.
+
+`moat` exits with the code of the agent, or with 125 if Moat itself failed. What Moat says goes to standard error, so
+`moat run claude -- -p … | jq` works.
+
+## Workspace
+
+**In.** The agent gets a clone with everything `HEAD` can reach, as a Git bundle over vsock, on the new branch
+`moat/<session>` in `/work`. What does not go in: other branches, the stash, remotes and their URLs (which can hold
+tokens), the configuration except for the user's name and email, submodules, and changes that are not committed. Moat
+says so if there are any. Shallow clones cannot be passed on.
+
+**Out.** What `HEAD` in the VM points to, minus what the user has already. Changes the agent did not commit become a
+last commit, because the VM is about to go away. Commits that are only on other branches in the VM are lost.
+
+What cannot come back must not take the rest with it, and Moat says what is missing:
+
+- If the last commit fails, or makes the result too large, the agent's own commits come back without it.
+- 256 MiB of the VM's disk are set aside until the agent has ended, so that its work can be packed from a full disk.
+- A Git repository that the agent has made in the workspace comes back as ordinary files, without its history. Git
+  itself would take over only a link to a commit that stays in the VM.
+- Changes in submodules and in further worktrees do not come back.
+
+Two things are lost with the VM: commits that are larger than 1 GiB together, and everything if the agent has destroyed
+the repository.
+
+The branch is `moat/<session>`, so there cannot be one called `moat`. Moat checks that before the session.
+
+**The way back is an attack surface** (attack 7 in the [threat model](threat-model.md)): the bundle can hold any
+bytes. So
+
+- it is at most 1 GiB, and every step has a time limit;
+- it is unpacked in a quarantine, a bare repository that borrows the objects of the user's, without hooks and
+  templates; Git gets no configuration there, neither the user's nor the system's;
+- from there a `git fetch` with `fsckObjects` takes the commits into the user's repository. It refuses trees that
+  would write into `.git`, `.gitmodules` that run commands, and commits with something missing, and then takes nothing;
+- hooks are off (`core.hooksPath=/dev/null`), also the user's own, and nothing is checked out, so no filter runs;
+- Git may use at most 4 GiB of address space there, because a small pack can describe a huge object;
+- the name of the branch comes from the host, never from the guest.
+
+If a result is refused, the bundle stays next to the log and Moat says where, so the work is not lost.
+
+Git runs **as the user**, not as root, with a fresh environment: `sudo` says who that is. So all new files in the
+repository are the user's.
+
+## Policy and credentials
+
+The policy is `moat.toml` in the user's checkout, read before the VM starts ([policy.md](policy.md#whose-policy-it-is)).
+`--policy` adds presets to it; rules in the file still come first, so a `deny` there stays one. The preset the agent
+needs for its own API is always added. Without a file, that preset is all there is.
+
+| | API key | Subscription |
+|---|---|---|
+| Chosen by | `ANTHROPIC_API_KEY` | `--subscription`, or `anthropic:subscription` in the policy |
+| In the VM | `ANTHROPIC_API_KEY=moat-placeholder-anthropic` | what the user signs in with, gone with the session |
+| Preset | `anthropic`: only the session's key | `anthropic:subscription`: credentials pass through unread |
+
+Without a key Moat does not switch to a subscription by itself, because that gives up a countermeasure
+([threat-model.md](threat-model.md#limits)). Moat never reads the credentials of a Claude Code on the host. It does not
+take the token of a subscription either, such as one from `claude setup-token`: in `ANTHROPIC_API_KEY` it is refused,
+because the proxy would have to hold it. The user signs in inside the VM instead, in every session.
+
+## The agent's environment
+
+The environment of the image, and:
+
+- **Trust:** the session's certificate authority replaces `/etc/ssl/certs/ca-certificates.crt`. It is the only one
+  the VM needs, since every connection ends at the proxy. Tools that bring their own list are pointed at the file:
+  `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CARGO_HTTP_CAINFO` and so on.
+- **Proxy:** `HTTPS_PROXY` and `HTTP_PROXY`. Connections end at the proxy without them as well, but with them a tool
+  gets told why a host is denied instead of "unknown host".
+- **Claude Code:** `CLAUDE_CODE_GZIP_REQUEST_BODIES=0`, because the proxy has to read a body to check it;
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` and
+  `DISABLE_UPDATES=1`, because the policy denies that traffic anyway. `~/.claude.json` answers the questions of the
+  first start: the folder is trusted, since it is the user's own repository and everything it can start runs in the VM,
+  and the placeholder may be used.
+
+Moat does not add `--dangerously-skip-permissions`. Whether the agent asks is up to the user.
+
+## Terminal
+
+If a person sits at a terminal, the agent gets one of the same size, and every key goes to it. Otherwise it gets pipes,
+and standard input is passed on unless it is a terminal.
+
+**What the agent prints is the attacker's**, and a terminal takes commands from what is printed: put something into the
+clipboard, answer with text as if the user had typed it, print, save files. So output that goes to a terminal is taken
+apart and only what drawing needs is written again: text, colors, cursor movement, erasing, modes, the title. Dropped
+are, among others, the clipboard (OSC 52), links that show another address than they open (OSC 8), device control
+strings, window operations and reports, and 8-bit control characters. When the agent has ended, the terminal is reset,
+and answers it has not delivered yet are discarded. Modes get through only if that reset undoes them.
+
+If the agent has no terminal but its output goes to one (`echo … | moat run claude -- -p`), only text and colors get
+through: it could not read an answer of the terminal, so the user's shell would. Output that goes to a file or a pipe is
+data and stays as it is.
+
+What a filter cannot do: the agent draws the whole screen, so it can also draw something that looks like the user's
+shell and asks for a password. **As long as `moat` runs, do not type into that terminal what the agent must not know.**
+Lines of Moat itself start with `moat:`, but the agent can print that as well.
+
+## Signals and crashes
+
+| When | SIGINT | SIGTERM, SIGHUP |
+|---|---|---|
+| The VM starts | ends everything at once | the same |
+| The agent runs | goes to the agent | the agent gets SIGTERM, after 10 s SIGKILL; its work is still fetched |
+| The result is fetched | first a warning, the second one gives the work up | the same |
+
+At a terminal, Ctrl-C is a key like any other and goes to the agent. A guest that was taken over, or that is out of
+memory, may never say that the agent has ended. 30 s after the SIGKILL Moat closes the connection, gives the terminal
+back and tries to fetch the work. If the session process is killed, the VM's
+[watchdog](vm.md#lifetime-and-crashes) ends the VM, and the next session removes the files. The agent's work is lost
+then.
+
+## Files on the host
+
+| `MOAT_STATE_DIR`, default `/var/lib/moat` | |
+|---|---|
+| `images/` | converted images |
+| `vms/` | the jails of running VMs |
+| `work/<session>/` | disk and transfer of a running session, gone with it. Only root can read the disk |
+| `sessions/<session>.jsonl` | its log, which belongs to the user. It takes at most 1 GiB; then nothing gets through any more |
+
+The user has to be able to get into that directory, because Git takes the result over from there as the user.
+
+`MOAT_LIB_DIR`, default `../lib/moat` next to the program, has `firecracker`, `jailer`, `vmlinux`, `moat-init` and
+`images/claude`. `make dist` makes it.
+
+## The image
+
+[`images/claude`](../images/claude/Dockerfile) is an ordinary image on Debian with the unmodified Claude Code from npm,
+Node, Python, a C compiler and Git, pinned by digest and version. `make image-claude` builds it with Docker or Podman;
+there is none in a registry yet. Go and Rust are not in it: their registries have no preset before phase 2.
+
+`--image` takes another one. It needs a shell with the usual tools (`find`, `sed`), Git 2.28 or newer, `claude`, and a
+user that is not root. Without `fallocate` nothing of the disk is set aside.
+
+## How it is tested
+
+| Test | Needs | Command |
+|---|---|---|
+| Arguments, policy, environment, terminal filter, clean-up | nothing | `make test` |
+| The workspace, against the real `moat-init` server without a VM: the way in and out, and bundles an attacker made | Git, Linux | `make test` |
+| Whole sessions against npm, GitHub and the Anthropic API | root, KVM, the internet, Docker or Podman | `make test-session` |
+
+The last one tries the ways out from inside the VM: foreign key, `npm publish`, a gist, a push, fronting, DNS, the LAN,
+the metadata address. It needs no API key: the real API refuses a made-up one, which shows that the request got there.
+The full red-team suite comes next.
+
+## Not here yet
+
+- **Without root.** The whole session process runs as root ([vm.md](vm.md#privileges)). That has to change before the
+  first public version.
+- `ask` mode (it denies for now), byte budgets, `moat ls`, `attach`, `log` and `stop`, `--publish`, a cache for
+  dependencies, other agents: phase 2.
+- Clean-up of old images and logs.
+- Going on with a conversation. Claude Code says `claude --resume …` when it ends, but the conversation is gone with the
+  VM.

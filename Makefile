@@ -13,12 +13,14 @@ AS_ROOT ?= sudo -E
 
 # moat-init is linked statically: the image it runs in may have no C library, or another one.
 INIT_TARGET ?= x86_64-unknown-linux-musl
+# Where dist puts the program and everything it needs. `moat` looks for lib/moat next to the directory it is in.
+DIST ?= target/dist
 # For test-init-vm; the kernel has no default.
 FIRECRACKER ?= $(shell command -v firecracker)
 BUSYBOX ?= $(shell command -v busybox)
 
 .DEFAULT_GOAL := help
-.PHONY: help bootstrap build build-init test test-root test-vm test-init-vm lint lint-versions lint-fmt lint-clippy fmt \
+.PHONY: help bootstrap build build-init image-claude dist test test-root test-vm test-init-vm test-session lint lint-versions lint-fmt lint-clippy fmt \
 	check clean
 
 help: ## List targets
@@ -33,10 +35,24 @@ build: ## Build all crates
 build-init: ## Build moat-init, the static binary that is PID 1 in the VM
 	$(CARGO) build --release --locked -p moatvm-init --target $(INIT_TARGET)
 
+image-claude: ## Build the image with Claude Code (needs docker or podman)
+	deploy/build-image.sh claude "$(DIST)/lib/moat/images/claude"
+
+dist: build-init image-claude ## Build moat with all it needs for `moat run`, into target/dist
+	$(CARGO) build --release --locked -p moatvm
+	deploy/fetch-firecracker.sh "$(ARTIFACTS)"
+	deploy/kernel/build.sh "$(ARTIFACTS)"
+	@set -e; . deploy/versions.env; mkdir -p "$(DIST)/bin"; \
+	install -m 755 target/release/moat "$(DIST)/bin/moat"; \
+	install -m 755 "target/$(INIT_TARGET)/release/moat-init" "$(ARTIFACTS)/firecracker" "$(ARTIFACTS)/jailer" \
+		"$(DIST)/lib/moat/"; \
+	install -m 644 "$(ARTIFACTS)/vmlinux-$$KERNEL_VERSION-$$KERNEL_BUILD" "$(DIST)/lib/moat/vmlinux"; \
+	echo "$(DIST)/bin/moat"
+
 test: ## Run all tests
 	$(CARGO) test --workspace --locked
 
-test-root test-vm: export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER = $(AS_ROOT)
+test-root test-vm test-session: export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER = $(AS_ROOT)
 
 test-root: ## Firewall and network tests, on Linux as root (AS_ROOT=env if you are root)
 	$(CARGO) test -p moatvm-vm --lib --locked -- --ignored
@@ -46,6 +62,11 @@ test-vm: ## Tests with real microVMs, on Linux with KVM as root; builds the gues
 	deploy/fetch-firecracker.sh "$(ARTIFACTS)"
 	deploy/kernel/build.sh "$(ARTIFACTS)"
 	MOAT_TEST_ARTIFACTS="$(ARTIFACTS)" $(CARGO) test -p moatvm-vm --test microvm --locked -- --ignored --test-threads=1
+
+# The parts together, and the real services at the other end of the proxy.
+test-session: dist ## Tests of whole sessions against npm, GitHub and Anthropic, on Linux with KVM as root
+	MOAT_LIB_DIR="$(CURDIR)/$(DIST)/lib/moat" MOAT_STATE_DIR="$(ARTIFACTS)/sessions" MOAT="$(CURDIR)/$(DIST)/bin/moat" \
+	$(CARGO) test -p moatvm --test session --locked -- --ignored --test-threads=1
 
 # Unprivileged: in a user and network namespace of its own the test may have a tap device. On Debian
 # mkfs.ext4 is in /usr/sbin, which is not in the PATH of a normal user.

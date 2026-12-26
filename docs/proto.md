@@ -85,7 +85,8 @@ looking at the host's end of it and does not notice that the host has closed it.
 
 If the host does not read, output backs up and the program blocks while writing. Nothing is dropped.
 
-`connect` has no window. If a server in the VM does not read, it learns only when it reads again that the client is gone.
+`connect` has no window. If a server in the VM does not read, it learns only when it reads again that the client is
+gone.
 
 ## What the host may rely on
 
@@ -104,8 +105,7 @@ whatever they like. The host side therefore treats every byte as an attack:
 - An exit code says what the guest claims, not what happened.
 
 **The output of `exec` is passed on as it is.** With a terminal it has to be: Claude Code draws with escape sequences.
-Whoever shows it to the user decides what to filter (escape sequences can set the clipboard or the title in some
-terminals). That is a question for `moat run`.
+Whoever shows it to the user decides what to filter; `moat run` has [a filter for terminals](run.md#terminal).
 
 **Secrets:** the environment is never in an error message or in `Debug` output, on either side. It should hold only
 placeholders, but a user can put anything into it.

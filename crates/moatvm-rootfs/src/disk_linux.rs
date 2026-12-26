@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -260,10 +261,11 @@ pub fn tool(name: &str) -> Command {
 }
 
 /// Copies the file `src` to the new file `dst`: shared blocks where the file system can do that, otherwise only the
-/// parts that hold data.
+/// parts that hold data. Only the owner may read the copy, from the start: a VM will write to it, and somebody who has
+/// opened it once can go on reading.
 pub fn clone_file(src: &Path, dst: &Path) -> io::Result<()> {
     let from = File::open(src)?;
-    let to = File::options().write(true).create_new(true).open(dst)?;
+    let to = File::options().write(true).create_new(true).mode(0o600).open(dst)?;
     let copied = match rustix::fs::ioctl_ficlone(&to, &from) {
         Ok(()) => Ok(()),
         Err(_) => copy_sparse(from, &to),
@@ -315,6 +317,7 @@ mod tests {
             fs::read(&src).expect("read") == fs::read(&dst).expect("read"),
             "the copy differs"
         );
+        assert_eq!(fs::metadata(&dst).expect("metadata").mode() & 0o777, 0o600);
         let on_disk = fs::metadata(&dst).expect("metadata").blocks() * 512;
         assert!(on_disk < 1 << 20, "the copy takes {on_disk} bytes on disk");
         assert!(clone_file(&src, &dst).is_err(), "an existing file must not be replaced");

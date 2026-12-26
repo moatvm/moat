@@ -214,6 +214,7 @@ fn the_guest_is_set_up() {
         ("agent", "echo a >/tmp/a; echo b >/dev/shm/b; cat /tmp/a /dev/shm/b; echo c >/dev/null", "a\nb\n"),
         ("agent", "echo out >/dev/stdout; echo err >/dev/stderr", "out\nerr\n"),
         ("agent", "ulimit -Sn; ulimit -Hn; cat /proc/sys/vm/max_map_count", "65536\n1048576\n1048576\n"),
+        ("agent", "grep processes /proc/self/limits | tr -s ' '", "Max processes 4096 4096 processes \n"),
         ("", "echo x >/written; cat /written", "x\n"),
         ("", "ls -d /run /sys/class /proc/self/fd", "/proc/self/fd\n/run\n/sys/class\n"),
     ];

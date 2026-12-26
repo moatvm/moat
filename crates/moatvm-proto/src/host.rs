@@ -278,7 +278,23 @@ pub struct Output {
     credit: Arc<Credit>,
 }
 
+/// Closes the connection of a program from any thread. See [`Output::closer`].
+#[derive(Debug)]
+pub struct Closer(UnixStream);
+
+impl Closer {
+    pub fn close(&self) {
+        let _ = self.0.shutdown(Shutdown::Both);
+    }
+}
+
 impl Output {
+    /// For a guest that does not say that the program has ended, whatever it is asked: closing the connection ends the
+    /// wait in [`Output::next`] and a blocked write to [`Stdin`], both with an error.
+    pub fn closer(&self) -> Result<Closer, Error> {
+        Ok(Closer(self.stream.try_clone()?))
+    }
+
     /// Waits for the next event. After [`Event::Exit`] or an error there is no other.
     ///
     /// It has to be called for [`Stdin`] to go on, because it also receives how much input the program has taken.
@@ -594,6 +610,28 @@ mod tests {
         let result = guest.run(&Exec::default(), SHORT);
         assert!(matches!(result, Err(Error::TimedOut)), "{result:?}");
         assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn closing_a_connection_ends_every_wait_on_it() {
+        // The guest allows more and more input, but does not read it.
+        let guest = hostile(|stream| {
+            let _ = frame::write(&mut *stream, STARTED.0, STARTED.1);
+            while frame::send_credit(&mut *stream, INPUT_WINDOW).is_ok() {
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let Process {
+            mut output, mut stdin, ..
+        } = guest.exec(&Exec::default()).expect("start");
+        let closer = output.closer().expect("closer");
+        let writer = thread::spawn(move || while stdin.write_all(&[0; 4096]).is_ok() {});
+        let reader = thread::spawn(move || output.next().is_err());
+        thread::sleep(Duration::from_millis(200));
+        assert!(!writer.is_finished() && !reader.is_finished());
+        closer.close();
+        writer.join().expect("writer");
+        assert!(reader.join().expect("reader"));
     }
 
     /// On macOS a timeout can no longer be set then.

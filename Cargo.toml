@@ -14,9 +14,14 @@ publish = false
 
 # Versions of everything more than one crate uses.
 [workspace.dependencies]
+moatvm-dns = { path = "crates/moatvm-dns" }
 moatvm-log = { path = "crates/moatvm-log" }
 moatvm-policy = { path = "crates/moatvm-policy" }
 moatvm-proto = { path = "crates/moatvm-proto" }
+moatvm-proxy = { path = "crates/moatvm-proxy" }
+moatvm-rootfs = { path = "crates/moatvm-rootfs" }
+moatvm-session = { path = "crates/moatvm-session" }
+moatvm-vm = { path = "crates/moatvm-vm" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 time = { version = "0.3.55", default-features = false, features = ["std"] }

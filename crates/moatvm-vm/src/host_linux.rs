@@ -175,7 +175,10 @@ impl Host {
         }
 
         let path = root.join(config::CONFIG);
-        fs::write(&path, spec.firecracker_config()?).context(|| format!("write {}", path.display()))?;
+        // Not by the umask, which sudo takes from the user: Firecracker does not run as root and has to read this.
+        fs::write(&path, spec.firecracker_config()?)
+            .and_then(|()| fs::set_permissions(&path, fs::Permissions::from_mode(0o644)))
+            .context(|| format!("write {}", path.display()))?;
         readable(&path)?;
         Ok(largest)
     }

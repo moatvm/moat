@@ -1,0 +1,407 @@
+//! Puts the parts together, in the order in which they depend on each other.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use moatvm_dns::Resolver;
+use moatvm_log::{Event, Log};
+use moatvm_policy::{Mode, Policy};
+use moatvm_proto::host::{Dial, Guest};
+use moatvm_proto::{Exec, Exit};
+use moatvm_proxy::Proxy;
+use moatvm_rootfs::{Reference, Store, StoreConfig};
+use moatvm_vm::{Denials, HOST_ADDRESS, Host, HostConfig, NewVm, Vm, VmSpec};
+use rustix::process::{Resource, getrlimit, setrlimit};
+use tokio::runtime::Runtime;
+
+use crate::agent::Agent;
+use crate::signals::Signals;
+use crate::state::{self, SessionDir};
+use crate::workspace::{self, GUEST_DIR, Imported, Repository};
+use crate::{Error, Result, terminal};
+
+/// The log takes this much. After that the session lets nothing through any more.
+const MAX_LOG: u64 = 1 << 30;
+/// How long the guest may take to boot.
+const BOOT: Duration = Duration::from_secs(30);
+/// How often the thread that logs denials looks whether the session has ended.
+const DENIALS_PAUSE: Duration = Duration::from_millis(200);
+/// Every connection of the guest is two files here, and there can be some thousands.
+const OPEN_FILES: u64 = 65_536;
+
+/// Where Debian and Alpine keep the certificate authorities, and what we tell every tool to use.
+const CA_FILE: &str = "/etc/ssl/certs/ca-certificates.crt";
+/// The variables with which tools are told so.
+const CA_VARIABLES: [&str; 8] = [
+    "CARGO_HTTP_CAINFO",
+    "CURL_CA_BUNDLE",
+    "GIT_SSL_CAINFO",
+    "NODE_EXTRA_CA_CERTS",
+    "PIP_CERT",
+    "REQUESTS_CA_BUNDLE",
+    "SSL_CERT_FILE",
+    "UV_SSL_CERT_FILE",
+];
+
+/// What sessions need of this machine.
+#[derive(Clone, Debug)]
+pub struct Machine {
+    /// Moat's own directory: images, disks and logs. It belongs to root.
+    pub state: PathBuf,
+    /// The directory with `firecracker`, `jailer`, `vmlinux` and `moat-init`.
+    pub parts: PathBuf,
+}
+
+/// One session.
+#[derive(Debug)]
+pub struct Spec {
+    pub image: Reference,
+    pub agent: Agent,
+    pub policy: Policy,
+    pub repository: Repository,
+}
+
+/// How a session went.
+#[derive(Debug)]
+pub struct Outcome {
+    /// What the agent brought, if it brought anything.
+    pub result: Option<Imported>,
+    /// What of the agent's work did not come back, in words for the user.
+    pub left_behind: Vec<String>,
+    pub log: PathBuf,
+}
+
+/// Opens vsock connections into the VM of the session.
+struct Dialer(Arc<Vm>);
+
+impl Dial for Dialer {
+    fn dial(&self, port: u32) -> io::Result<UnixStream> {
+        self.0.connect(port)
+    }
+}
+
+/// A running VM with everything the agent needs. The fields are dropped from top to bottom: first the VM ends, then
+/// what it could reach.
+pub struct Session {
+    guest: Arc<Guest<Dialer>>,
+    vm: Arc<Vm>,
+    denials: DenialLog,
+    signals: Signals,
+    runtime: Runtime,
+    log: Arc<Log>,
+    dir: SessionDir,
+    repository: Repository,
+    /// The agent, without a terminal. Other programs in the guest run in the same way.
+    exec: Exec,
+    exit: Option<Exit>,
+}
+
+impl Session {
+    /// Starts the VM, puts a clone of the repository into it and prepares the agent. `progress` is told what takes time.
+    pub fn start(machine: &Machine, spec: Spec, progress: &dyn Fn(&str)) -> Result<Self> {
+        let Spec {
+            image,
+            agent,
+            policy,
+            repository,
+        } = spec;
+        state::prepare(&machine.state)?;
+        let part = |name: &str| machine.parts.join(name);
+        let host = Host::open(HostConfig {
+            dir: machine.state.join("vms"),
+            firecracker: part("firecracker"),
+            jailer: part("jailer"),
+            kernel: part("vmlinux"),
+        })?;
+        for problem in host.problems() {
+            progress(&format!("left by an earlier session: {problem}"));
+        }
+        raise_open_files();
+
+        let (dir, log) = SessionDir::create(&machine.state, repository.user())?;
+        let log = Arc::new(Log::new(log, MAX_LOG));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|e| Error::io("start the runtime", e))?;
+        let signals = Signals::start(runtime.handle(), &dir.work)?;
+
+        progress("preparing the image (the first time this takes some minutes)");
+        let image = Store::open(StoreConfig::new(machine.state.join("images"), part("moat-init")))?.get(&image)?;
+        let rootfs = dir.work.join("rootfs.ext4");
+        image.clone_to(&rootfs)?;
+
+        let presets: Vec<_> = policy.presets.iter().map(|preset| preset.name()).collect();
+        log.record(&Event::Session {
+            name: &dir.name,
+            image: &image.digest.to_string(),
+            base: repository.base(),
+            mode: match policy.mode {
+                Mode::Deny => "deny",
+                Mode::Ask => "ask",
+                Mode::Allow => "allow",
+            },
+            presets: &presets,
+            rules: policy.rules.len(),
+        })
+        .map_err(|e| Error::io("write the session log", e))?;
+
+        progress("starting the VM");
+        let mut spec = VmSpec::new(rootfs);
+        spec.hostname = format!("moat-{}", dir.name);
+        let NewVm { vm, sockets, denials } = host.prepare(&spec)?;
+        // Everything the guest can reach is there before the guest is.
+        let policy = Arc::new(policy);
+        let proxy = Proxy::new(Arc::clone(&policy), Arc::clone(&log), agent.secrets)?;
+        let ca = proxy.ca_pem().to_owned();
+        let resolver = Resolver::new(policy, Arc::clone(&log), HOST_ADDRESS);
+        // They return only if a socket cannot be used. Then the guest reaches nothing, which is the safe way to fail.
+        runtime.spawn(proxy.serve(vec![sockets.http, sockets.https, sockets.proxy]));
+        runtime.spawn(resolver.serve(sockets.dns_udp, sockets.dns_tcp));
+        let denials = DenialLog::start(denials, Arc::clone(&log));
+
+        let vm = Arc::new(vm.boot()?);
+        let guest = Arc::new(Guest::new(Dialer(Arc::clone(&vm))));
+        let session = Self {
+            exec: Exec {
+                args: agent.command,
+                env: environment(&image.config.env, agent.env),
+                cwd: GUEST_DIR.to_owned(),
+                user: image.config.user,
+                tty: None,
+            },
+            guest,
+            vm,
+            denials,
+            signals,
+            runtime,
+            log,
+            dir,
+            repository,
+            exit: None,
+        };
+        let failed = |e| Error::Guest(format!("start the VM: {e}"));
+        session.guest.wait_ready(BOOT).map_err(failed)?;
+        session
+            .guest
+            .put_file(CA_FILE, 0o644, "0:0", ca.as_bytes(), BOOT)
+            .map_err(failed)?;
+        workspace::make_dir(&session.guest, &session.exec)?;
+        session
+            .repository
+            .send(&*session.guest, &session.exec, &session.branch())?;
+        if let Some((script, args)) = &agent.setup {
+            let args: Vec<_> = args.iter().map(String::as_str).collect();
+            workspace::prepare(&session.guest, &session.exec, script, &args)?;
+        }
+        Ok(session)
+    }
+
+    /// The branch for the result, in the VM as well as in the user's repository.
+    pub fn branch(&self) -> String {
+        format!("moat/{}", self.dir.name)
+    }
+
+    /// Where the session log is.
+    pub fn log(&self) -> &Path {
+        &self.dir.log
+    }
+
+    /// Runs the agent until it ends, on the terminal and the streams of this process.
+    pub fn run(&mut self) -> Result<Exit> {
+        let mut exec = self.exec.clone();
+        if terminal::interactive() {
+            exec.tty = Some(terminal::size());
+            for name in ["TERM", "COLORTERM"] {
+                if let Ok(value) = std::env::var(name) {
+                    exec.env.insert(name.to_owned(), value);
+                }
+            }
+        }
+        let exit = terminal::attach(&self.guest, &exec, &self.signals)?;
+        self.exit = Some(exit);
+        Ok(exit)
+    }
+
+    /// Fetches the agent's work, ends the VM and takes the work over as a branch.
+    pub fn finish(self) -> Result<Outcome> {
+        let Self {
+            guest,
+            vm,
+            denials,
+            runtime,
+            // After the runtime, so that it is dropped before it: it has timers there.
+            signals,
+            log,
+            dir,
+            repository,
+            exec,
+            exit,
+        } = self;
+        signals.unwatch();
+        let branch = format!("moat/{}", dir.name);
+        let user = repository.user();
+
+        let failed = |e| Error::io("prepare for the result", e);
+        let import = dir.work.join("import");
+        user.private_dir(&import).map_err(failed)?;
+        let bundle = import.join("result.bundle");
+        let mut file = File::create_new(&bundle).map_err(failed)?;
+        user.give_file(&file).map_err(failed)?;
+        // If something survives this, it can only spoil the agent's own work.
+        let _ = workspace::stop(&guest);
+        let collected = repository.collect(&guest, &exec, &mut file);
+        drop(file);
+
+        // The guest is not needed any more, so it is gone before anybody looks at what it sent.
+        let counters = vm.counters();
+        drop(guest);
+        let ended = Arc::into_inner(vm).map_or(Ok(()), Vm::kill);
+        denials.stop();
+
+        let mut left_behind = Vec::new();
+        let imported = collected.and_then(|collected| {
+            left_behind = collected.left_behind;
+            if !collected.any {
+                return Ok(None);
+            }
+            repository.import(&bundle, &import, &branch).map_err(|e| {
+                // Better a file that needs a closer look than work that is lost.
+                let kept = dir.log.with_extension("bundle");
+                match fs::rename(&bundle, &kept) {
+                    Ok(()) => Error::Workspace(format!("{e}\nWhat the agent sent is in {}", kept.display())),
+                    Err(_) => e,
+                }
+            })
+        });
+
+        drop(signals);
+        runtime.shutdown_timeout(Duration::from_secs(1));
+
+        let result = imported.as_ref().ok().and_then(Option::as_ref);
+        // What the session did is done; a full log changes nothing about it.
+        if let Ok(counters) = counters {
+            let _ = log.record(&counters.event());
+        }
+        let _ = log.record(&Event::End {
+            exit: exit.map(|exit| exit.code),
+            branch: result.map(|result| result.branch.as_str()),
+            commit: result.map(|result| result.commit.as_str()),
+        });
+        let outcome = Outcome {
+            result: imported?,
+            left_behind,
+            log: dir.log.clone(),
+        };
+        ended?;
+        Ok(outcome)
+    }
+}
+
+/// Writes what the firewall stops into the session log.
+struct DenialLog {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl DenialLog {
+    fn start(mut denials: Denials, log: Arc<Log>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let thread = std::thread::spawn(move || {
+            // After an error the counters still have everything. The packets are stopped in any case.
+            while let Ok(denials) = denials.next(DENIALS_PAUSE) {
+                for denial in &denials {
+                    let _ = log.record(&denial.event());
+                }
+                if denials.is_empty() && stopped.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
+        });
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn stop(mut self) {
+        self.end();
+    }
+
+    fn end(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for DenialLog {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// The agent's environment: the image's, then ours, then the agent's own.
+fn environment(image: &[String], agent: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut env: BTreeMap<_, _> = image
+        .iter()
+        .filter_map(|entry| entry.split_once('='))
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect();
+    let mut set = |name: &str, value: &str| env.insert(name.to_owned(), value.to_owned());
+    for name in CA_VARIABLES {
+        set(name, CA_FILE);
+    }
+    // Connections end at the proxy without this as well. But a tool that knows about it gets told why a host is denied,
+    // instead of an unknown name.
+    let proxy = format!("http://{HOST_ADDRESS}:3128");
+    for name in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+        set(name, &proxy);
+    }
+    for name in ["NO_PROXY", "no_proxy"] {
+        set(name, "localhost,127.0.0.1,::1");
+    }
+    env.extend(agent);
+    env
+}
+
+/// The limit for open files is low for a process that starts from a shell. Without root it may stay as it is.
+fn raise_open_files() {
+    let mut limit = getrlimit(Resource::Nofile);
+    let wanted = limit.maximum.map_or(OPEN_FILES, |maximum| maximum.min(OPEN_FILES));
+    if limit.current.is_some_and(|current| current < wanted) {
+        limit.current = Some(wanted);
+        let _ = setrlimit(Resource::Nofile, limit);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_environment_of_the_agent() {
+        let image = ["PATH=/opt/bin", "LANG=C.UTF-8", "SSL_CERT_FILE=/other", "broken"].map(str::to_owned);
+        let agent = [("LANG".to_owned(), "de".to_owned())].into();
+        let env = environment(&image, agent);
+        for (name, value) in [
+            ("PATH", "/opt/bin"),
+            ("LANG", "de"),
+            ("SSL_CERT_FILE", CA_FILE),
+            ("https_proxy", "http://198.18.0.1:3128"),
+        ] {
+            assert_eq!(env[name], value);
+        }
+        assert!(!env.contains_key("broken"));
+    }
+}

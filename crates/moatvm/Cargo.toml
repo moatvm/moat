@@ -12,5 +12,14 @@ publish.workspace = true
 name = "moat"
 path = "src/main.rs"
 
+[dependencies]
+moatvm-policy.workspace = true
+moatvm-rootfs.workspace = true
+moatvm-session.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Another umask, as sudo passes it on.
+rustix = { version = "1.1", features = ["fs", "process"] }
+
 [lints]
 workspace = true
