@@ -5,16 +5,16 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use crate::disk::{self, Privileges};
+use crate::disk;
 use crate::error::Context;
 use crate::layer::{self, Bounded};
 use crate::manifest::{self, MAX_CONFIG, RunConfig};
 use crate::source::{self, Source};
 use crate::tree::{InodeId, Kind, Tree};
-use crate::{Digest, Reference, Result};
+use crate::{Digest, Reference, Result, pack};
 
 /// Part of every cache key. Raise it when a change to this crate changes the file systems it makes.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 /// Where the init process goes in every file system.
 const INIT_PATH: &str = "/sbin/moat-init";
 /// Images that unpack to more than this are refused.
@@ -30,16 +30,19 @@ pub struct StoreConfig {
     pub dir: PathBuf,
     /// The init process: a static Linux binary on this machine.
     pub init: PathBuf,
+    /// The program that makes the file systems, from e2fsprogs 1.47.4 or newer and with libarchive: `make mke2fs`.
+    pub mke2fs: PathBuf,
     /// The free space in every file system, in bytes. It takes space on the host only once a guest writes it.
     pub free_space: u64,
 }
 
 impl StoreConfig {
     /// A store in `dir` with the init process `init` and 10 GiB of free space.
-    pub fn new(dir: impl Into<PathBuf>, init: impl Into<PathBuf>) -> Self {
+    pub fn new(dir: impl Into<PathBuf>, init: impl Into<PathBuf>, mke2fs: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
             init: init.into(),
+            mke2fs: mke2fs.into(),
             free_space: 10 << 30,
         }
     }
@@ -51,7 +54,6 @@ pub struct Store {
     config: StoreConfig,
     init: Digest,
     init_size: u64,
-    privileges: Privileges,
 }
 
 /// An image as a file system.
@@ -79,11 +81,7 @@ impl Image {
 impl Store {
     /// Opens the store and makes its directory if there is none.
     pub fn open(config: StoreConfig) -> Result<Self> {
-        Self::open_as(config, Privileges::Root)
-    }
-
-    fn open_as(config: StoreConfig, privileges: Privileges) -> Result<Self> {
-        disk::check(privileges)?;
+        disk::check()?;
         let what = || format!("read the init process {}", config.init.display());
         let (init, init_size) = File::open(&config.init).and_then(Digest::of_reader).context(what)?;
         for dir in ["images", "tmp"] {
@@ -95,7 +93,6 @@ impl Store {
             config,
             init,
             init_size,
-            privileges,
         })
     }
 
@@ -151,7 +148,7 @@ impl Store {
                 .context(|| format!("create {}", dir.display()))
                 .map(|()| dir)
         };
-        let (blobs, staging, out) = (make("layers")?, make("root")?, make("image")?);
+        let (blobs, out) = (make("layers")?, make("image")?);
 
         let (config, layers) = source.image(top)?;
         let config = manifest::parse_config(&source.small_blob(&config, MAX_CONFIG)?)?;
@@ -165,13 +162,11 @@ impl Store {
         }
         self.add_ours(&mut tree, &config)?;
 
-        disk::extract(&tree, &layers, &staging, self.privileges)?;
-        // The space is better used for the file system.
-        fs::remove_dir_all(&blobs).context(|| "remove the layers".to_owned())?;
-
         let (size, inodes) = dimensions(&tree, self.config.free_space);
         let rootfs = out.join("rootfs.ext4");
-        disk::make_ext4(&staging, &rootfs, size, inodes, &key.hex()[..32])?;
+        disk::make_ext4(&self.config.mke2fs, &rootfs, size, inodes, &key.hex()[..32], |out| {
+            pack::write(&tree, &layers, out)
+        })?;
         let mut image = Image {
             digest,
             config,
@@ -266,25 +261,17 @@ fn remove_leftovers(tmp: &Path) {
 mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
+    use std::process::Command;
     use std::sync::{Arc, Mutex};
 
+    use tar::EntryType;
+
     use super::*;
+    use crate::archive::tests::{pax, raw};
     use crate::tree::tests::{Entry::*, archive};
 
     /// An OCI layout with one image of two layers.
     fn layout(dir: &Path) {
-        let blobs = dir.join("blobs/sha256");
-        fs::create_dir_all(&blobs).expect("create");
-        let add = |bytes: &[u8]| {
-            let digest = Digest::of(bytes);
-            fs::write(blobs.join(digest.hex()), bytes).expect("write");
-            format!(r#""digest":"{digest}","size":{}"#, bytes.len())
-        };
-        let base = add(&archive(&[
-            Dir("bin", 0o755),
-            File("bin/tool", "old"),
-            Hardlink("bin/alias", "bin/tool"),
-        ]));
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         gz.write_all(&archive(&[
             File("bin/tool", "new"),
@@ -293,10 +280,26 @@ mod tests {
             Capability("ping", b"\x01\0\0\x02\0\x20\0\0\0\0\0\0\0\0\0\0\0\0\0\0"),
         ]))
         .expect("compress");
-        let top = add(&gz.finish().expect("compress"));
+        let base = archive(&[
+            Dir("bin", 0o755),
+            File("bin/tool", "old"),
+            Hardlink("bin/alias", "bin/tool"),
+        ]);
+        layout_of(dir, &[&base, &gz.finish().expect("compress")]);
+    }
+
+    fn layout_of(dir: &Path, layers: &[&[u8]]) {
+        let blobs = dir.join("blobs/sha256");
+        fs::create_dir_all(&blobs).expect("create");
+        let add = |bytes: &[u8]| {
+            let digest = Digest::of(bytes);
+            fs::write(blobs.join(digest.hex()), bytes).expect("write");
+            format!(r#""digest":"{digest}","size":{}"#, bytes.len())
+        };
+        let layers: Vec<_> = layers.iter().map(|layer| format!("{{{}}}", add(layer))).collect();
         let config =
             add(br#"{"os":"linux","architecture":"amd64","config":{"Cmd":["tool"],"WorkingDir":"/work/here"}}"#);
-        let manifest = add(format!(r#"{{"config":{{{config}}},"layers":[{{{base}}},{{{top}}}]}}"#).as_bytes());
+        let manifest = add(format!(r#"{{"config":{{{config}}},"layers":[{}]}}"#, layers.join(",")).as_bytes());
         let index = add(format!(
             r#"{{"manifests":[{{{manifest},"platform":{{"os":"linux","architecture":"amd64"}}}}]}}"#
         )
@@ -304,26 +307,37 @@ mod tests {
         fs::write(dir.join("index.json"), format!(r#"{{"manifests":[{{{index}}}]}}"#)).expect("write");
     }
 
-    /// Without root, owners and device nodes are left out, so everything else is tested everywhere.
-    fn privileges() -> Privileges {
-        if rustix::process::geteuid().is_root() {
-            Privileges::Root
-        } else {
-            Privileges::None
-        }
+    /// The pinned mke2fs. `make test` builds it.
+    fn mke2fs() -> PathBuf {
+        let dir = std::env::var_os("MOAT_TEST_ARTIFACTS").map_or_else(
+            || PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".cache/moat/artifacts"),
+            PathBuf::from,
+        );
+        let path = dir.join("mke2fs");
+        assert!(path.exists(), "{} is missing: run `make mke2fs`", path.display());
+        path
     }
 
     fn store(dir: &Path) -> Store {
         let init = dir.join("init");
         fs::write(&init, "the init process").expect("write");
-        let mut config = StoreConfig::new(dir.join("store"), init);
+        let mut config = StoreConfig::new(dir.join("store"), init, mke2fs());
         config.free_space = 32 << 20;
-        Store::open_as(config, privileges()).expect("open the store")
+        Store::open(config).expect("open the store")
+    }
+
+    /// Debian leaves the directories of the administrator's commands out of a normal user's PATH.
+    fn tool(name: &str) -> Command {
+        let mut path = std::env::var_os("PATH").unwrap_or_default();
+        path.push(":/usr/sbin:/sbin");
+        let mut command = Command::new(name);
+        command.env("PATH", path);
+        command
     }
 
     /// What debugfs says about a file system, without mounting it.
     fn debugfs(image: &Path, command: &str) -> String {
-        let output = disk::tool("debugfs")
+        let output = tool("debugfs")
             .arg("-R")
             .arg(command)
             .arg(image)
@@ -355,14 +369,13 @@ mod tests {
         assert!(stat("/escape").contains("/../../../tmp"), "{}", stat("/escape"));
         assert!(stat("/work/here").contains("Type: directory"));
         assert!(stat("/tmp").contains("Mode:  01777"), "{}", stat("/tmp"));
-        if privileges() == Privileges::Root {
-            let tool = stat("/bin/tool");
-            assert!(tool.contains("User:    12   Group:    34"), "{tool}");
-            assert!(stat("/null").contains("Type: character special"));
-            assert!(stat("/ping").contains("security.capability"), "{}", stat("/ping"));
-            assert!(stat("/ping").contains("Mode:  04755"));
-            assert!(stat("/sbin/moat-init").contains("User:     0   Group:     0"));
-        }
+        let tool = stat("/bin/tool");
+        assert!(tool.contains("User:    12   Group:    34"), "{tool}");
+        assert!(stat("/null").contains("Type: character special"));
+        assert!(stat("/null").contains("01:03"), "{}", stat("/null"));
+        assert!(stat("/ping").contains("security.capability"), "{}", stat("/ping"));
+        assert!(stat("/ping").contains("Mode:  04755"));
+        assert!(stat("/sbin/moat-init").contains("User:     0   Group:     0"));
 
         // The second time nothing is converted: the blobs are not even there any more.
         fs::remove_dir_all(dir.path().join("layout/blobs")).expect("remove");
@@ -372,6 +385,62 @@ mod tests {
             0,
             "leftovers"
         );
+    }
+
+    /// Whether the file system is sound, by e2fsck.
+    fn assert_sound(image: &Path) {
+        let output = tool("e2fsck").arg("-fn").arg(image).output().expect("run e2fsck");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    }
+
+    /// What an image can have in it to confuse the program that makes the file system.
+    #[test]
+    fn odd_images_become_sound_file_systems() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let deep = vec!["d".repeat(200); 20].join("/");
+        let mut layer = [
+            pax(&[("path", deep.as_bytes()), ("uid", b"3000000")]),
+            raw(EntryType::Regular, "", 3, b"abc"),
+            pax(&[("path", b"not\xffutf8\n\x1b]0;x\x07")]),
+            raw(EntryType::Regular, "", 1, b"x"),
+            pax(&[("path", "n".repeat(255).as_bytes())]),
+            raw(EntryType::Regular, "", 1, b"y"),
+            raw(EntryType::Regular, "-F", 1, b"z"),
+            raw(EntryType::Fifo, "fifo", 0, b""),
+        ]
+        .concat();
+        for length in [59, 60, 1023, 1024, 1025, 4095] {
+            layer.extend(pax(&[("linkpath", "t".repeat(length).as_bytes())]));
+            layer.extend(raw(EntryType::Symlink, &format!("link{length}"), 0, b""));
+        }
+        layer.extend(archive(&[
+            Dir("lost+found", 0o755),
+            File("lost+found/kept", "kept"),
+            Symlink("etc", "/proc/self/root/etc"),
+            File("etc/passwd", "of the image"),
+        ]));
+        layout_of(&dir.path().join("layout"), &[&layer]);
+        let image = store(dir.path())
+            .get(&Reference::Layout(dir.path().join("layout")))
+            .expect("convert");
+        assert_sound(&image.path);
+        for (path, want) in [
+            (&deep[..], "abc"),
+            (&"n".repeat(255), "y"),
+            ("-F", "z"),
+            ("lost+found/kept", "kept"),
+            ("proc/self/root/etc/passwd", "of the image"),
+        ] {
+            assert_eq!(debugfs(&image.path, &format!("cat /{path}")), want, "{path}");
+        }
+        let owner = debugfs(&image.path, &format!("stat /{deep}"));
+        assert!(owner.contains("User: 3000000"), "{owner}");
+        let root = debugfs(&image.path, "ls -p /");
+        assert!(root.contains("/not\u{fffd}utf8\n\x1b]0;x\x07/1/"), "{root:?}");
+        for length in [59, 60, 1023, 1024, 1025, 4095] {
+            let link = debugfs(&image.path, &format!("stat /link{length}"));
+            assert!(link.contains(&format!("Size: {length}")), "{link}");
+        }
     }
 
     #[test]

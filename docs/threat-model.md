@@ -41,7 +41,7 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | Boundary | What crosses it |
 |---|---|
 | VM to session process | packets on the network device, DNS queries, vsock messages (terminal, ports, files), disk images |
-| Image to host | the layers of a container image, which the host unpacks into a file system ([limits](rootfs.md)) |
+| Image to host | the layers of a container image, which the host turns into a file system without root and without unpacking them ([limits](rootfs.md#from-image-to-file-system)) |
 | User's commands to session process | requests on the session's [socket](attach.md#the-socket). Not from the adversary, but the session process is root and the user is not |
 | Session process to the internet | only connections the proxy opens itself, after the policy allowed them |
 | Result to the developer's repository | commits on a branch (mode `git`) or a diff (mode `copy`) |

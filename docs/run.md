@@ -158,8 +158,8 @@ then.
 
 The user has to be able to get into that directory, because Git takes the result over from there as the user.
 
-`MOAT_LIB_DIR`, default `../lib/moat` next to the program, has `firecracker`, `jailer`, `vmlinux`, `moat-init` and
-`images/claude`. `make dist` makes it.
+`MOAT_LIB_DIR`, default `../lib/moat` next to the program, has `firecracker`, `jailer`, `vmlinux`, `moat-init`,
+`mke2fs` and `images/claude`. `make dist` makes it.
 
 ## The image
 
@@ -185,7 +185,8 @@ there. The [red-team suite](red-team.md) goes further, against services of its o
 
 ## Not here yet
 
-- **Without root.** The whole session process runs as root ([vm.md](vm.md#privileges)). That has to change before the
+- **Without root.** Images need none any more ([rootfs.md](rootfs.md#from-image-to-file-system)), but the VM does, and the
+  whole session process runs as root for it ([vm.md](vm.md#privileges)). That has to change before the
   first public version.
 - `ask` mode (it denies for now), byte budgets, `moat log`, `--publish`, a cache for dependencies, other agents:
   phase 2.

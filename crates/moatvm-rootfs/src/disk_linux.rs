@@ -1,219 +1,37 @@
-//! Writing the tree to disk and making the file system: the parts that need Linux.
+//! Making the file system and copying it: the parts that need Linux.
 
-use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
-use std::os::fd::OwnedFd;
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
-use rustix::fs::{AtFlags, FileType, Gid, Mode, OFlags, ResolveFlags, Timespec, Timestamps, Uid, XattrFlags, makedev};
-
-use crate::archive::Archive;
 use crate::error::Context;
-use crate::tree::{Content, InodeId, Kind, Tree};
-use crate::{Error, Result, layer};
+use crate::{Error, Result};
 
-/// Whether owners, device nodes and file capabilities are written, which needs root.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Privileges {
-    Root,
-    /// Leaves them out. For tests: such a file system is not what the image says.
-    #[cfg(test)]
-    None,
-}
+/// As much of what mke2fs says goes into an error.
+const MAX_MESSAGE: u64 = 1000;
+/// Making a file system may take this long. The largest that is allowed takes minutes. But for every file, mke2fs reads
+/// the directory from its start, so with some hundred thousand files in one directory it would be busy for days.
+const MAX_TIME: Duration = Duration::from_secs(3600);
 
 /// Checks that images can be converted here.
-pub fn check(privileges: Privileges) -> Result<()> {
-    if privileges == Privileges::Root && !rustix::process::geteuid().is_root() {
-        return Err(Error::Unsupported(
-            "converting images needs root, for the owners and device nodes in them",
-        ));
-    }
+pub fn check() -> Result<()> {
     Ok(())
 }
 
-/// The directory the tree is written to. All paths are looked up below it, by the kernel, without following links.
-struct Staging(OwnedFd);
-
-impl Staging {
-    fn open(dir: &Path) -> io::Result<Self> {
-        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        Ok(Self(rustix::fs::open(dir, flags, Mode::empty())?))
-    }
-
-    fn open_below(&self, path: &[u8], flags: OFlags, mode: Mode) -> io::Result<OwnedFd> {
-        let path = if path.is_empty() { b"." } else { path };
-        let resolve = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS;
-        Ok(rustix::fs::openat2(
-            &self.0,
-            path,
-            flags | OFlags::CLOEXEC,
-            mode,
-            resolve,
-        )?)
-    }
-
-    /// Opens the directory `path` is in and returns the last part of `path`.
-    fn parent<'p>(&self, path: &'p [u8]) -> io::Result<(OwnedFd, &'p [u8])> {
-        let (dir, name) = match path.iter().rposition(|&b| b == b'/') {
-            Some(slash) => (&path[..slash], &path[slash + 1..]),
-            None => (&b""[..], path),
-        };
-        Ok((
-            self.open_below(dir, OFlags::PATH | OFlags::DIRECTORY, Mode::empty())?,
-            name,
-        ))
-    }
-
-    fn create(&self, path: &[u8]) -> io::Result<File> {
-        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL;
-        Ok(self.open_below(path, flags, Mode::RUSR | Mode::WUSR)?.into())
-    }
-}
-
-/// Writes `tree` into the empty directory `dir`. The contents come from the layers' blobs.
-pub fn extract(tree: &Tree, layers: &[PathBuf], dir: &Path, privileges: Privileges) -> Result<()> {
-    let staging = Staging::open(dir).context(|| format!("open {}", dir.display()))?;
-    let paths = tree.paths();
-    let mut first: HashMap<InodeId, &[u8]> = HashMap::new();
-    let mut wanted: HashMap<(usize, usize), InodeId> = HashMap::new();
-    let mut links = Vec::new();
-
-    for (path, id) in &paths {
-        if let Some(&first) = first.get(id) {
-            links.push((first, path));
-            continue;
-        }
-        first.insert(*id, path);
-        if let Kind::File {
-            content: Content::Layer { layer, entry },
-            ..
-        } = &tree.inode(*id).kind
-        {
-            wanted.insert((*layer, *entry), *id);
-        } else if !path.is_empty() {
-            make(&staging, path, &tree.inode(*id).kind, privileges)
-                .context(|| format!("create /{}", path.escape_ascii()))?;
-        }
-    }
-
-    for (number, blob) in layers.iter().enumerate() {
-        let what = || format!("unpack layer {number}");
-        let mut archive = Archive::new(layer::open(blob).context(what)?);
-        while let Some(entry) = archive.next().context(what)? {
-            let Some(id) = wanted.remove(&(number, entry.number)) else {
-                continue;
-            };
-            let path = first[&id];
-            staging
-                .create(path)
-                .and_then(|mut file| archive.copy_content(&mut file))
-                .context(|| format!("write /{}", path.escape_ascii()))?;
-        }
-    }
-    if !wanted.is_empty() {
-        return Err(Error::Image("a layer changed while it was unpacked".to_owned()));
-    }
-
-    let made = |id: InodeId| {
-        privileges == Privileges::Root || !matches!(tree.inode(id).kind, Kind::CharDevice(..) | Kind::BlockDevice(..))
-    };
-    for (target, path) in links {
-        let (from, from_name) = staging.parent(target).context(|| "open directory".to_owned())?;
-        let (to, to_name) = staging.parent(path).context(|| "open directory".to_owned())?;
-        match rustix::fs::linkat(from, from_name, to, to_name, AtFlags::empty()) {
-            Err(rustix::io::Errno::NOENT) if privileges != Privileges::Root => Ok(()), // to a device node
-            other => other,
-        }
-        .context(|| format!("link /{}", path.escape_ascii()))?;
-    }
-    // Backwards, so that a directory's time and mode are set after everything in it was written.
-    for (path, id) in paths.iter().rev() {
-        if first[id] == path.as_slice() && made(*id) {
-            finish(&staging, path, tree, *id, privileges)
-                .context(|| format!("set owner and mode of /{}", path.escape_ascii()))?;
-        }
-    }
-    Ok(())
-}
-
-/// Creates everything but files with content from a layer.
-fn make(staging: &Staging, path: &[u8], kind: &Kind, privileges: Privileges) -> io::Result<()> {
-    let owner = Mode::RUSR | Mode::WUSR;
-    let device = |file_type, major, minor| -> io::Result<()> {
-        if privileges == Privileges::Root {
-            let (dir, name) = staging.parent(path)?;
-            rustix::fs::mknodat(dir, name, file_type, owner, makedev(major, minor))?;
-        }
-        Ok(())
-    };
-    match kind {
-        Kind::Directory => {
-            let (dir, name) = staging.parent(path)?;
-            rustix::fs::mkdirat(dir, name, Mode::RWXU)?;
-        }
-        Kind::Symlink(target) => {
-            let (dir, name) = staging.parent(path)?;
-            rustix::fs::symlinkat(target.as_slice(), dir, name)?;
-        }
-        Kind::Fifo => {
-            let (dir, name) = staging.parent(path)?;
-            rustix::fs::mknodat(dir, name, FileType::Fifo, owner, 0)?;
-        }
-        Kind::CharDevice(major, minor) => device(FileType::CharacterDevice, *major, *minor)?,
-        Kind::BlockDevice(major, minor) => device(FileType::BlockDevice, *major, *minor)?,
-        Kind::File { content, .. } => {
-            if let Content::Host(host) = content {
-                io::copy(&mut File::open(host)?, &mut staging.create(path)?)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Sets owner, extended attributes, mode and time. In this order: a new owner clears setuid and capabilities.
-fn finish(staging: &Staging, path: &[u8], tree: &Tree, id: InodeId, privileges: Privileges) -> io::Result<()> {
-    let inode = tree.inode(id);
-    let (dir, name) = if path.is_empty() {
-        (
-            staging.open_below(b"", OFlags::PATH | OFlags::DIRECTORY, Mode::empty())?,
-            &b"."[..],
-        )
-    } else {
-        staging.parent(path)?
-    };
-    if privileges == Privileges::Root {
-        let (uid, gid) = (Uid::from_raw(inode.uid), Gid::from_raw(inode.gid));
-        rustix::fs::chownat(&dir, name, Some(uid), Some(gid), AtFlags::SYMLINK_NOFOLLOW)?;
-        if !inode.xattrs.is_empty() && matches!(inode.kind, Kind::File { .. } | Kind::Directory) {
-            let file = staging.open_below(path, OFlags::RDONLY, Mode::empty())?;
-            for (key, value) in &inode.xattrs {
-                rustix::fs::fsetxattr(&file, key.as_str(), value, XattrFlags::empty())?;
-            }
-        }
-    }
-    if !matches!(inode.kind, Kind::Symlink(_)) {
-        // The name is no symlink, so this follows nothing.
-        rustix::fs::chmodat(&dir, name, Mode::from_raw_mode(inode.mode), AtFlags::empty())?;
-    }
-    let time = Timespec {
-        // ext4 with 256-byte inodes ends in 2446; what lies beyond is nonsense in the archive.
-        tv_sec: i64::try_from(inode.mtime.min(1 << 33)).unwrap_or(0),
-        tv_nsec: 0,
-    };
-    let times = Timestamps {
-        last_access: time,
-        last_modification: time,
-    };
-    rustix::fs::utimensat(&dir, name, &times, AtFlags::SYMLINK_NOFOLLOW)?;
-    Ok(())
-}
-
-/// Makes a sparse file of `size` bytes at `dst` with an ext4 file system that holds `src`. `seed` is 32 hex digits
-/// and decides about the UUID, so that the same image gives the same file system.
-pub fn make_ext4(src: &Path, dst: &Path, size: u64, inodes: u64, seed: &str) -> Result<()> {
+/// Makes a sparse file of `size` bytes at `dst` with an ext4 file system. What is in it comes from `archive`, which
+/// writes a tar archive for `mke2fs` to its argument. `seed` is 32 hex digits and decides about the UUID, so that the
+/// same image gives the same file system.
+pub fn make_ext4(
+    mke2fs: &Path,
+    dst: &Path,
+    size: u64,
+    inodes: u64,
+    seed: &str,
+    archive: impl FnOnce(&mut dyn Write) -> Result<()>,
+) -> Result<()> {
     let what = || format!("make a file system at {}", dst.display());
     File::create_new(dst).and_then(|f| f.set_len(size)).context(what)?;
     let uuid = format!(
@@ -224,40 +42,87 @@ pub fn make_ext4(src: &Path, dst: &Path, size: u64, inodes: u64, seed: &str) -> 
         &seed[17..20],
         &seed[20..32]
     );
-    let output = tool("mkfs.ext4")
+    // A file and not a pipe: nobody would empty the pipe as long as the archive is written.
+    let mut messages = tempfile::tempfile().context(what)?;
+    let mut child = Command::new(mke2fs)
         // No journal: the file system does not outlive the session. No reserved blocks: the free space is the agent's.
-        .args(["-q", "-F", "-b", "4096", "-m", "0", "-O", "^has_journal", "-L", "moat"])
+        .args([
+            "-q",
+            "-F",
+            "-t",
+            "ext4",
+            "-b",
+            "4096",
+            "-m",
+            "0",
+            "-O",
+            "^has_journal",
+            "-L",
+            "moat",
+        ])
         .args(["-N", &inodes.to_string(), "-U", &uuid])
         .args(["-E", &format!("hash_seed={uuid},lazy_itable_init=1,nodiscard")])
-        .arg("-d")
-        .args([src, dst])
+        .args(["-d", "-"])
+        .arg(dst)
+        // Its built-in settings instead of those in /etc/mke2fs.conf, so that every host makes the same.
+        .env_clear()
+        .env("MKE2FS_CONFIG", "/nonexistent")
         .env("E2FSPROGS_FAKE_TIME", "1")
-        .stdin(Stdio::null())
-        .output();
-    let output = match output {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Err(Error::Unsupported(
-                "mkfs.ext4 is missing: install e2fsprogs 1.43 or newer",
-            ));
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(messages.try_clone().context(what)?)
+        .spawn()
+        .context(|| format!("run {}", mke2fs.display()))?;
+    let written = match child.stdin.take() {
+        Some(stdin) => {
+            let until = Instant::now() + MAX_TIME;
+            archive(&mut BufWriter::with_capacity(1 << 20, Deadline { out: stdin, until }))
         }
-        other => other.context(|| "run mkfs.ext4".to_owned())?,
+        None => Ok(()),
     };
-    if !output.status.success() {
-        let message = String::from_utf8_lossy(&output.stderr);
-        return Err(io::Error::other(format!("mkfs.ext4 failed: {}", message.trim()))).context(what);
+    // If mke2fs has given up, its message says why, and not that the pipe is broken.
+    let gave_up = matches!(&written, Err(Error::Io { source, .. }) if source.kind() == io::ErrorKind::BrokenPipe);
+    if written.is_err() && !gave_up {
+        let _ = child.kill();
+    }
+    let status = child.wait().context(what)?;
+    if !gave_up {
+        written?;
+    }
+    if gave_up || !status.success() {
+        let mut message = Vec::new();
+        messages
+            .rewind()
+            .and_then(|()| messages.take(MAX_MESSAGE).read_to_end(&mut message))
+            .context(what)?;
+        return Err(io::Error::other(format!("mke2fs failed: {}", printable(&message)))).context(what);
     }
     Ok(())
 }
 
-/// A command of the system. Debian leaves the directories of the administrator's commands out of a normal user's PATH.
-pub fn tool(name: &str) -> Command {
-    // Never an empty first entry: that would mean the current directory.
-    let path = std::env::var_os("PATH").filter(|p| !p.is_empty());
-    let mut path = path.unwrap_or_else(|| "/usr/bin:/bin".into());
-    path.push(":/usr/sbin:/sbin");
-    let mut command = Command::new(name);
-    command.env("PATH", path);
-    command
+/// Fails when the time is over. mke2fs takes the archive only as fast as it works, so that is soon enough.
+struct Deadline<W> {
+    out: W,
+    until: Instant,
+}
+
+impl<W: Write> Write for Deadline<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if Instant::now() >= self.until {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "it takes too long"));
+        }
+        self.out.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
+/// A message with names from the image in it, without what a terminal takes for commands.
+fn printable(message: &[u8]) -> String {
+    let message = String::from_utf8_lossy(message);
+    message.trim().replace(|c: char| c.is_control(), " ")
 }
 
 /// Copies the file `src` to the new file `dst`: shared blocks where the file system can do that, otherwise only the
@@ -298,10 +163,48 @@ fn copy_sparse(mut from: File, mut to: &File) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
     use std::os::unix::fs::MetadataExt;
 
     use super::*;
+
+    #[test]
+    fn messages_do_not_command_the_terminal() {
+        let message = b"mke2fs: while writing \"\x1b]52;c;cm0=\x07\xc2\x9b\n\xff\"\n";
+        assert_eq!(printable(message), "mke2fs: while writing \" ]52;c;cm0=   \u{fffd}\"");
+    }
+
+    #[test]
+    fn time_is_bounded() {
+        let now = Instant::now();
+        let write = |until| Deadline { out: Vec::new(), until }.write_all(b"x");
+        assert!(write(now + MAX_TIME).is_ok());
+        assert!(write(now).is_err());
+    }
+
+    #[test]
+    fn a_failed_mke2fs_is_noticed() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let make = |name: &str, program: &str, archive: fn(&mut dyn Write) -> Result<()>| {
+            make_ext4(
+                Path::new(program),
+                &dir.path().join(name),
+                1 << 20,
+                16,
+                &"0".repeat(32),
+                archive,
+            )
+            .expect_err(name)
+            .to_string()
+        };
+        // More than a pipe holds.
+        let large = |out: &mut dyn Write| out.write_all(&[0; 4 << 20]).context(|| "write".to_owned());
+        assert!(make("gave up", "/bin/false", large).contains("mke2fs failed"));
+        assert!(make("gave up in the end", "/bin/false", |_| Ok(())).contains("mke2fs failed"));
+        assert!(make("missing", "/no/mke2fs", |_| Ok(())).contains("run /no/mke2fs"));
+        // Ends, although `cat` would wait for more: the archive's own error counts.
+        let bad = |_: &mut dyn Write| Err(Error::Image("bad".to_owned()));
+        assert_eq!(make("bad archive", "/bin/cat", bad), "image: bad");
+    }
 
     #[test]
     fn clone_keeps_content_and_holes() {
