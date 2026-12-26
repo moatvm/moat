@@ -32,6 +32,7 @@ the maintainer before implementing it.
 | Crate | What |
 |---|---|
 | `crates/moatvm` | the CLI, binary `moat` |
+| `crates/moatvm-proto` | the protocol between the host and the guest init, and its host side ([docs/proto.md](docs/proto.md)) |
 
 ## Platforms
 
