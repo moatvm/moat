@@ -57,25 +57,37 @@ pub fn serve(stream: &UnixStream, processes: &Processes, program: &Program, tty:
     let (writer, ended, queued) = (&writer, &ended, &queued);
     thread::scope(|scope| {
         let (input, queue) = mpsc::channel();
-        scope.spawn(move || {
-            receive(stream, input, queued, tty.is_some());
-            // Either the host is gone, or the program has ended and this does nothing.
-            processes.kill(id);
-        });
-        scope.spawn(move || feed(stdin, &queue, queued, writer, ended));
-        let exit = thread::scope(|pumps| {
-            for (kind, from) in outputs {
-                pumps.spawn(move || pump(from, kind, writer, ended));
-            }
-            let exit = started.exited.recv();
-            drop(running);
-            exit
-        });
-        let sent = match exit {
-            Ok(exit) => send(writer, |stream| frame::send(stream, &exit)),
-            Err(_) => Err(Error::Closed),
+        let start_threads = || -> io::Result<Vec<_>> {
+            thread::Builder::new().spawn_scoped(scope, move || {
+                receive(stream, input, queued, tty.is_some());
+                // Either the host is gone, or the program has ended and this does nothing.
+                processes.kill(id);
+            })?;
+            thread::Builder::new().spawn_scoped(scope, move || feed(stdin, &queue, queued, writer, ended))?;
+            let pump =
+                |(kind, from)| thread::Builder::new().spawn_scoped(scope, move || pump(from, kind, writer, ended));
+            outputs.into_iter().map(pump).collect()
         };
-        // Ends receive, which waits for the host.
+        let sent = match start_threads() {
+            Ok(pumps) => {
+                let exit = started.exited.recv();
+                drop(running);
+                for pump in pumps {
+                    let _ = pump.join();
+                }
+                match exit {
+                    Ok(exit) => send(writer, |stream| frame::send(stream, &exit)),
+                    Err(_) => Err(Error::Closed),
+                }
+            }
+            // The guest has run out of threads, maybe through this very program. Nobody can look after it.
+            Err(err) => {
+                processes.kill(id);
+                drop(running);
+                Err(io::Error::new(err.kind(), format!("cannot start a thread: {err}")).into())
+            }
+        };
+        // Ends receive, which waits for the host, and whoever waits to send.
         let _ = stream.shutdown(Shutdown::Both);
         sent
     })
@@ -248,41 +260,56 @@ fn pump(mut from: File, kind: Kind, writer: &Mutex<&UnixStream>, ended: &PipeRea
         return;
     }
     let mut buf = vec![0; MAX_DATA];
-    let mut deadline = None;
+    // Once the program has ended: when to stop, and how many of the next bytes may still be its own. Those are sent
+    // however long the host takes. What comes after them was written by something it left behind.
+    let mut rest: Option<(Instant, usize)> = None;
     loop {
-        match from.read(&mut buf) {
+        let got = match from.read(&mut buf) {
             Ok(0) => return,
-            Ok(n) => {
-                if send(writer, |stream| frame::write(stream, kind, &buf[..n])).is_err() {
-                    return;
-                }
-                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                    return;
-                }
-                continue;
-            }
+            Ok(n) => n,
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => 0,
             // EIO: nobody has the terminal open any more.
             Err(_) => return,
+        };
+        if got > 0 && send(writer, |stream| frame::write(stream, kind, &buf[..got])).is_err() {
+            return;
         }
+        if let Some((deadline, own)) = &mut rest {
+            *own = if got > 0 { own.saturating_sub(got) } else { 0 };
+            if *own == 0 && Instant::now() >= *deadline {
+                return;
+            }
+            if got == 0 {
+                let mut fds = [PollFd::new(from.as_fd(), PollFlags::POLLIN)];
+                let quiet = PollTimeout::try_from(QUIET).unwrap_or(PollTimeout::ZERO);
+                if !matches!(wait(&mut fds, quiet), Ok(true)) {
+                    return;
+                }
+            }
+            continue;
+        }
+        // Look for the end after every read, not only when there is nothing to read: that may never happen.
         let mut fds = [
             PollFd::new(from.as_fd(), PollFlags::POLLIN),
             PollFd::new(ended.as_fd(), PollFlags::POLLIN),
         ];
-        let waited = if deadline.is_some() {
-            wait(&mut fds[..1], PollTimeout::try_from(QUIET).unwrap_or(PollTimeout::ZERO))
-        } else {
-            wait(&mut fds, PollTimeout::NONE)
-        };
-        match waited {
-            Ok(true) => {}
-            Ok(false) | Err(_) => return,
+        let timeout = if got > 0 { PollTimeout::ZERO } else { PollTimeout::NONE };
+        if wait(&mut fds, timeout).is_err() {
+            return;
         }
-        if deadline.is_none() && fds[1].any() == Some(true) {
-            deadline = Some(Instant::now() + DRAIN);
+        if fds[1].any() == Some(true) {
+            rest = Some((Instant::now() + DRAIN, capacity(&from)));
         }
     }
+}
+
+/// How much a pipe can hold. The kernel's buffer of a terminal is smaller than the default used for it here.
+fn capacity(from: &File) -> usize {
+    fcntl::fcntl(from, FcntlArg::F_GETPIPE_SZ)
+        .ok()
+        .and_then(|size| usize::try_from(size).ok())
+        .unwrap_or(MAX_DATA)
 }
 
 /// Waits for one of `fds`. Returns `false` if the time was over first.
@@ -300,4 +327,38 @@ fn set_nonblocking(file: &File) -> io::Result<()> {
     let flags = OFlag::from_bits_retain(fcntl::fcntl(file, FcntlArg::F_GETFL)?);
     fcntl::fcntl(file, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use nix::sys::socket::setsockopt;
+    use nix::sys::socket::sockopt::SndBuf;
+
+    use super::*;
+
+    #[test]
+    fn a_slow_host_gets_all_that_the_program_wrote() {
+        // A program can make its pipe larger, and then it leaves more behind than one read takes.
+        const SIZE: usize = 4 * MAX_DATA;
+        let (from, mut to) = io::pipe().expect("pipe");
+        fcntl::fcntl(&to, FcntlArg::F_SETPIPE_SZ(SIZE as i32)).expect("a larger pipe");
+        to.write_all(&[7; SIZE]).expect("fill the pipe");
+        let (ended, running) = io::pipe().expect("pipe");
+        drop(running);
+        let (host, guest) = UnixStream::pair().expect("pair");
+        setsockopt(&guest, SndBuf, &4096).expect("a small buffer");
+        let reader = thread::spawn(move || {
+            let mut got = 0;
+            while let Ok(Some(frame)) = frame::read(&host) {
+                got += frame.payload.len();
+                thread::sleep(DRAIN * 2 / 3);
+            }
+            got
+        });
+        pump(File::from(OwnedFd::from(from)), Kind::Data, &Mutex::new(&guest), &ended);
+        drop(guest);
+        assert_eq!(reader.join().expect("no panic"), SIZE);
+        // Open until now, as if something in the background had it: the end of the pipe did not stop the pump.
+        drop(to);
+    }
 }

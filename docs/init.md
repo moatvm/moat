@@ -66,12 +66,17 @@ There are no namespaces around it. The VM is the container, and several programs
 a `git bundle` afterwards, should see each other's files and processes.
 
 When the main process of a program has ended, its output is read until it is quiet for 100 ms, for at most 2 seconds.
+What the program itself wrote is sent even if the host takes longer to read it: the limit is there for what it left in
+the background, which may never stop writing.
 What it left in the background keeps running, as after a logout, until the VM ends. When the *host* goes away, the
 process group is killed.
 
 **Reaping.** One thread collects every child, because PID 1 inherits all orphans. Programs are started, signalled and
 collected under one lock. So a signal never goes to a process that got the pid of one that has ended, and a program
 that ends at once is not missed.
+
+**Out of threads.** A program needs up to four threads in `moat-init`, and a fork bomb can use up all there are. If one
+cannot be started, the program is killed and the connection closed, so the host gets an error and does not wait.
 
 ## Files
 

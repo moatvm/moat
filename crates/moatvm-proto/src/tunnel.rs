@@ -20,7 +20,11 @@ pub fn splice(framed: &UnixStream, tcp: &TcpStream) -> Result<(), Error> {
         result
     };
     thread::scope(|scope| {
-        let out = scope.spawn(|| or_close(to_frames(tcp, framed)));
+        // In the guest an attacker can use up all threads. Then this must not panic.
+        let out = match thread::Builder::new().spawn_scoped(scope, || or_close(to_frames(tcp, framed))) {
+            Ok(out) => out,
+            Err(err) => return or_close(Err(err.into())),
+        };
         let back = or_close(from_frames(framed, tcp));
         let out = out.join().unwrap_or(Err(Error::Closed));
         back.and(out)

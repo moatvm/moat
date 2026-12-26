@@ -6,7 +6,7 @@
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, TcpListener};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use moatvm_proto::host::{Dial, Event, Guest, Limits};
-use moatvm_proto::{Exec, PORT, Request, WinSize, frame};
+use moatvm_proto::{Error, Exec, PORT, Request, WinSize, frame};
 
 const LIMITS: Limits = Limits {
     bytes: 64 << 20,
@@ -324,6 +324,72 @@ fn a_lost_connection_kills_the_program() {
             );
         }
     }
+}
+
+/// A fork bomb can use up all threads at any point of an operation. The host has to get an answer all the same.
+#[test]
+#[ignore = "needs KVM: make test-init-vm"]
+fn a_guest_without_threads_does_not_hang() {
+    let vm = Vm::ready("", false);
+    let guest = vm.guest();
+    let server = guest.exec(&sh("", "exec nc -lk -p 3000 -e cat")).expect("server");
+    // Only builtins: it has to work when nothing else can be started. The fourth field of loadavg has the number of
+    // threads there are, and a limit applies to root, too.
+    let script = "while read more; do
+            read a b c threads rest </proc/loadavg
+            [ $more = all ] && limit=$most || limit=$((${threads#*/} + more))
+            echo $limit >/proc/sys/kernel/threads-max && echo set
+        done";
+    let mut limiter = guest
+        .exec(&sh("", &format!("read most </proc/sys/kernel/threads-max; {script}")))
+        .expect("limiter");
+    let mut limit = |more: &str| {
+        limiter.stdin.write_all(format!("{more}\n").as_bytes()).expect("write");
+        assert_eq!(limiter.output.next().expect("output"), Event::Stdout(b"set\n".to_vec()));
+    };
+    let limits = Limits {
+        time: Duration::from_secs(5),
+        ..LIMITS
+    };
+    let (mut failed, mut worked) = (0, 0);
+    for more in 0..10 {
+        limit(&more.to_string());
+        let result = guest.run(&sh("", "echo $$; exec sleep 0.2"), limits);
+        println!("{more} threads left: run: {result:?}");
+        assert!(!matches!(result, Err(Error::TimedOut)), "{more} threads left");
+        match result {
+            Ok(_) => worked += 1,
+            Err(_) => failed += 1,
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+        let mut client = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+        let (accepted, _) = listener.accept().expect("accept");
+        client.set_read_timeout(Some(limits.time)).expect("timeout");
+        thread::scope(|scope| {
+            let forward = scope.spawn(|| {
+                let result = guest.forward(3000, &accepted);
+                let _ = accepted.shutdown(Shutdown::Both);
+                result
+            });
+            let _ = client.write_all(b"x");
+            let _ = client.shutdown(Shutdown::Write);
+            let end = client.read_to_end(&mut Vec::new());
+            assert!(
+                !end.is_err_and(|err| err.kind() == io::ErrorKind::WouldBlock),
+                "{more} threads left: forward hangs"
+            );
+            println!("{more} threads left: forward: {:?}", forward.join().expect("no panic"));
+        });
+        limit("all");
+        let start = Instant::now();
+        while vm.sh("", "ps").contains("sleep 0.2") {
+            assert!(start.elapsed() < Duration::from_secs(5), "a program was left running");
+        }
+    }
+    assert!(failed > 0 && worked > 0, "{failed} failed, {worked} worked");
+    assert!(!vm.console().contains("panicked"), "{}", vm.console());
+    drop(server);
 }
 
 /// Why the end of a stream is a frame of its own (docs/proto.md). If this fails, Firecracker has changed.

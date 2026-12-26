@@ -104,7 +104,7 @@ impl<D: Dial> Guest<D> {
         let until = Instant::now() + limits.time;
         let Process { mut output, stdin, .. } = self.start(exec, until)?;
         output.until = Some(until);
-        stdin.close()?;
+        stdin.close_by(Some(until))?;
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         loop {
             let (to, bytes) = match output.next()? {
@@ -376,7 +376,17 @@ pub struct Stdin {
 impl Stdin {
     /// Ends the input. A program at a terminal does not notice.
     pub fn close(self) -> Result<(), Error> {
-        match frame::write(&self.stream, Kind::Eof, &[]) {
+        self.close_by(None)
+    }
+
+    /// The guest may have stopped reading, so even this small frame can block.
+    fn close_by(&self, until: Option<Instant>) -> Result<(), Error> {
+        let stream = &self.stream;
+        let result = match until {
+            Some(until) => frame::write(Timed { stream, until }, Kind::Eof, &[]),
+            None => frame::write(stream, Kind::Eof, &[]),
+        };
+        match result {
             // The program has ended already, which its output says better.
             Err(Error::Io(err)) if err.kind() == io::ErrorKind::BrokenPipe => Ok(()),
             result => result,
@@ -428,14 +438,14 @@ fn timed_out(err: io::Error) -> io::Error {
 
 impl Read for Timed<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.stream.set_read_timeout(self.left()?)?;
+        unless_closed(self.stream.set_read_timeout(self.left()?))?;
         self.stream.read(buf).map_err(timed_out)
     }
 }
 
 impl Write for Timed<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.stream.set_write_timeout(self.left()?)?;
+        unless_closed(self.stream.set_write_timeout(self.left()?))?;
         self.stream.write(buf).map_err(timed_out)
     }
 
@@ -445,8 +455,18 @@ impl Write for Timed<'_> {
 }
 
 fn no_deadline(stream: &UnixStream) -> io::Result<()> {
-    stream.set_read_timeout(None)?;
-    stream.set_write_timeout(None)
+    unless_closed(stream.set_read_timeout(None))?;
+    unless_closed(stream.set_write_timeout(None))
+}
+
+/// Passes on how setting a timeout went, except that the other side has closed the connection.
+///
+/// macOS refuses with `EINVAL` then. What the guest sent before is still there to be read, and nothing blocks any more.
+fn unless_closed(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(err) if err.kind() == io::ErrorKind::InvalidInput => Ok(()),
+        result => result,
+    }
 }
 
 #[cfg(test)]
@@ -545,6 +565,53 @@ mod tests {
         });
         let result = guest.put_file("/f", 0o644, "", io::repeat(0), SHORT.time);
         assert!(matches!(result, Err(Error::TimedOut)), "{result:?}");
+    }
+
+    #[test]
+    fn a_guest_that_stops_reading_does_not_hold_up_a_run() {
+        let guest = Guest::new(|_| {
+            let (ours, theirs) = UnixStream::pair()?;
+            let mut to_guest = ours.try_clone()?;
+            thread::spawn(move || {
+                let _ = frame::read(&theirs);
+                let mut started = Vec::new();
+                frame::write(&mut started, STARTED.0, STARTED.1).expect("encode");
+                let (last, first) = started.split_last().expect("not empty");
+                let _ = (&theirs).write_all(first);
+                // While the host waits for the last byte, fill the connection, so that not even an Eof fits.
+                thread::sleep(Duration::from_millis(100));
+                let _ = to_guest.set_nonblocking(true);
+                for size in [4096, 1] {
+                    while to_guest.write(&vec![0; size]).is_ok() {}
+                }
+                let _ = to_guest.set_nonblocking(false);
+                let _ = (&theirs).write_all(&[*last]);
+                thread::sleep(Duration::from_secs(20));
+            });
+            Ok(ours)
+        });
+        let start = Instant::now();
+        let result = guest.run(&Exec::default(), SHORT);
+        assert!(matches!(result, Err(Error::TimedOut)), "{result:?}");
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    /// On macOS a timeout can no longer be set then.
+    #[test]
+    fn what_came_before_the_connection_closed_is_read() {
+        let (ours, theirs) = UnixStream::pair().expect("pair");
+        (&theirs).write_all(b"last words").expect("write");
+        drop(theirs);
+        no_deadline(&ours).expect("no deadline");
+        let mut timed = Timed {
+            stream: &ours,
+            until: Instant::now() + Duration::from_secs(5),
+        };
+        let mut got = String::new();
+        timed.read_to_string(&mut got).expect("read");
+        assert_eq!(got, "last words");
+        let err = timed.write(b"x").expect_err("closed");
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
     }
 
     #[test]

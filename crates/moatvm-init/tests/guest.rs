@@ -20,6 +20,8 @@ use moatvm_proto::frame::{self, Kind};
 use moatvm_proto::host::{Completed, Dial, Event, Guest, Limits, Output, Process};
 use moatvm_proto::{Error, Exec, Exit, Request, WinSize};
 use nix::sys::prctl;
+use nix::sys::socket::setsockopt;
+use nix::sys::socket::sockopt::SndBuf;
 use nix::unistd::{getegid, geteuid};
 
 const LIMITS: Limits = Limits {
@@ -69,6 +71,16 @@ fn connect() -> UnixStream {
 
 fn guest() -> Guest<impl Dial> {
     Guest::new(|_| Ok(connect()))
+}
+
+/// A guest whose connections hold little, so that it notices at once when the host reads slowly.
+fn guest_with_small_buffers() -> Guest<impl Dial> {
+    Guest::new(|_| {
+        let (host, guest) = UnixStream::pair()?;
+        setsockopt(&guest, SndBuf, &4096)?;
+        SHARED.connections.lock().expect("lock").send(guest).expect("send");
+        Ok(host)
+    })
 }
 
 fn sh(script: &str) -> Exec {
@@ -333,6 +345,25 @@ fn what_a_program_leaves_behind_does_not_hold_up_its_end() {
             assert_eq!(exit, OK);
             assert!(start.elapsed() < Duration::from_secs(10), "{script}");
         }
+    }
+}
+
+#[test]
+fn a_flood_from_the_background_does_not_hide_the_end() {
+    // The host reads more slowly than yes writes, so there is always something to read in the guest.
+    for tty in [None, Some(WinSize { rows: 24, cols: 80 })] {
+        let mut exec = sh("trap '' HUP; yes & sleep 0.3");
+        exec.tty = tty;
+        let mut output = guest_with_small_buffers().exec(&exec).expect("exec").output;
+        let start = Instant::now();
+        let exit = loop {
+            assert!(start.elapsed() < Duration::from_secs(10), "no exit, tty: {tty:?}");
+            match output.next().expect("output") {
+                Event::Exit(exit) => break exit,
+                _ => thread::sleep(Duration::from_millis(10)),
+            }
+        };
+        assert_eq!(exit, OK);
     }
 }
 
