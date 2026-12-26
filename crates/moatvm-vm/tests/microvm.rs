@@ -512,11 +512,11 @@ fn a_broken_slot_is_skipped() {
     fs::create_dir(cgroup.join("stuck")).expect("create a cgroup");
     first.kill().expect_err("the cgroup cannot be removed");
 
-    let host = host();
+    let next = host();
     assert!(
-        host.problems().iter().any(|p| p.to_string().contains(&broken)),
+        next.problems().iter().any(|p| p.to_string().contains(&broken)),
         "{:?}",
-        host.problems()
+        next.problems()
     );
     let second = prepare("not-broken");
     assert_ne!(second.name(), broken);
@@ -528,6 +528,10 @@ fn a_broken_slot_is_skipped() {
         assert!(Instant::now() < deadline, "nobody removes the cgroup");
         std::thread::sleep(Duration::from_millis(20));
     }
+    // This process keeps the number until it ends, so nobody else removes the network. An installed moat-vmd could not do
+    // it later either, because it has a view of /run/netns of its own.
+    let removed = Command::new("ip").args(["netns", "del", &broken]).status();
+    assert!(removed.expect("run ip").success());
 }
 
 /// Starts another process that runs a VM. Returns it when it has said `line`, with what follows on that line.
