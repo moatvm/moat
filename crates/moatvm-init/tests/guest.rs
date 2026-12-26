@@ -343,9 +343,11 @@ fn orphans_are_reaped() {
 
 #[test]
 fn terminal() {
-    let mut exec = sh("trap 'stty size' WINCH; trap 'echo interrupted; exit 4' INT; \
-         stty size; test -t 0 -a -t 1 -a -t 2 && echo on a terminal; echo ours >/dev/tty; \
-         while :; do sleep 0.02; done");
+    // It says "next" when only the shell itself is left. While a child runs, some shells swallow a Control-C.
+    let mut exec = sh(
+        "stty size; test -t 0 -a -t 1 -a -t 2 && echo on a terminal; echo ours >/dev/tty; \
+         while read line; do stty size; echo next; done",
+    );
     exec.tty = Some(WinSize { rows: 24, cols: 80 });
     let mut process = guest().exec(&exec).expect("exec");
     let out = read_until(&mut process.output, "ours");
@@ -354,13 +356,14 @@ fn terminal() {
     guest()
         .resize(process.id, WinSize { rows: 50, cols: 132 })
         .expect("resize");
-    read_until(&mut process.output, "50 132");
+    process.stdin.write_all(b"\n").expect("write");
+    let out = read_until(&mut process.output, "next");
+    assert!(out.contains("50 132"), "{out}");
 
     // Control-C, which only works at a controlling terminal.
     process.stdin.write_all(b"\x03").expect("write");
-    let (out, exit) = finish(&mut process.output);
-    assert!(out.contains("interrupted"), "{out}");
-    assert_eq!(exit.code, 4);
+    let (_, exit) = finish(&mut process.output);
+    assert_eq!((exit.code, exit.signal), (130, Some(2)));
 }
 
 #[test]

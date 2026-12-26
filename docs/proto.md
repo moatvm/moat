@@ -85,6 +85,8 @@ looking at the host's end of it and does not notice that the host has closed it.
 
 If the host does not read, output backs up and the program blocks while writing. Nothing is dropped.
 
+`connect` has no window. If a server in the VM does not read, it learns only when it reads again that the client is gone.
+
 ## What the host may rely on
 
 The guest is hostile ([threat-model.md](threat-model.md)): whoever is root in the VM can replace `moat-init` and answer
