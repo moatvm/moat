@@ -4,7 +4,8 @@ Moat lets a coding agent run unattended in a microVM. This document says what Mo
 countermeasure answers which attack. It is the reference for design and for review: a change that weakens a
 countermeasure listed here is a security change.
 
-**Status:** mostly design. Implemented so far, as a library that no command uses yet: the resolver (attack 3). The
+**Status:** mostly design. Implemented so far, as libraries that no command uses yet: the [resolver](dns.md) (attack 3)
+and the [proxy](proxy.md) (attacks 1, 2, 4, the proxy's part of 5, and placeholders for 6). The
 [phases](concept.md#phases) say when each countermeasure comes, and each phase ends with a test that tries to get
 around it.
 
@@ -44,8 +45,8 @@ Everything that crosses one of these boundaries is input from the adversary and 
 
 | # | Attack | Example | Countermeasure |
 |---|---|---|---|
-| 1 | Leak data through an allowed domain | `npm publish`, creating a gist, an issue comment, an upload to PyPI | L7 rules per protocol: only reading methods and paths |
-| 2 | Leak through the model API | a prompt to an Anthropic or OpenAI account of the attacker | the proxy puts in the key; requests with another key are denied |
+| 1 | Leak data through an allowed domain | `npm publish`, creating a gist, an issue comment, an upload to PyPI | L7 rules per protocol: only reading methods and paths, no body, no foreign credentials ([presets](policy.md#presets)) |
+| 2 | Leak through the model API | a prompt to an Anthropic or OpenAI account of the attacker; an image by URL, which Anthropic fetches from the attacker's server | the proxy puts in the key; requests with another key are denied, and so are requests that make the provider's servers contact another server |
 | 3 | Leak through DNS | resolving `secret.attacker.tld` | the host's [resolver](dns.md) answers only names from the policy and forwards nothing |
 | 4 | Get around the host list | domain fronting, shared CDN addresses, forged DNS answers | the proxy resolves names itself and compares SNI, the `Host` header and the policy after terminating TLS |
 | 5 | Reach internal systems | router, NAS, metadata endpoint, tailnet, Docker networks, the host's `localhost` | no routing out of the VM; the proxy refuses private, link-local and Tailscale ranges after resolving |
@@ -70,6 +71,10 @@ What Moat does not protect against, by design:
   VM and the proxy passes requests to the provider through without touching the credentials
   ([why](concept.md#secrets)). The agent could then send data to another account at the same provider. The other
   countermeasures apply. API keys keep the full protection.
+- **Reading is a narrow channel, too.** Which package, file or release the agent asks for tells something to whoever
+  can see it: the service itself, and an attacker who watches the public download counter of a package or a release of
+  their own. The presets leave out what shows more, such as pages with visitor statistics. Web search in the Messages
+  API stays allowed; its queries go to the search provider.
 - **Pass-through hosts get only an SNI check.** For hosts with certificate pinning the proxy cannot terminate TLS, so
   there are no path rules and no check of the `Host` header for them. Pass-through is off unless the policy names the
   host, and it is marked in the log.

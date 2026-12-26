@@ -1,5 +1,25 @@
 //! What the policy looks at in a request.
 
+use crate::HostName;
+
+/// An HTTP request, as far as the policy is concerned.
+#[derive(Clone, Copy, Debug)]
+pub struct Request<'a> {
+    pub host: &'a HostName,
+    /// Whether it came over TLS (and leaves over TLS).
+    pub encrypted: bool,
+    pub method: &'a str,
+    pub path: &'a RequestPath,
+    /// The query, without the `?` and not decoded.
+    pub query: Option<&'a str>,
+}
+
+impl Request<'_> {
+    pub(crate) fn reads(&self) -> bool {
+        matches!(self.method, "GET" | "HEAD")
+    }
+}
+
 /// The path of a request in the form rules are matched against: percent-decoded, repeated slashes as one.
 ///
 /// Servers disagree on what an encoded slash, a double slash or `..` means. Deny rules must hold for all of them, so

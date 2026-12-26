@@ -3,7 +3,8 @@
 
 CARGO ?= cargo
 # Clippy runs once per target, so code behind #[cfg(target_os = "...")] is checked for Linux and for macOS on
-# either system. Each target must be listed in rust-toolchain.toml.
+# either system. Each target must be listed in rust-toolchain.toml. Some crates compile C (aws-lc-sys), for which there
+# is no compiler for the other system. Clippy never links, so one that does nothing (true) is enough.
 LINT_TARGETS ?= x86_64-unknown-linux-gnu aarch64-apple-darwin
 
 .DEFAULT_GOAL := help
@@ -38,8 +39,11 @@ lint-fmt:
 	$(CARGO) fmt --all --check
 
 lint-clippy:
-	@set -e; for target in $(LINT_TARGETS); do \
+	@set -e; host=$$(rustc -vV | sed -n 's/^host: //p'); for target in $(LINT_TARGETS); do \
 		echo "$(CARGO) clippy --target $$target"; \
+		if [ "$$target" != "$$host" ]; then \
+			name=$$(echo "$$target" | tr - _); export "CC_$$name=true" "AR_$$name=true"; \
+		fi; \
 		$(CARGO) clippy --workspace --all-targets --locked --target $$target -- -D warnings; \
 	done
 

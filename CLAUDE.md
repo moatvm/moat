@@ -35,6 +35,7 @@ the maintainer before implementing it.
 | `crates/moatvm-policy` | the policy: `moat.toml`, rules, presets ([docs/policy.md](docs/policy.md)) |
 | `crates/moatvm-log` | the session log as JSON lines, shared by all parts ([docs/log.md](docs/log.md)) |
 | `crates/moatvm-dns` | the resolver ([docs/dns.md](docs/dns.md)) |
+| `crates/moatvm-proxy` | the policy proxy ([docs/proxy.md](docs/proxy.md)) |
 
 ## Platforms
 

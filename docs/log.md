@@ -9,6 +9,12 @@ them; every part of the session shares one `Log`.
 | `dns` | `name`, `type`, `answer`: `proxy` (the proxy's address), `empty` (no record of this type), `denied` (NXDOMAIN), `refused` |
 | `dns_invalid` | `reason`: what is wrong with a message to the resolver that is not a valid query. It was answered with an error (FORMERR, NOTIMP) or not at all |
 | `dns_dropped` | `queries`: how many were dropped because the guest asked too fast |
+| `connection_denied` | `host` (or null), `reason`: the [proxy](proxy.md) closed a connection before there was a request on it, for example TLS for a host the policy does not allow |
+| `request` | `id`, `method`, `scheme`, `host`, `path` (decoded, without the query), `decision`: `allow` or `deny`, `reason`: the rule, the preset, the mode or the check that decided. `host` and `path` are null if the request named none that is valid |
+| `response` | `id` of the request, `status` (null without a response), `sent` and `received`: bytes of the bodies, `error` if it failed |
+
+A `request` is written before anything is sent, a `response` when it has ended. A `CONNECT` appears only if it is
+denied: what matters is the requests inside.
 
 ## Rules
 

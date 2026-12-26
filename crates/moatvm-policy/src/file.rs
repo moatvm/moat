@@ -13,6 +13,8 @@ pub enum Error {
     Syntax(toml::de::Error),
     /// A name in `presets` that is not a preset.
     Preset(String),
+    /// `anthropic` and `anthropic:subscription` together: one replaces credentials, the other leaves them alone.
+    BothAnthropic,
     /// A `host` that is neither a host name nor `*.` and a host name.
     Host(String),
     /// A `methods` that is empty or holds something that is not in [`METHODS`].
@@ -28,6 +30,10 @@ impl fmt::Display for Error {
             Self::Preset(name) => {
                 let known: Vec<_> = Preset::ALL.iter().map(|preset| preset.name()).collect();
                 write!(f, "policy: unknown preset {name:?} (known: {})", known.join(", "))
+            }
+            Self::BothAnthropic => {
+                let (key, subscription) = (Preset::Anthropic, Preset::AnthropicSubscription);
+                write!(f, "policy: use either the preset {key} or {subscription}, not both")
             }
             Self::Host(host) => write!(f, "policy: {host:?} is not a host name or *.<host name>"),
             Self::Methods(host) => {
@@ -102,6 +108,8 @@ struct RuleTable {
     host: String,
     methods: Option<Vec<String>>,
     path: Option<String>,
+    #[serde(default)]
+    http: bool,
     action: ActionName,
 }
 
@@ -128,6 +136,13 @@ impl Policy {
     /// else.
     pub fn from_toml(text: &str, default_mode: Mode) -> Result<Self, Error> {
         let Network { mode, presets, rule } = toml::from_str::<File>(text).map_err(Error::Syntax)?.network;
+        let presets: Vec<_> = presets
+            .into_iter()
+            .map(|name| Preset::parse(&name).ok_or(Error::Preset(name)))
+            .collect::<Result<_, _>>()?;
+        if presets.contains(&Preset::Anthropic) && presets.contains(&Preset::AnthropicSubscription) {
+            return Err(Error::BothAnthropic);
+        }
         Ok(Self {
             mode: match mode {
                 None => default_mode,
@@ -136,10 +151,7 @@ impl Policy {
                 Some(ModeName::Allow) => Mode::Allow,
             },
             rules: rule.into_iter().map(parse_rule).collect::<Result<_, _>>()?,
-            presets: presets
-                .into_iter()
-                .map(|name| Preset::parse(&name).ok_or(Error::Preset(name)))
-                .collect::<Result<_, _>>()?,
+            presets,
         })
     }
 }
@@ -161,6 +173,7 @@ fn parse_rule(rule: RuleTable) -> Result<Rule, Error> {
         host,
         methods: rule.methods,
         path,
+        http: rule.http,
         action: match rule.action {
             ActionName::Allow => Action::Allow,
             ActionName::Deny => Action::Deny,
@@ -199,6 +212,7 @@ mod tests {
                 host: HostPattern::parse("api.stripe.com").expect("host"),
                 methods: Some(vec!["GET".into()]),
                 path: PathPattern::parse("/v1/**"),
+                http: false,
                 action: Action::Ask,
             }]
         );
@@ -226,6 +240,10 @@ mod tests {
             (
                 "[network]\npresets = [\"nmp\"]".into(),
                 "unknown preset \"nmp\" (known: anthropic, ",
+            ),
+            (
+                "[network]\npresets = [\"anthropic\", \"anthropic:subscription\"]".into(),
+                "not both",
             ),
             (rule("action = \"allow\""), "missing field `host`"),
             (rule("host = \"a.example\""), "missing field `action`"),

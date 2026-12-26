@@ -1,11 +1,10 @@
 # Policy
 
 The policy says what the agent in a session may reach. It is the `[network]` table of `moat.toml`; the crate
-[`moatvm-policy`](../crates/moatvm-policy) reads it. The [resolver](dns.md) and the proxy decide by the same `Policy`
-value, so that they cannot disagree.
+[`moatvm-policy`](../crates/moatvm-policy) reads it. The [resolver](dns.md) and the [proxy](proxy.md) decide by the
+same `Policy` value, so that they cannot disagree.
 
-**Status:** the format, the rules and the hosts of the presets are implemented, and the resolver uses them. What a
-preset allows within its hosts comes with the proxy.
+**Status:** implemented, except for `ask`, which counts as `deny` until phase 2.
 
 ```toml
 [network]
@@ -40,6 +39,7 @@ denied.
 | `host` | A host name, or `*.` and a host name for every name below it, at any depth but without the name itself. `*` alone and `*.com` are errors: for everything there is `mode`. |
 | `methods` | HTTP methods in upper case, from a fixed list (HTTP and WebDAV). A misspelled one is an error, because a `deny` rule with it would never match. Left out: all, also methods that are not in the list. |
 | `path` | A path in which `*` stands for one segment; `/**` at the end stands for everything below. Upper and lower case differ. Matched against the [decoded path](#paths) without the query. Left out: all. |
+| `http` | `true`: an `allow` rule also holds for unencrypted HTTP on port 80. Left out: only for HTTPS. `deny` and `ask` rules always hold for both. |
 | `action` | `allow`, `deny` or `ask` |
 
 A policy is about names, never about addresses: `10.0.0.1` as `host` is an error. Host names are compared in lower
@@ -65,15 +65,22 @@ What a server does beyond that, such as ignoring upper and lower case or cutting
 
 ## Presets
 
-| Preset | Hosts |
-|---|---|
-| `anthropic` | `api.anthropic.com` |
-| `anthropic:subscription` | `api.anthropic.com`, `platform.claude.com` (where Claude Code exchanges and renews the token) |
-| `npm` | `registry.npmjs.org` |
-| `github-read` | `github.com`, `api.github.com`, `codeload.github.com`, `raw.githubusercontent.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com` |
+| Preset | Hosts | Allows |
+|---|---|---|
+| `anthropic` | `api.anthropic.com` | `POST /v1/messages/**` with a [checked body](proxy.md#what-a-preset-can-demand), `GET` of `/v1/models/**` and `/api/**` (settings of Claude Code) |
+| `anthropic:subscription` | `api.anthropic.com`, `platform.claude.com` (where Claude Code exchanges and renews the token) | the same, and on `platform.claude.com` `POST /v1/oauth/token` and `GET /v1/oauth/**` |
+| `npm` | `registry.npmjs.org` | `GET` |
+| `github-read` | `github.com`, `api.github.com`, `codeload.github.com`, `raw.githubusercontent.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com` | on `github.com` cloning and fetching, releases, archives and raw files; on the others `GET` |
+
+Presets hold only for HTTPS, `GET` includes `HEAD`, and a request that reads may not have a body. Credentials must be
+the session's own ([proxy.md](proxy.md#what-a-preset-can-demand)), except with `anthropic:subscription`.
+
+What they leave out on purpose: `npm audit` and `npm login` (both send data), the GraphQL API and Git LFS of GitHub
+(reading needs `POST` there), and the web pages of `github.com`, whose visits the owner of a repository can see.
 
 `anthropic:subscription` is a preset of its own because it gives up a countermeasure
-([threat-model.md](threat-model.md#limits)); it should be visible in the policy that it is on.
+([threat-model.md](threat-model.md#limits)); it should be visible in the policy that it is on. The two Anthropic presets
+exclude each other.
 
 ## Whose policy it is
 
