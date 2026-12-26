@@ -3,7 +3,8 @@
 
 CARGO ?= cargo
 # Clippy runs once per target, so code behind #[cfg(target_os = "...")] is checked for Linux and for macOS on
-# either system. Each target must be listed in rust-toolchain.toml.
+# either system. Each target must be listed in rust-toolchain.toml. Some crates compile C (aws-lc-sys), for which there
+# is no compiler for the other system. Clippy never links, so one that does nothing (true) is enough.
 LINT_TARGETS ?= x86_64-unknown-linux-gnu aarch64-apple-darwin
 # Where the pinned Firecracker and guest kernel for the tests go. The tests with microVMs also work in there.
 ARTIFACTS ?= $(HOME)/.cache/moat/artifacts

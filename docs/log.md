@@ -11,6 +11,12 @@ them; every part of the session shares one `Log`.
 | `dns_dropped` | `queries`: how many were dropped because the guest asked too fast |
 | `packet` | `reason`: `denied` (somewhere the guest may not go, or too many connections) or `spoofed` (a forged source address), `protocol` (the IP protocol number), `destination`, `port` (TCP and UDP only). The [firewall](vm.md#denials) reports at most 20 per second |
 | `firewall` | `denied`, `spoofed`: how many packets the firewall stopped in the whole session, without IPv6 |
+| `connection_denied` | `host` (or null), `reason`: the [proxy](proxy.md) closed a connection before there was a request on it, for example TLS for a host the policy does not allow |
+| `request` | `id`, `method`, `scheme`, `host`, `path` (decoded, without the query), `decision`: `allow` or `deny`, `reason`: the rule, the preset, the mode or the check that decided. `host` and `path` are null if the request named none that is valid |
+| `response` | `id` of the request, `status` (null without a response), `sent` and `received`: bytes of the bodies, `error` if it failed |
+
+A `request` is written before anything is sent, a `response` when it has ended. A `CONNECT` appears only if it is
+denied: what matters is the requests inside.
 
 ## Rules
 

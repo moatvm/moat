@@ -35,6 +35,7 @@ the maintainer before implementing it.
 | `crates/moatvm-policy` | the policy: `moat.toml`, rules, presets ([docs/policy.md](docs/policy.md)) |
 | `crates/moatvm-log` | the session log as JSON lines, shared by all parts ([docs/log.md](docs/log.md)) |
 | `crates/moatvm-dns` | the resolver ([docs/dns.md](docs/dns.md)) |
+| `crates/moatvm-proxy` | the policy proxy ([docs/proxy.md](docs/proxy.md)) |
 | `crates/moatvm-rootfs` | OCI images to ext4 root file systems ([docs/rootfs.md](docs/rootfs.md)) |
 | `crates/moatvm-vm` | the Firecracker microVM, its jail and its network ([docs/vm.md](docs/vm.md)) |
 

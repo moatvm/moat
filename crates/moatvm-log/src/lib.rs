@@ -36,6 +36,37 @@ pub enum Event<'a> {
     DnsInvalid { reason: &'a str },
     /// The resolver dropped queries because the guest asked too fast.
     DnsDropped { queries: u64 },
+    /// The proxy closed a connection before there was a request on it.
+    ConnectionDenied {
+        /// The name the guest wanted, if it said one.
+        host: Option<&'a str>,
+        reason: &'a str,
+    },
+    /// The proxy decided about a request. Written before anything is sent.
+    Request {
+        /// Counts the requests of a session. The [`Event::Response`] has the same.
+        id: u64,
+        method: &'a str,
+        /// `https` or `http`.
+        scheme: &'a str,
+        host: Option<&'a str>,
+        /// Decoded and without the query, which can hold signatures and tokens.
+        path: Option<&'a str>,
+        decision: Decision,
+        /// What decided: a rule, a preset, the mode or a check of the proxy.
+        reason: &'a str,
+    },
+    /// An allowed request ended.
+    Response {
+        id: u64,
+        /// `None` if there was no response.
+        status: Option<u16>,
+        /// Bytes of the request body that left, and of the response body that came back.
+        sent: u64,
+        received: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<&'a str>,
+    },
     /// The firewall stopped a packet of the guest. Only some of many are recorded, see [`Event::Firewall`].
     Packet {
         reason: PacketReason,
@@ -48,6 +79,14 @@ pub enum Event<'a> {
     },
     /// How many packets the firewall stopped in the whole session.
     Firewall { denied: u64, spoofed: u64 },
+}
+
+/// What the proxy did with a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    Allow,
+    Deny,
 }
 
 /// Why the firewall stopped a packet.

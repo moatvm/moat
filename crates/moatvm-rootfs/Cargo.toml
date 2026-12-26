@@ -16,7 +16,7 @@ ruzstd = "0.9"
 tar = { version = "0.4", default-features = false }
 # Manifests and the image configuration are JSON.
 serde.workspace = true
-serde_json = "1.0"
+serde_json.workspace = true
 # Every blob is addressed by its SHA-256.
 sha2 = "0.11"
 tempfile = "3.27"
