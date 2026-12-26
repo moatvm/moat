@@ -272,6 +272,7 @@ fn claude_code_is_left_and_shown_again() {
     first.wait_for("for shortcuts");
     first.type_in(b"a draft");
     first.wait_for("draft");
+    assert_eq!(assert_hidden(KEY), 1);
     first.type_in(b"\x11");
     first.wait_for("leave: the agent goes on");
     first.type_in(b"d");

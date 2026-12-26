@@ -30,10 +30,12 @@ ProtectSystem=strict
 ReadWritePaths=/sys/fs/cgroup /run/netns
 ProtectHome=yes
 PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=/dev/kvm rw
+DeviceAllow=/dev/net/tun rw
 PrivateNetwork=yes
 PrivateIPC=yes
 ProtectHostname=yes
-ProtectClock=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 
@@ -44,5 +46,6 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
 RestrictRealtime=yes
 LockPersonality=yes
 SystemCallArchitectures=native
-SystemCallFilter=@system-service @mount
+# Firecracker needs seccomp for its own filter. Not every version of systemd has it in one of these groups.
+SystemCallFilter=@system-service @mount seccomp
 SystemCallErrorNumber=EPERM

@@ -1,10 +1,10 @@
 //! Moat's own directory in the user's home.
 
-use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Read};
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::{Error, Result, workspace};
@@ -30,14 +30,32 @@ pub(crate) struct SessionDir {
 
 /// Makes the directories below `state` that every session uses. This comes before anything else makes some there.
 pub(crate) fn prepare(state: &Path) -> Result<()> {
-    for dir in [state.join("work"), sockets(state), state.join("sessions")] {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .map_err(|e| Error::io(&format!("create {}", dir.display()), e))?;
+    let dirs = [state.join("work"), sockets(state), state.join("sessions")];
+    let failed = |dir: &Path, e| Error::io(&format!("create {}", dir.display()), e);
+    let make = |dir: &Path| DirBuilder::new().recursive(true).mode(0o700).create(dir);
+    make(state).map_err(|e| failed(state, e))?;
+    for dir in &dirs {
+        make(dir).map_err(|e| failed(dir, e))?;
+    }
+    for dir in [state].into_iter().chain(dirs.iter().map(PathBuf::as_path)) {
+        if !is_ours(dir) {
+            return Err(Error::Invalid(format!(
+                "others can change {}. Moat needs a directory that belongs to you and that only you can write to",
+                dir.display()
+            )));
+        }
+    }
+    for dir in &dirs {
+        fs::set_permissions(dir, Permissions::from_mode(0o700)).map_err(|e| failed(dir, e))?;
     }
     Ok(())
+}
+
+/// Whether this directory is the user's and nobody else can write to it. In any other one, what looks like a session can
+/// be somebody else's.
+pub(crate) fn is_ours(dir: &Path) -> bool {
+    let user = rustix::process::geteuid().as_raw();
+    fs::symlink_metadata(dir).is_ok_and(|dir| dir.is_dir() && dir.uid() == user && dir.mode() & 0o022 == 0)
 }
 
 /// Where the sockets of the running sessions are, each under the name of its session.
@@ -205,7 +223,6 @@ mod tests {
     /// The files are the user's business: what an agent has done, and which hosts it has asked for.
     #[test]
     fn nobody_else_can_look() {
-        use std::os::unix::fs::MetadataExt;
         let state = std::env::temp_dir().join(format!("moat-private-{}", std::process::id()));
         let _ = fs::remove_dir_all(&state);
         prepare(&state).expect("prepare");
@@ -216,6 +233,15 @@ mod tests {
             assert_eq!(mode & 0o077, 0, "{}", path.display());
         }
         drop(dir);
+
+        // Somebody else was there first, or could be there now.
+        fs::set_permissions(sockets(&state), Permissions::from_mode(0o777)).expect("chmod");
+        let error = prepare(&state).expect_err("others can write there").to_string();
+        assert!(error.contains("/run"), "{error}");
+        fs::set_permissions(sockets(&state), Permissions::from_mode(0o755)).expect("chmod");
+        prepare(&state).expect("others can only read there");
+        assert_eq!(fs::metadata(sockets(&state)).expect("metadata").mode() & 0o777, 0o700);
         fs::remove_dir_all(&state).expect("clean up");
+        assert!(!is_ours(Path::new("/tmp")) && !is_ours(Path::new("/proc/self")));
     }
 }

@@ -81,7 +81,7 @@ pub struct Running {
 
 /// The running sessions, sorted by name.
 pub fn sessions(state: &Path) -> Vec<Running> {
-    let mut sessions: Vec<_> = files(&state::sockets(state))
+    let mut sessions: Vec<_> = files(state, &state::sockets(state))
         .into_iter()
         .map(|(name, socket)| Running { name, socket })
         .filter(Running::is_alive)
@@ -106,7 +106,7 @@ pub fn find(state: &Path, name: Option<&str>) -> Result<Found> {
         _ => return Err(several(running.into_iter().map(|session| session.name).collect())),
     }
     let wanted = wanted.unwrap_or_default();
-    let mut ended: Vec<_> = files(&state.join("sessions"))
+    let mut ended: Vec<_> = files(state, &state.join("sessions"))
         .into_iter()
         .filter_map(|(file, path)| Some((file.strip_suffix(".txt")?.to_owned(), path)))
         .filter(|(name, _)| !wanted.is_empty() && name.starts_with(wanted))
@@ -126,8 +126,11 @@ pub fn find(state: &Path, name: Option<&str>) -> Result<Found> {
     }
 }
 
-/// The files in a directory of Moat, and their names.
-fn files(dir: &Path) -> Vec<(String, PathBuf)> {
+/// The files in a directory below `state`, and their names. None if somebody else could have put them there.
+fn files(state: &Path, dir: &Path) -> Vec<(String, PathBuf)> {
+    if !state::is_ours(state) || !state::is_ours(dir) {
+        return Vec::new();
+    }
     let entries = fs::read_dir(dir).into_iter().flatten().flatten();
     entries
         .filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.path())))

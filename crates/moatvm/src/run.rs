@@ -47,6 +47,7 @@ pub fn run(args: RunArgs) -> Result<u8, Error> {
     }
     // Behind sudo this also gives up root, which nothing here needs.
     User::current()?;
+    hide_key()?;
     let api_key = std::env::var(API_KEY).ok();
     if moatvm_session::interactive() {
         // The session gets a process of its own, so that it can go on without this terminal.
@@ -61,8 +62,14 @@ pub fn run(args: RunArgs) -> Result<u8, Error> {
     Ok(code)
 }
 
+/// Keeps the key from other programs of the user. This comes before this process has it, or as soon as it can.
+fn hide_key() -> Result<(), Error> {
+    hide_memory().map_err(|e| Error::Invalid(format!("protect the key: {e}")))
+}
+
 /// The process a session runs in. Its standard input is the connection to `moat run`.
 pub fn session_process() -> Result<u8, Error> {
+    hide_key()?;
     let (server, Request { args, api_key }) = Server::background()?;
     let server = Arc::new(server);
     Ok(finish(&server, session(args, api_key, &server)))
@@ -80,7 +87,6 @@ fn finish(server: &Server, result: Result<u8, Error>) -> u8 {
 
 fn session(args: RunArgs, api_key: Option<String>, server: &Arc<Server>) -> Result<u8, Error> {
     let say = |text: &str| server.say(text);
-    hide_memory().map_err(|e| Error::Invalid(format!("protect the key: {e}")))?;
     let user = User::current()?;
     let machine = machine(&user)?;
     let dir = std::env::current_dir().map_err(|e| Error::Invalid(format!("the current directory: {e}")))?;

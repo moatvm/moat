@@ -118,11 +118,15 @@ pub fn vms() -> Vec<PathBuf> {
 
 /// The processes of sessions that were started at a terminal. They are not children of the test, and go on without it.
 fn session_processes() -> Vec<Pid> {
+    processes(b"session-process")
+}
+
+/// The processes of `moat` with this command.
+fn processes(command: &[u8]) -> Vec<Pid> {
     let is_one = |dir: &Path| {
         let arguments = fs::read(dir.join("cmdline")).unwrap_or_default();
         let mut arguments = arguments.split(|&b| b == 0);
-        arguments.next().is_some_and(|program| program.ends_with(b"/moat"))
-            && arguments.next() == Some(b"session-process")
+        arguments.next().is_some_and(|program| program.ends_with(b"/moat")) && arguments.next() == Some(command)
     };
     fs::read_dir("/proc")
         .expect("/proc")
@@ -139,6 +143,13 @@ fn session_processes() -> Vec<Pid> {
 pub fn assert_hidden(key: &str) -> usize {
     let has_key = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains(key);
     let processes = session_processes();
+    // The one in the terminal has the key from its environment, where at least no other program of the user finds it.
+    if !rustix::process::geteuid().is_root() {
+        for pid in self::processes(b"run") {
+            let environment = fs::read(format!("/proc/{pid}/environ"));
+            assert!(environment.is_err_and(|e| e.kind() == ErrorKind::PermissionDenied));
+        }
+    }
     for pid in &processes {
         let dir = Path::new("/proc").join(pid.as_raw_nonzero().to_string());
         let arguments = fs::read(dir.join("cmdline")).expect("cmdline");

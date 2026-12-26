@@ -18,7 +18,7 @@ check_owner() {
 	dir=$1
 	while :; do
 		case $(stat -c '%u %A' "$dir") in
-		"0 d????-??-?"*) ;;
+		"0 d"????-??-?*) ;;
 		*) fail "$dir can be changed by others than root. Choose another place: make install PREFIX=/opt/moat" ;;
 		esac
 		[ "$dir" != / ] || return 0

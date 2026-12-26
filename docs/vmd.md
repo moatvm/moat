@@ -95,7 +95,8 @@ VM if it takes longer.
 
 [`moat-vmd@.service`](../deploy/systemd/moat-vmd@.service) takes away what the program does not need, for the case that
 it has a bug nevertheless: it sees no home directories, cannot write outside of its own directories, `/run/netns` and
-the cgroups, has no network of the host (`PrivateNetwork=yes`), cannot load kernel modules, has only the capabilities
+the cgroups, has no network of the host (`PrivateNetwork=yes`), no devices but `/dev/kvm`, `/dev/net/tun` and the harmless ones,
+cannot load kernel modules, has only the capabilities
 that the jailer and the network need, and only the system calls for these. Firecracker inherits that and restricts itself
 further.
 
