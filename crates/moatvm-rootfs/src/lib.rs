@@ -1,0 +1,33 @@
+//! Turns OCI images into ext4 root file systems for microVMs.
+//!
+//! A [`Store`] takes an image from a registry or from an OCI layout on disk, flattens its layers, adds Moat's init
+//! process and writes the result with `mkfs.ext4` into a sparse file. The file is cached by the image's digest; every
+//! session boots from a copy of its own ([`Image::clone_to`]). See `docs/rootfs.md`.
+//!
+//! The content of an image is not trusted on the host: nothing of it is run or mounted, sizes are bounded, and no
+//! path in it can lead outside the directory it is unpacked into.
+
+mod digest;
+mod error;
+mod layer;
+mod manifest;
+mod reference;
+mod source;
+mod store;
+mod tree;
+
+#[cfg(target_os = "linux")]
+#[path = "disk_linux.rs"]
+mod disk;
+#[cfg(not(target_os = "linux"))]
+#[path = "disk_other.rs"]
+mod disk;
+
+pub use digest::Digest;
+pub use error::Error;
+pub use manifest::RunConfig;
+pub use reference::Reference;
+pub use store::{Image, Store, StoreConfig};
+
+/// The result of everything in this crate.
+pub type Result<T> = std::result::Result<T, Error>;

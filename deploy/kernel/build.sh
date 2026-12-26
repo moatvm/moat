@@ -5,7 +5,8 @@
 #   deploy/kernel/build.sh [OUT_DIR]      default OUT_DIR: ${XDG_CACHE_HOME:-~/.cache}/moat/artifacts
 #
 # Writes vmlinux-$KERNEL_VERSION-$KERNEL_BUILD and its configuration (.config) to OUT_DIR and compares the kernel with
-# KERNEL_VMLINUX_SHA256. DOCKER=podman picks the engine, DOCKER_RUN_ARGS adds arguments to its run command.
+# KERNEL_VMLINUX_SHA256. Does nothing when the pinned kernel is already there. DOCKER=podman picks the engine,
+# DOCKER_RUN_ARGS adds arguments to its run command.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -22,6 +23,10 @@ source=linux-$KERNEL_VERSION.tar.xz
 config=microvm-kernel-ci-x86_64-${KERNEL_VERSION%.*}.config
 
 sha256() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | awk '{print $1}'; }
+
+if [ -f "$out/$name" ] && [ "$(sha256 "$out/$name")" = "$KERNEL_VMLINUX_SHA256" ]; then
+  exit 0
+fi
 
 # download URL FILE SHA256: keeps FILE if it is already the right one.
 download() {

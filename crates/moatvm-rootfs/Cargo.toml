@@ -1,0 +1,31 @@
+[package]
+name = "moatvm-rootfs"
+description = "Turns OCI images into ext4 root file systems for Moat's microVMs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Layers are tar archives, compressed with gzip or zstd. All three are Rust without C, because they parse input that
+# comes from outside.
+flate2 = "1.1"
+ruzstd = "0.9"
+tar = { version = "0.4", default-features = false }
+# Manifests and the image configuration are JSON.
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# Every blob is addressed by its SHA-256.
+sha2 = "0.11"
+tempfile = "3.27"
+# HTTPS to registries, blocking like the rest of this crate, with the system's trusted certificates.
+ureq = { version = "3.6", default-features = false, features = ["rustls", "platform-verifier"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Safe wrappers for the system calls the standard library lacks: openat2, mknodat, FICLONE, extended attributes.
+rustix = { version = "1.1", features = ["fs", "process"] }
+
+[lints]
+workspace = true

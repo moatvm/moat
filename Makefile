@@ -5,9 +5,13 @@ CARGO ?= cargo
 # Clippy runs once per target, so code behind #[cfg(target_os = "...")] is checked for Linux and for macOS on
 # either system. Each target must be listed in rust-toolchain.toml.
 LINT_TARGETS ?= x86_64-unknown-linux-gnu aarch64-apple-darwin
+# Where the pinned Firecracker and guest kernel for the tests go. The tests with microVMs also work in there.
+ARTIFACTS ?= $(HOME)/.cache/moat/artifacts
+# What runs the test binaries of test-root and test-vm. Cargo itself runs as you.
+AS_ROOT ?= sudo -E
 
 .DEFAULT_GOAL := help
-.PHONY: help bootstrap build test lint lint-versions lint-fmt lint-clippy fmt check clean
+.PHONY: help bootstrap build test test-root test-vm lint lint-versions lint-fmt lint-clippy fmt check clean
 
 help: ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  %-12s %s\n", $$1, $$2}'
@@ -20,6 +24,16 @@ build: ## Build all crates
 
 test: ## Run all tests
 	$(CARGO) test --workspace --locked
+
+test-root test-vm: export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER = $(AS_ROOT)
+
+test-root: ## Firewall and network tests, on Linux as root (AS_ROOT=env if you are root)
+	$(CARGO) test -p moatvm-vm --lib --locked -- --ignored
+
+test-vm: ## Tests with real microVMs, on Linux with KVM as root; builds the guest kernel once
+	deploy/fetch-firecracker.sh "$(ARTIFACTS)"
+	deploy/kernel/build.sh "$(ARTIFACTS)"
+	MOAT_TEST_ARTIFACTS="$(ARTIFACTS)" $(CARGO) test -p moatvm-vm --test microvm --locked -- --ignored
 
 lint: lint-versions lint-fmt lint-clippy ## Pinned versions agree, cargo fmt --check, clippy for Linux and macOS
 
@@ -37,9 +51,14 @@ lint-versions:
 lint-fmt:
 	$(CARGO) fmt --all --check
 
+# Some crates compile C in their build scripts, and there is no compiler for the other system. Clippy never links, so
+# for a target that is not this machine a compiler that does nothing (true) is enough.
 lint-clippy:
-	@set -e; for target in $(LINT_TARGETS); do \
+	@set -e; host=$$(rustc -vV | sed -n 's/^host: //p'); for target in $(LINT_TARGETS); do \
 		echo "$(CARGO) clippy --target $$target"; \
+		if [ "$$target" != "$$host" ]; then \
+			name=$$(echo "$$target" | tr - _); export "CC_$$name=true" "AR_$$name=true"; \
+		fi; \
 		$(CARGO) clippy --workspace --all-targets --locked --target $$target -- -D warnings; \
 	done
 
