@@ -603,6 +603,7 @@ name = "moatvm-dns"
 version = "0.0.0"
 dependencies = [
  "moatvm-log",
+ "moatvm-net",
  "moatvm-policy",
  "serde_json",
  "tokio",
@@ -624,6 +625,13 @@ dependencies = [
  "serde",
  "serde_json",
  "time",
+]
+
+[[package]]
+name = "moatvm-net"
+version = "0.0.0"
+dependencies = [
+ "tokio",
 ]
 
 [[package]]
@@ -651,6 +659,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "moatvm-log",
+ "moatvm-net",
  "moatvm-policy",
  "nix",
  "rcgen",

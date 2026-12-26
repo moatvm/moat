@@ -16,6 +16,7 @@ publish = false
 [workspace.dependencies]
 moatvm-dns = { path = "crates/moatvm-dns" }
 moatvm-log = { path = "crates/moatvm-log" }
+moatvm-net = { path = "crates/moatvm-net" }
 moatvm-policy = { path = "crates/moatvm-policy" }
 moatvm-proto = { path = "crates/moatvm-proto" }
 moatvm-proxy = { path = "crates/moatvm-proxy" }

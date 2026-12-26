@@ -14,6 +14,7 @@ http-body-util = "0.1.5"
 hyper = { version = "1.13.1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"] }
 moatvm-log.workspace = true
+moatvm-net.workspace = true
 moatvm-policy.workspace = true
 nix = { version = "0.32.0", default-features = false, features = ["net"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }

@@ -5,9 +5,9 @@ of the proxy and everything else with NXDOMAIN. It never asks anyone: there is n
 outgoing queries in the crate ([`moatvm-dns`](../crates/moatvm-dns)). That is the countermeasure against attack 3 in the
 [threat model](threat-model.md#attacks-and-countermeasures): a name such as `<data>.attacker.tld` ends on the host.
 
-It is a library that runs in the session process. The caller binds one UDP and one TCP socket and hands them over,
-because they belong into the VM's network namespace, while the session process runs outside of it. nftables sends every
-DNS query of the guest there, whatever server it asks.
+It is a library that runs in the session process. The caller says [where queries arrive](net.md) over UDP and TCP,
+because that belongs into the VM's network, while the session process runs outside of it. On Linux these are two
+sockets in the VM's namespace, and nftables sends every DNS query of the guest there, whatever server it asks.
 
 ## Answers
 

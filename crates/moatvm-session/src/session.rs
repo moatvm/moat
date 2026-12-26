@@ -19,6 +19,7 @@ use moatvm_proxy::Proxy;
 use moatvm_rootfs::{Reference, Store, StoreConfig};
 use moatvm_vm::{Denials, HOST_ADDRESS, Host, HostConfig, NewVm, Vm, VmSpec};
 use rustix::process::{Resource, getrlimit, setrlimit};
+use tokio::net::{TcpListener, UdpSocket};
 use tokio::runtime::Runtime;
 
 use crate::agent::Agent;
@@ -187,9 +188,15 @@ impl Session {
         let proxy = Proxy::new(Arc::clone(&policy), Arc::clone(&log), agent.secrets)?;
         let ca = proxy.ca_pem().to_owned();
         let resolver = Resolver::new(policy, Arc::clone(&log), HOST_ADDRESS);
-        // They return only if a socket cannot be used. Then the guest reaches nothing, which is the safe way to fail.
-        runtime.spawn(proxy.serve(vec![sockets.http, sockets.https, sockets.proxy]));
-        runtime.spawn(resolver.serve(sockets.dns_udp, sockets.dns_tcp));
+        {
+            let _entered = runtime.enter();
+            let failed = |e| Error::io("serve the VM", e);
+            let listen = |listener| TcpListener::from_std(listener).map_err(failed);
+            let web = [sockets.http, sockets.https, sockets.proxy];
+            runtime.spawn(proxy.serve(web.into_iter().map(listen).collect::<Result<_>>()?));
+            let queries = UdpSocket::from_std(sockets.dns_udp).map_err(failed)?;
+            runtime.spawn(resolver.serve(queries, listen(sockets.dns_tcp)?));
+        }
         let denials = DenialLog::start(denials, Arc::clone(&log));
 
         let vm = Arc::new(vm.boot()?);

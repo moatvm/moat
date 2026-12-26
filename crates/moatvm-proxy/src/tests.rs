@@ -1,5 +1,6 @@
 //! The proxy between a guest that writes raw bytes and a destination that remembers what arrived.
 
+use std::io;
 use std::net::SocketAddr;
 use std::sync::Mutex as StdMutex;
 
@@ -9,7 +10,9 @@ use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use super::*;
@@ -145,10 +148,9 @@ impl World {
                 .insert(name(host), if host.starts_with("plain") { plain } else { tls });
         }
         let ca = CertificateDer::from_pem_slice(proxy.ca_pem().as_bytes()).expect("PEM");
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        listener.set_nonblocking(true).expect("non-blocking");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("address");
-        tasks.spawn(async move { proxy.serve(vec![listener]).await.expect("serve") });
+        tasks.spawn(proxy.serve(vec![listener]));
         Self {
             proxy: addr,
             ca,
@@ -907,11 +909,10 @@ async fn bounds_the_bodies_in_memory() {
     let addr = silent.local_addr().expect("address");
     proxy.upstream.routes.insert(name("api.anthropic.com"), addr);
     let ca = CertificateDer::from_pem_slice(proxy.ca_pem().as_bytes()).expect("PEM");
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    listener.set_nonblocking(true).expect("non-blocking");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("address");
     let mut tasks = JoinSet::new();
-    tasks.spawn(async move { proxy.serve(vec![listener]).await.expect("serve") });
+    tasks.spawn(proxy.serve(vec![listener]));
     let world = Arc::new(World {
         proxy: addr,
         ca,
@@ -939,4 +940,54 @@ async fn bounds_the_bodies_in_memory() {
         .await
         .expect("in time")
         .expect("accept");
+}
+
+/// Connections that never were a socket, as the network of a VM on macOS hands them over.
+struct Memory(mpsc::Receiver<DuplexStream>);
+
+impl Listener for Memory {
+    type Connection = DuplexStream;
+
+    async fn accept(&mut self) -> io::Result<DuplexStream> {
+        self.0.recv().await.ok_or_else(|| io::ErrorKind::NotConnected.into())
+    }
+}
+
+#[tokio::test]
+async fn serves_connections_from_memory() {
+    let policy = Policy::from_toml(Setup::default().policy, Mode::Deny).expect("valid policy");
+    let mut roots = RootCertStore::empty();
+    roots.add(any_certificate()).expect("root");
+    let log = Output::default();
+    let proxy = Proxy::with_roots(
+        Arc::new(policy),
+        Arc::new(Log::new(log.clone(), u64::MAX)),
+        Vec::new(),
+        Some(roots),
+    )
+    .expect("proxy");
+    let (connect, connections) = mpsc::channel(1);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(proxy.serve(vec![Memory(connections)]));
+
+    let (mut guest, ours) = tokio::io::duplex(1024);
+    connect.send(ours).await.expect("connect");
+    guest
+        .write_all(b"GET / HTTP/1.1\r\nHost: evil.example.com\r\nConnection: close\r\n\r\n")
+        .await
+        .expect("send");
+    let mut answer = String::new();
+    guest.read_to_string(&mut answer).await.expect("receive");
+    assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
+
+    // Something that is not TLS after all: the first byte says so, and the rest is still looked at.
+    let (mut guest, ours) = tokio::io::duplex(1024);
+    connect.send(ours).await.expect("connect");
+    guest.write_all(b"\x16garbage garbage garbage").await.expect("send");
+    let mut answer = Vec::new();
+    let _ = timeout(Duration::from_secs(5), guest.read_to_end(&mut answer))
+        .await
+        .expect("closed");
+    let log = String::from_utf8(log.0.lock().expect("lock").clone()).expect("UTF-8");
+    assert!(log.contains("not a TLS handshake"), "{log}");
 }

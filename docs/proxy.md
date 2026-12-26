@@ -12,9 +12,10 @@ mode, byte budgets, pass-through hosts, WebSockets.
 
 - `Proxy::new(policy, log, secrets)` makes the proxy and a certificate authority for this session.
 - `ca_pem()` is the certificate for the trust store of the VM. The key never leaves the process; it is gone with it.
-- `serve(listeners)` runs until it is dropped. The caller binds the listeners, because they belong into the network
-  namespace of the VM: on Linux `198.18.0.1`, ports 80 and 443 (where nftables sends everything the guest opens to
-  these ports) and 3128 (for `HTTPS_PROXY`). Connections to the outside are made in the namespace of the process.
+- `serve(listeners)` runs until it is dropped. The caller makes the [listeners](net.md), because they belong into the
+  network of the VM, where only the guest may reach them: on Linux `198.18.0.1`, ports 80 and 443 (where nftables
+  sends everything the guest opens to these ports) and 3128 (for `HTTPS_PROXY`). Connections to the outside are made
+  in the namespace of the process.
 
 Every listener takes TLS, HTTP and HTTP for a proxy (`CONNECT` and absolute URLs); the first byte tells them apart.
 
