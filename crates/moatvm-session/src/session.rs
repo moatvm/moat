@@ -136,6 +136,7 @@ impl Session {
             repository,
         } = spec;
         // Before anything that takes time.
+        trace("start");
         vmd::check(&machine.service)?;
         state::prepare(&machine.state)?;
         let part = |name: &str| machine.parts.join(name);
@@ -162,6 +163,7 @@ impl Session {
         progress("preparing the image (the first time this takes some minutes)");
         let config = StoreConfig::new(machine.state.join("images"), part("moat-init"), part("mke2fs"));
         let image = Store::open(config)?.get(&image)?;
+        trace("image looked up");
 
         let presets: Vec<_> = policy.presets.iter().map(|preset| preset.name()).collect();
         log.record(&Event::Session {
@@ -185,6 +187,7 @@ impl Session {
             denials,
             notice,
         } = vmd::prepare(&machine.service, SIZE, dir.number(), &image.open()?)?;
+        trace("vmd: prepared (copy, network, jail)");
         // Everything the guest can reach is there before the guest is.
         let policy = Arc::new(policy);
         let proxy = Proxy::new(Arc::clone(&policy), Arc::clone(&log), agent.secrets)?;
@@ -196,6 +199,7 @@ impl Session {
         let denials = DenialLog::start(denials, Arc::clone(&log));
 
         let vm = Arc::new(vm.boot()?);
+        trace("proxy and resolver ready, Firecracker started");
         let guest = Arc::new(Guest::new(Dialer(Arc::clone(&vm))));
         let session = Self {
             exec: Exec {
@@ -219,20 +223,25 @@ impl Session {
         session.runtime.spawn(follow(notice, Arc::clone(server)));
         let failed = |e| Error::Guest(format!("start the VM: {e}"));
         session.guest.wait_ready(BOOT).map_err(failed)?;
+        trace("moat-init answers");
         session
             .guest
             .put_file(CA_FILE, 0o644, "0:0", ca.as_bytes(), BOOT)
             .map_err(failed)?;
+        trace("certificate authority in the VM");
         workspace::make_dir(&session.guest, &session.exec)?;
+        trace("workspace directory");
         session
             .repository
             .send(&*session.guest, &session.exec, &session.branch())?;
+        trace("workspace in the VM");
         if let Some((script, args)) = &agent.setup {
             let args: Vec<_> = args.iter().map(String::as_str).collect();
             workspace::prepare(&session.guest, &session.exec, script, &args)?;
         }
         let vm = Arc::clone(&session.vm);
         server.connect(&session.exec, Arc::new(move || vm.connect(PORT)));
+        trace("agent can start");
         Ok(session)
     }
 
@@ -338,6 +347,13 @@ impl Session {
         ended?;
         Ok(outcome)
     }
+}
+
+/// PoC: says how far the start is, in ms since the first call.
+fn trace(what: &str) {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let start = START.get_or_init(Instant::now);
+    eprintln!("trace {:8.1} {what}", start.elapsed().as_secs_f64() * 1000.0);
 }
 
 /// Ends the session when `moat-vmd` has to end, as long as the agent's work can still be fetched.

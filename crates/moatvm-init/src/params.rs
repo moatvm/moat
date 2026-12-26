@@ -13,6 +13,8 @@ pub struct Params {
     pub gateway: Option<Ipv4Addr>,
     /// `moat.dns`: the name server.
     pub dns: Option<Ipv4Addr>,
+    /// `moat.scratch`: PoC. The disk that takes what is written; the root disk is only read.
+    pub scratch: Option<String>,
 }
 
 impl Params {
@@ -25,6 +27,7 @@ impl Params {
             address: None,
             gateway: None,
             dns: None,
+            scratch: None,
         };
         for word in cmdline.split_ascii_whitespace() {
             let Some(param) = word.strip_prefix("moat.") else {
@@ -37,6 +40,7 @@ impl Params {
                 "ip" => params.address = Some(parse_cidr(value).ok_or_else(invalid)?),
                 "gw" => params.gateway = Some(value.parse().map_err(|_| invalid())?),
                 "dns" => params.dns = Some(value.parse().map_err(|_| invalid())?),
+                "scratch" => params.scratch = Some(value.to_owned()),
                 _ => return Err(invalid()),
             }
         }
@@ -93,6 +97,7 @@ mod tests {
                 address: Some((Ipv4Addr::new(198, 18, 0, 2), 30)),
                 gateway: Some(Ipv4Addr::new(198, 18, 0, 1)),
                 dns: Some(Ipv4Addr::new(198, 18, 0, 1)),
+                scratch: None,
             }
         );
         assert_eq!(

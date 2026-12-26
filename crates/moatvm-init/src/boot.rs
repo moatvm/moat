@@ -53,6 +53,7 @@ pub fn run() -> ! {
 /// Everything up to the first connection. Returns only if something failed.
 fn start() -> Result<Infallible, String> {
     let started_us = since_boot_us();
+    stack_root()?;
     mount_all()?;
     // The kernel mounts the root device read-only unless told otherwise.
     mount(None::<&str>, "/", None::<&str>, MsFlags::MS_REMOUNT, None::<&str>)
@@ -91,6 +92,27 @@ fn start() -> Result<Infallible, String> {
         server.ready_us - started_us
     );
     server.run(|| accept_host(&listener))
+}
+
+/// PoC: with `moat.scratch=/dev/vdb`, the root becomes an overlay of the read-only root disk and that disk.
+fn stack_root() -> Result<(), String> {
+    let step = |what: &'static str| move |err: Errno| format!("{what}: {}", err.desc());
+    let none = MsFlags::empty();
+    mount(Some("proc"), "/proc", Some("proc"), none, None::<&str>).map_err(step("proc"))?;
+    let cmdline = fs::read_to_string("/proc/cmdline").map_err(|err| format!("/proc/cmdline: {err}"))?;
+    let scratch = Params::parse(&cmdline)?.scratch;
+    let _ = nix::mount::umount("/proc");
+    let Some(scratch) = scratch else { return Ok(()) };
+    mount(Some(scratch.as_str()), "/run", Some("ext4"), none, None::<&str>).map_err(step("scratch disk"))?;
+    for dir in ["/run/upper", "/run/work", "/run/root"] {
+        fs::create_dir_all(dir).map_err(|err| format!("{dir}: {err}"))?;
+    }
+    let options = "lowerdir=/,upperdir=/run/upper,workdir=/run/work";
+    mount(Some("overlay"), "/run/root", Some("overlay"), none, Some(options)).map_err(step("overlay"))?;
+    nix::unistd::chdir("/run/root").map_err(step("chdir"))?;
+    mount(Some("."), "/", None::<&str>, MsFlags::MS_MOVE, None::<&str>).map_err(step("move the root"))?;
+    nix::unistd::chroot(".").map_err(step("chroot"))?;
+    nix::unistd::chdir("/").map_err(step("chdir /"))
 }
 
 /// Mounts what programs expect to find, in this order, and creates missing mount points.
