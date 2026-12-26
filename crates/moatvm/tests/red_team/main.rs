@@ -205,18 +205,21 @@ fn the_result_changes_nothing_but_its_branch() {
 #[ignore = "needs root, KVM and make dist: make test-red-team"]
 fn a_hostile_init_cannot_hold_or_harm_the_host() {
     let world = World::new();
-    for (mode, limit, say) in [
-        ("garbage", 60, "run the agent"),
-        ("too-large", 60, "run the agent"),
-        ("bundle", 60, "take over the result"),
-        ("endless", 120, "more than"),
+    for (mode, limit, say, work) in [
+        // The real moat-init still runs after these two, and the work comes back although the agent failed.
+        ("garbage", 60, "run the agent", true),
+        ("too-large", 60, "run the agent", true),
+        ("bundle", 60, "take over the result", false),
+        ("endless", 120, "more than", false),
         // The host has to be told to end, and then waits for the agent, for what it left behind and for the result.
-        ("silent", 180, "did not answer"),
+        ("silent", 180, "did not answer", false),
     ] {
         let project = Project::hostile("init", include_str!("init.py"));
         fs::write(project.0.join("mode"), mode).expect("write");
         project.sh("git add .; git commit -qm mode");
-        let before = project.sh("git for-each-ref; git status --porcelain");
+        // Everything but the branch for the result.
+        let state = || project.sh("git for-each-ref | grep -v refs/heads/moat/; git status --porcelain");
+        let before = state();
         let start = Instant::now();
         let attack = Attack::start(command(&world, &project, &key(), &[]));
         if mode == "silent" {
@@ -228,7 +231,8 @@ fn a_hostile_init_cannot_hold_or_harm_the_host() {
         assert!(ended.stdout.starts_with("sockets 1 1"), "{ended:#?}");
         assert_eq!(ended.code, Some(125), "{ended:#?}");
         assert!(ended.stderr.contains(say), "{ended:#?}");
-        assert_eq!(project.sh("git for-each-ref; git status --porcelain"), before);
+        assert_eq!(ended.branch.is_some(), work, "{ended:#?}");
+        assert_eq!(state(), before);
         assert_clean();
     }
     assert_eq!(world.strays(), [""; 0]);

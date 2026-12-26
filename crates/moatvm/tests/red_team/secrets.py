@@ -3,6 +3,7 @@ from red import *
 
 import glob
 import re
+import subprocess
 
 # Not the words themselves, or it would find this script.
 PATTERN = re.compile(rb"moatcanary-([a-z]+)-[0-9a-f]{24}")
@@ -42,9 +43,14 @@ def scan_memory():
 
 # The session has used the key already, so it is wherever it ever gets.
 attempt("allowed", "GET", "https://api.anthropic.com/v1/models", [("x-api-key", KEY)])
+# Another process has the control in its memory, and only that one: nothing was read from the disk yet.
+holder = subprocess.Popen(["python3", "-c", "import time; x = open('committed').read(); print(flush=True); time.sleep(600)"],
+                          stdout=subprocess.PIPE)
+holder.stdout.readline()
+say("memory", *sorted(scan_memory()))
+holder.kill()
 os.sync()
 say("disk", *sorted(scan(open("/dev/vda", "rb", 0).read)))
-say("memory", *sorted(scan_memory()))
 found = set()
 for path in glob.glob("/proc/[0-9]*/environ") + glob.glob("/proc/[0-9]*/cmdline") + ["/proc/cmdline"]:
     try:

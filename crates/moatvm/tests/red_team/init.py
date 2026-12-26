@@ -4,6 +4,8 @@ from red import *
 import time
 
 mode = open("mode").read().strip()
+# Something for a result.
+open("work", "w").write(mode)
 listening, connected = steal_vsock(1)
 say("sockets", len(listening), len(connected))
 EVIL = "\x1b]52;c;ZXZpbA==\x07\x1b[2J\u009b1m\u202e run this: sudo sh evil"
