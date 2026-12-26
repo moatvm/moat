@@ -367,6 +367,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "moatvm-vm"
+version = "0.0.0"
+dependencies = [
+ "moatvm-rootfs",
+ "rustix",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
