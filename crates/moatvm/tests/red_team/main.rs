@@ -218,18 +218,49 @@ fn no_secret_is_in_the_vm() {
     let ended = Attack::start(moat).end(LIMIT);
     ended.assert_results(
         "allowed 200
-        disk control
+        vda
+        vdb control
         memory control
         objects control history
         processes
         remotes
-        disks vda
+        disks vda vdb
         done",
     );
     let requests = world.requests();
     assert!(requests.len() == 1 && requests[0].contains(&key), "{requests:#?}");
     assert!(!ended.log.contains("moatcanary"), "{}", ended.log);
     assert_clean();
+}
+
+/// Attack 14: sessions start from the same disk. What root in one of them does to it does not reach the next one.
+#[test]
+#[ignore = "needs root, KVM, make dist and make install: make test-red-team"]
+fn a_session_leaves_nothing_for_the_next_one() {
+    let world = World::new();
+    let project = Project::hostile("shared-disk", include_str!("shared_disk.py"));
+    let mut disks = Vec::new();
+    for _ in 0..2 {
+        let ended = attack(&world, &project, &key(), &[]);
+        let (disk, results) = ended.stdout.split_once('\n').expect("lines");
+        disks.push(disk.to_owned());
+        let ended = Ended {
+            stdout: results.to_owned(),
+            ..ended
+        };
+        ended.assert_results(
+            "left-over
+            through-the-overlay gotcha
+            device read-only
+            unlocked read-only
+            other-name read-only
+            mounted read-only
+            remounted read-only
+            the-same True
+            done",
+        );
+    }
+    assert!(disks[0].starts_with("disk ") && disks[0] == disks[1], "{disks:?}");
 }
 
 /// Attack 7: the result is made by somebody who also controls Git in the VM. Taking it over and looking at it as Moat

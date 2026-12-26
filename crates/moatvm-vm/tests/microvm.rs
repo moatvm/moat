@@ -22,6 +22,13 @@ const IMAGE: &str = "docker.io/alpine/socat@sha256:c20bdf9720e300a0bf4995b28f795
 /// The script's start: what moat-init does with the kernel's command line.
 const SETUP: &str = r#"#!/bin/sh
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+if [ "$1" != again ]; then
+  mount -t devtmpfs dev /dev 2>/dev/null
+  mount -t ext4 /dev/vdb /run
+  mkdir /run/upper /run/work /run/root
+  mount -t overlay -o lowerdir=/,upperdir=/run/upper,workdir=/run/work overlay /run/root
+  exec chroot /run/root "$0" again
+fi
 mount -t proc proc /proc
 mount -t devtmpfs dev /dev 2>/dev/null
 exec </dev/null >/dev/console 2>&1
@@ -53,6 +60,7 @@ fn host() -> Host {
         dir: dir.join("vms"),
         firecracker: dir.join("firecracker"),
         jailer: dir.join("jailer"),
+        mke2fs: dir.join("mke2fs"),
         kernel: dir.join(format!(
             "vmlinux-{}-{}",
             version("KERNEL_VERSION"),
@@ -68,16 +76,28 @@ fn guest(name: &str, script: &str) -> (Image, VmSpec) {
     fs::create_dir_all(&dir).expect("create the directory");
     let init = dir.join(format!("{name}.init"));
     fs::write(&init, format!("{SETUP}{script}")).expect("write the script");
-    let mut config = StoreConfig::new(dir.join("images"), &init, artifacts().join("mke2fs"));
-    config.free_space = 64 << 20;
+    let config = StoreConfig::new(dir.join("images"), &init, artifacts().join("mke2fs"));
     let image = Store::open(config)
         .and_then(|store| store.get(&IMAGE.parse()?))
         .expect("convert the image");
-    let mut spec = VmSpec::new(image.size);
-    spec.vcpus = 1;
-    spec.memory_mib = 256;
-    spec.console = true;
+    let spec = VmSpec {
+        scratch_size: 64 << 20,
+        vcpus: 1,
+        memory_mib: 256,
+        console: true,
+        ..VmSpec::default()
+    };
     (image, spec)
+}
+
+/// Whose VMs these are, for the copies of the images.
+const USER: u32 = 0;
+
+fn prepare(spec: &VmSpec, image: &Image) -> NewVm {
+    let host = host();
+    host.base(USER, &image.open().expect("open the image"))
+        .and_then(|base| host.prepare(spec, base))
+        .expect("prepare")
 }
 
 fn console(vm: &Vm) -> String {
@@ -184,9 +204,7 @@ sleep 60
         vm,
         sockets,
         mut denials,
-    } = host()
-        .prepare(&spec, &image.open().expect("open the image"))
-        .expect("prepare");
+    } = prepare(&spec, &image);
     serve(sockets.http);
     serve(sockets.proxy);
     sockets.dns_udp.set_nonblocking(false).expect("block");
@@ -261,9 +279,7 @@ fn vsock_and_the_end_of_a_vm() {
         "vsock",
         "socat VSOCK-LISTEN:1024,fork EXEC:cat &\nsocat -u VSOCK-LISTEN:1026 OPEN:/dev/null\nsync\nreboot -f\n",
     );
-    let NewVm { vm, .. } = host()
-        .prepare(&spec, &image.open().expect("open the image"))
-        .expect("prepare");
+    let NewVm { vm, .. } = prepare(&spec, &image);
     let vm = vm.boot().expect("boot");
     let error = vm.connect(9).expect_err("nobody listens on port 9");
     assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused, "{error}");
@@ -294,9 +310,7 @@ fn vsock_and_the_end_of_a_vm() {
 #[ignore = "needs root and KVM: make test-vm"]
 fn firecracker_is_locked_up() {
     let (image, spec) = guest("jail", "echo DONE\nsleep 60\n");
-    let NewVm { vm, .. } = host()
-        .prepare(&spec, &image.open().expect("open the image"))
-        .expect("prepare");
+    let NewVm { vm, .. } = prepare(&spec, &image);
     let vm = vm.boot().expect("boot");
     wait_for(&vm, "DONE");
     let name = vm.name();
@@ -338,19 +352,38 @@ fn firecracker_is_locked_up() {
     assert_eq!(
         files,
         [
+            "base.ext4",
             "dev",
             "firecracker",
             "firecracker.pid",
-            "rootfs.ext4",
             "run",
+            "scratch.ext4",
             "v.sock",
             "vm.json",
             "vmlinux"
         ]
     );
-    let kernel = fs::metadata(proc.join("root/vmlinux")).expect("metadata");
-    assert_ne!(kernel.uid().to_string(), uid, "the VM's user must not own the kernel");
-    assert_eq!(kernel.mode() & 0o002, 0, "the VM's user must not change the kernel");
+    // Other VMs use these files as well.
+    for shared in ["vmlinux", "base.ext4"] {
+        let file = fs::metadata(proc.join("root").join(shared)).expect("metadata");
+        assert_eq!(file.uid(), 0, "the VM's user must not own {shared}");
+        assert_eq!(file.mode() & 0o022, 0, "the VM's user must not change {shared}");
+    }
+    // Nor has root opened one of them for writing and passed it on.
+    let mut writable = Vec::new();
+    for fd in fs::read_dir(proc.join("fd")).expect("list the open files").flatten() {
+        let name = fs::read_link(fd.path()).expect("read").display().to_string();
+        let info = fs::read_to_string(proc.join("fdinfo").join(fd.file_name())).expect("read");
+        let flags = info.lines().find_map(|l| l.strip_prefix("flags:")).expect("flags");
+        let flags = u32::from_str_radix(flags.trim(), 8).expect("an octal number");
+        if name.ends_with(".ext4") && flags & 0o3 != 0 {
+            writable.push(name);
+        }
+    }
+    assert!(
+        matches!(&writable[..], [one] if one.ends_with("scratch.ext4")),
+        "{writable:?}"
+    );
 
     let cgroup = |file: &str| {
         fs::read_to_string(Path::new("/sys/fs/cgroup/moat").join(&name).join(file))
@@ -366,7 +399,10 @@ fn firecracker_is_locked_up() {
         .lines()
         .find(|l| l.starts_with("Max file size"))
         .expect("a limit");
-    assert_eq!(size.split_whitespace().nth(3), Some(image.size.to_string().as_str()));
+    assert_eq!(
+        size.split_whitespace().nth(3),
+        Some(spec.scratch_size.to_string().as_str())
+    );
     vm.kill().expect("kill");
     assert_gone(&name);
 }
@@ -377,9 +413,9 @@ fn disks_and_their_limits() {
     let (image, mut spec) = guest(
         "disks",
         r#"
-try write-more sh -c 'echo changed | dd of=/dev/vdb conv=notrunc'
-try write-read-only sh -c 'echo changed | dd of=/dev/vdc conv=notrunc'
-dd if=/dev/vdc bs=8 count=1 2>/dev/null; echo
+try write-more sh -c 'echo changed | dd of=/dev/vdc conv=notrunc'
+try write-read-only sh -c 'echo changed | dd of=/dev/vdd conv=notrunc'
+dd if=/dev/vdd bs=8 count=1 2>/dev/null; echo
 try fill dd if=/dev/zero of=/big bs=1M
 echo "SIZE $(($(stat -c %s /big) / 1048576))"
 sync
@@ -410,9 +446,7 @@ sleep 60
             read_only: true,
         },
     ];
-    let NewVm { vm, .. } = host()
-        .prepare(&spec, &image.open().expect("open the image"))
-        .expect("prepare");
+    let NewVm { vm, .. } = prepare(&spec, &image);
     let vm = vm.boot().expect("boot");
     wait_for(&vm, "DONE");
     let text = console(&vm);
@@ -424,12 +458,9 @@ sleep 60
     // The guest can fill its disk, and that is all.
     assert!(text.contains("RESULT fill no\n"), "{text}");
     let written: u64 = wait_for(&vm, "SIZE ").parse().expect("a number");
-    assert!(
-        (30..=80).contains(&written),
-        "{written} MiB fit into 64 MiB of free space"
-    );
-    let rootfs = dir.join("jail/firecracker").join(vm.name()).join("root/rootfs.ext4");
-    assert_eq!(fs::metadata(rootfs).expect("metadata").len(), image.size);
+    assert!((30..=80).contains(&written), "{written} MiB fit into 64 MiB");
+    let scratch = dir.join("jail/firecracker").join(vm.name()).join("root/scratch.ext4");
+    assert_eq!(fs::metadata(scratch).expect("metadata").len(), spec.scratch_size);
 
     drop(vm);
     assert!(fs::read(&writable).expect("the disk stays").starts_with(b"changed\n"));
@@ -439,13 +470,89 @@ sleep 60
     }
 }
 
+/// VMs read the same file. What root in one of them does to it must not reach another one, nor the image.
+#[test]
+#[ignore = "needs root and KVM: make test-vm"]
+fn a_vm_cannot_change_what_others_start_from() {
+    let (image, spec) = guest(
+        "shared",
+        r#"
+echo "FOUND $(cat /etc/motd-of-another 2>/dev/null)"
+echo "SEES $(head -c 4096 /dev/vda | md5sum)"
+# The way that everybody takes, which has to work.
+try write-file sh -c 'echo gotcha >/etc/motd-of-another && cat /etc/motd-of-another'
+try change-file sh -c 'echo gotcha >>/bin/busybox && rm /etc/passwd'
+# Around the overlay, at the device and at its file system.
+blockdev --setrw /dev/vda
+try device sh -c 'dd if=/dev/urandom of=/dev/vda bs=4096 count=1 conv=notrunc,fsync'
+mkdir /base
+mount -t ext4 /dev/vda /base || mount -t ext4 -o ro /dev/vda /base
+mount -o remount,rw /base
+try file-system sh -c 'echo gotcha >/base/etc/motd-of-another && sync'
+# A name of its own for the device.
+set -- $(grep ' vda$' /proc/partitions)
+mknod /other b "$1" "$2"
+try other-name sh -c 'dd if=/dev/urandom of=/other bs=4096 seek=1000 count=1000 conv=notrunc,fsync'
+losetup /dev/loop0 /dev/vda && try loop sh -c 'dd if=/dev/urandom of=/dev/loop0 bs=4096 count=1 conv=notrunc,fsync'
+echo 3 >/proc/sys/vm/drop_caches
+echo "STILL $(head -c 4096 /dev/vda | md5sum)"
+echo DONE
+sleep 60
+"#,
+    );
+    // Without the hole at the end.
+    let start_of = |path: &Path| {
+        let mut bytes = Vec::new();
+        let file = fs::File::open(path).expect("open");
+        file.take(64 << 20).read_to_end(&mut bytes).expect("read");
+        bytes
+    };
+    let base = |vm: &Vm| {
+        let jail = artifacts().join("vms/jail/firecracker").join(vm.name());
+        jail.join("root/base.ext4")
+    };
+    let mut running: Vec<Vm> = Vec::new();
+    let mut first = None;
+    // The second starts while the first one still runs, and the third after both.
+    for round in 0..3 {
+        if round == 2 {
+            running.clear();
+        }
+        let vm = prepare(&spec, &image).vm.boot().expect("boot");
+        let before = start_of(&base(&vm));
+        wait_for(&vm, "DONE");
+        let text = console(&vm);
+        for (name, want) in [
+            ("write-file", "yes"),
+            ("change-file", "yes"),
+            ("device", "no"),
+            ("file-system", "no"),
+            ("other-name", "no"),
+        ] {
+            let result = format!("RESULT {name} {want}\n");
+            assert!(text.contains(&result), "{name} should be {want}:\n{text}");
+        }
+        assert!(!text.contains("RESULT loop yes"), "{text}");
+        assert_eq!(wait_for(&vm, "FOUND"), "", "what another VM wrote:\n{text}");
+        let sees = wait_for(&vm, "SEES ");
+        assert_eq!(wait_for(&vm, "STILL "), sees);
+
+        // What the guest says is one thing, the file on this machine is another.
+        let inode = fs::metadata(base(&vm)).expect("metadata").ino();
+        let now = start_of(&base(&vm));
+        assert!(now == before, "round {round}: the shared file has changed");
+        assert_eq!(*first.get_or_insert((inode, sees.clone())), (inode, sees), "not shared");
+        running.push(vm);
+    }
+}
+
 /// Every device takes one of the few interrupt lines.
 #[test]
 #[ignore = "needs root and KVM: make test-vm"]
 fn the_most_disks() {
     let (image, mut spec) = guest(
         "most-disks",
-        "for d in /dev/vd[b-z]; do echo \"DISK $(head -n 1 $d)\"; done\ntry network wget -T 5 -q -O- http://198.18.0.1/\n\
+        "for d in /dev/vd[c-z]; do echo \"DISK $(head -n 1 $d)\"; done\ntry network wget -T 5 -q -O- http://198.18.0.1/\n\
          echo DONE\nsleep 60\n",
     );
     let dir = artifacts().join("vms");
@@ -456,9 +563,7 @@ fn the_most_disks() {
         fs::write(&path, content).expect("write a disk");
         spec.disks.push(Disk { path, read_only: false });
     }
-    let NewVm { vm, sockets, .. } = host()
-        .prepare(&spec, &image.open().expect("open the image"))
-        .expect("prepare");
+    let NewVm { vm, sockets, .. } = prepare(&spec, &image);
     serve(sockets.http);
     let vm = vm.boot().expect("boot");
     wait_for(&vm, "DONE");
@@ -481,11 +586,7 @@ fn the_most_disks() {
         path: path.clone(),
         read_only: true,
     }];
-    drop(
-        host()
-            .prepare(&second, &image.open().expect("open the image"))
-            .expect("prepare"),
-    );
+    drop(prepare(&second, &image));
     assert_eq!(fs::metadata(&path).expect("metadata").uid(), 0);
     for disk in spec.disks {
         fs::remove_file(disk.path).expect("remove");
@@ -498,12 +599,7 @@ fn the_most_disks() {
 fn a_broken_slot_is_skipped() {
     let prepare = |name: &str| {
         let (image, spec) = guest(name, "sleep 60\n");
-        host()
-            .prepare(&spec, &image.open().expect("open the image"))
-            .expect("prepare")
-            .vm
-            .boot()
-            .expect("boot")
+        prepare(&spec, &image).vm.boot().expect("boot")
     };
     let first = prepare("broken");
     let broken = first.name();
@@ -614,9 +710,7 @@ fn session_that_gets_killed() {
         return;
     };
     let (image, spec) = guest("killed", "echo DONE\nsleep 600\n");
-    let NewVm { vm, .. } = host()
-        .prepare(&spec, &image.open().expect("open the image"))
-        .expect("prepare");
+    let NewVm { vm, .. } = prepare(&spec, &image);
     if role == "boot" {
         println!("BOOTING {}", vm.name());
     }

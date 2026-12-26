@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, lchown};
 use std::os::unix::net::UnixStream;
@@ -14,6 +14,7 @@ use rustix::fs::{FileType, Mode, OFlags};
 use rustix::net::sockopt::{Timeout, set_socket_timeout};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
+use crate::base;
 use crate::cgroup::Cgroup;
 use crate::config::{self, HostConfig, VmSpec};
 use crate::error::Context;
@@ -23,6 +24,7 @@ use crate::slot::{self, Slot};
 use crate::vsock::{self, CONNECT_TIMEOUT};
 use crate::{Error, NewVm, Result};
 
+pub use crate::base::Base;
 pub use crate::net::Denials;
 
 /// How much of the console is kept.
@@ -63,6 +65,7 @@ impl Host {
             &mut host.config.firecracker,
             &mut host.config.jailer,
             &mut host.config.kernel,
+            &mut host.config.mke2fs,
         ] {
             // The jailer names the jail after the binary's real name.
             *path = fs::canonicalize(&*path).context(|| path.display().to_string())?;
@@ -76,6 +79,9 @@ impl Host {
             if let Err(e) = Resources::of(&host, slot)?.clean() {
                 host.problems.push(e);
             }
+        }
+        if let Err(e) = base::remove_old(&host.bases()).context(|| "remove old copies of images".to_owned()) {
+            host.problems.push(e);
         }
         Ok(host)
     }
@@ -91,9 +97,19 @@ impl Host {
         Ok(self.config.dir.join("jail").join(name))
     }
 
-    /// Makes everything a VM needs, without starting it. The VM boots from a copy of `rootfs`, an ext4 image. When
-    /// something fails, nothing is left.
-    pub fn prepare(&self, spec: &VmSpec, rootfs: &File) -> Result<NewVm> {
+    fn bases(&self) -> PathBuf {
+        self.config.dir.join("bases")
+    }
+
+    /// The copy of `image`, an ext4 file system with an init process, that the VMs of `user` start from. The first time
+    /// it has to be made.
+    pub fn base(&self, user: u32, image: &File) -> Result<Base> {
+        base::get(&self.bases(), user, image)
+    }
+
+    /// Makes everything a VM needs, without starting it. What the VM reads is in `base`, and what it writes goes to a disk
+    /// of its own. When something fails, nothing is left.
+    pub fn prepare(&self, spec: &VmSpec, base: Base) -> Result<NewVm> {
         spec.check()?;
         let resources = self.free_slot()?;
         let network = &resources.network;
@@ -107,7 +123,7 @@ impl Host {
         // First the subscription, then the sockets: no packet is stopped before somebody listens.
         let denials = network.denials().context(|| "read the firewall's log".to_owned())?;
         let sockets = network.sockets().context(|| "open the VM's sockets".to_owned())?;
-        let largest_disk = self.fill_jail(spec, rootfs, &resources)?;
+        let largest_disk = self.fill_jail(spec, base, &resources)?;
         Ok(NewVm {
             vm: Prepared {
                 firecracker: self.config.firecracker.clone(),
@@ -135,7 +151,7 @@ impl Host {
     }
 
     /// Puts the kernel, the disks and the configuration into the chroot. Returns the size of the largest disk.
-    fn fill_jail(&self, spec: &VmSpec, image: &File, resources: &Resources) -> Result<u64> {
+    fn fill_jail(&self, spec: &VmSpec, base: Base, resources: &Resources) -> Result<u64> {
         let root = &resources.root;
         let uid = resources.slot.uid();
         fs::create_dir_all(root).context(|| format!("create {}", root.display()))?;
@@ -146,10 +162,18 @@ impl Host {
             .context(|| "put the kernel into the jail".to_owned())?;
         readable(&kernel)?;
 
-        let rootfs = root.join(config::ROOTFS);
-        copy_disk(image, &rootfs, spec.rootfs_size).context(|| "copy the image".to_owned())?;
-        let mut largest = spec.rootfs_size;
-        give(&rootfs, uid)?;
+        // A link: all VMs that start from this image read the same file, and the host has it in memory only once.
+        let path = root.join(config::BASE);
+        fs::hard_link(&base.path, &path).context(|| "put the image into the jail".to_owned())?;
+        readable(&path)?;
+        // The link keeps the file, whatever happens to the copy now.
+        drop(base);
+
+        let scratch = root.join(config::SCRATCH);
+        self.make_scratch(&scratch, spec.scratch_size)
+            .context(|| "make the disk for what the VM writes".to_owned())?;
+        let mut largest = spec.scratch_size;
+        give(&scratch, uid)?;
         for (i, disk) in spec.disks.iter().enumerate() {
             let path = root.join(config::disk_name(i));
             // A link: the disk outlives the VM, and removing the jail removes only the link.
@@ -179,43 +203,30 @@ impl Host {
         readable(&path)?;
         Ok(largest)
     }
-}
 
-/// Makes the new file `to` with `size` bytes from the start of `from`: shared blocks where the file system can do that,
-/// otherwise only the parts that hold data. Only the owner may read it, from the start: a VM will write to it, and
-/// somebody who has opened it once can go on reading.
-///
-/// Whoever has opened `from` may change it meanwhile, or be the one who says where its data is (FUSE). That may spoil the
-/// copy, but the copy has its size, and this comes to an end if reading does.
-fn copy_disk(from: &File, to: &Path, size: u64) -> io::Result<()> {
-    let mut to = File::options().write(true).create_new(true).mode(0o600).open(to)?;
-    if rustix::fs::ioctl_ficlone(&to, from).is_ok() {
-        return to.set_len(size);
+    /// Makes an empty file system in a sparse file. That takes about 15 ms and 5 MB, whatever its size is.
+    fn make_scratch(&self, path: &Path, size: u64) -> io::Result<()> {
+        // Only the owner may read it, from the start: somebody who has opened it once can go on reading.
+        let mut options = File::options();
+        options
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?
+            .set_len(size)?;
+        let mut command = Command::new(&self.config.mke2fs);
+        command
+            .args(["-q", "-F", "-t", "ext4", "-b", "4096", "-m", "0", "-L", "moat"])
+            // No journal: nobody reads this after a crash.
+            .args(["-O", "^has_journal"])
+            // The file is all zeros. Otherwise the guest's kernel would write zeros where there will be inodes.
+            .args(["-E", "assume_storage_prezeroed=1,nodiscard"])
+            .arg(path)
+            .env_clear()
+            // Its built-in settings instead of those of this machine.
+            .env("MKE2FS_CONFIG", "/nonexistent");
+        net::run(&mut command).map(drop)
     }
-    to.set_len(size)?;
-    let mut from = from;
-    let mut at = 0;
-    while at < size {
-        let start = match rustix::fs::seek(from, rustix::fs::SeekFrom::Data(at)) {
-            Ok(start) => start,
-            Err(rustix::io::Errno::NXIO) => break, // only a hole is left
-            Err(e) => return Err(e.into()),
-        };
-        if start >= size {
-            break;
-        }
-        let end = rustix::fs::seek(from, rustix::fs::SeekFrom::Hole(start))?.min(size);
-        if start < at || end <= start {
-            return Err(io::Error::other("the file does not say where its data is"));
-        }
-        from.seek(SeekFrom::Start(start))?;
-        to.seek(SeekFrom::Start(start))?;
-        if io::copy(&mut from.take(end - start), &mut to)? != end - start {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        at = end;
-    }
-    Ok(())
 }
 
 fn size(path: &Path) -> Result<u64> {
@@ -559,7 +570,6 @@ impl Console {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
     use std::os::unix::fs::symlink;
     use std::os::unix::net::UnixListener;
 
@@ -591,34 +601,6 @@ mod tests {
         );
         assert_eq!(kind(&file, uid), Err(io::ErrorKind::PermissionDenied), "a file");
         assert_eq!(kind(&dir.join("missing"), uid), Err(io::ErrorKind::NotFound));
-        fs::remove_dir_all(&dir).expect("remove");
-    }
-
-    #[test]
-    fn a_copied_disk_has_its_size_its_content_and_its_holes() {
-        let dir = std::env::temp_dir().join(format!("moat-copy-{}", std::process::id()));
-        fs::create_dir_all(&dir).expect("create");
-        let (from, to) = (dir.join("from"), dir.join("to"));
-        let mut file = File::create(&from).expect("create");
-        file.write_all(b"start").expect("write");
-        file.seek(SeekFrom::Start(50 << 20)).expect("seek");
-        file.write_all(b"end").expect("write");
-        let image = File::open(&from).expect("open");
-        let whole = (50 << 20) + 3;
-        // As it is; cut off, also in a hole; and with nothing after its end.
-        for size in [whole, (50 << 20) + 1, 20 << 20, 3, 60 << 20] {
-            copy_disk(&image, &to, size).expect("copy");
-            let mut want = fs::read(&from).expect("read");
-            want.resize(size as usize, 0);
-            assert!(fs::read(&to).expect("read") == want, "{size}: the copy differs");
-            let metadata = fs::metadata(&to).expect("metadata");
-            assert!(metadata.blocks() * 512 < 1 << 20, "{size}: the holes take space");
-            assert_eq!(metadata.mode() & 0o777, 0o600);
-            assert!(copy_disk(&image, &to, size).is_err(), "it overwrites a file");
-            fs::remove_file(&to).expect("remove");
-        }
-        let write_only = File::options().write(true).open(&from).expect("open");
-        assert!(copy_disk(&write_only, &to, whole).is_err());
         fs::remove_dir_all(&dir).expect("remove");
     }
 

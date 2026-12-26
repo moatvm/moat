@@ -107,7 +107,7 @@ pub fn serve(connection: OwnedFd, stop: impl AsFd, config: &Config, say: &dyn Fn
                     for problem in host.problems() {
                         say(&format!("left by an earlier VM: {problem}"));
                     }
-                    host.prepare(&spec, &image)
+                    host.prepare(&spec, host.base(user, &image)?)
                 });
                 let NewVm { vm, sockets, denials } = match made {
                     Ok(made) => made,
@@ -190,15 +190,16 @@ fn spec(vcpus: u64, memory_mib: u64, session: u64, files: Vec<OwnedFd>) -> Resul
         what: "look at the image".to_owned(),
         source,
     })?;
-    // It may grow after this. The VM's disk will not.
     let size = metadata.len();
     if !metadata.is_file() || !(MIN_DISK..=MAX_DISK).contains(&size) {
         return bad(format!("the image has to be a file of 1 MiB to {} GiB", MAX_DISK >> 30));
     }
-    let mut spec = VmSpec::new(size);
-    spec.vcpus = vcpus;
-    spec.memory_mib = memory_mib;
-    spec.hostname = format!("moat-{session:06x}");
+    let spec = VmSpec {
+        vcpus,
+        memory_mib,
+        hostname: format!("moat-{session:06x}"),
+        ..VmSpec::default()
+    };
     Ok((spec, image))
 }
 
@@ -301,7 +302,8 @@ mod tests {
                     dir: missing.clone(),
                     firecracker: missing.clone(),
                     jailer: missing.clone(),
-                    kernel: missing,
+                    kernel: missing.clone(),
+                    mke2fs: missing,
                 },
                 places: places.0.join("places"),
             };

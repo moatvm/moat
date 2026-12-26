@@ -24,8 +24,9 @@ that run.
 not the only way. Its environment has to be clean, and it says so if SIGCHLD is ignored, because then it could not wait
 for `ip` and `nft`.
 
-It has no arguments and no configuration. Firecracker, the jailer and the kernel are next to the program itself, and it
-refuses to run them if anybody but root could have changed them or a directory above them.
+It has no arguments and no configuration. Firecracker, the jailer, the kernel and `mke2fs`, which makes the VM's own disk,
+are next to the program itself, and it refuses to run them if anybody but root could have changed them or a directory
+above them.
 
 ## Who may use it
 
@@ -40,7 +41,9 @@ What members do get:
 | VMs of one user at a time | 8 |
 | vCPUs of a VM | 8 |
 | Memory of a VM | 16 GiB |
-| Disk of a VM | 80 GiB |
+| Image of a VM | 80 GiB |
+| What a VM writes | 10 GiB |
+| Images that are kept for the next VM | 4 |
 
 VMs do not count towards limits the administrator has set for the user's own processes and files (cgroups, quotas). A
 member can use up a machine's memory and the disk under `/var/lib/moat-vmd`, as with any program of theirs, and can keep
@@ -67,8 +70,9 @@ first request if it takes longer than 10 s.
 on to. The host name is `moat-` and the number as six hexadecimal digits.
 
 **The image** comes as an open file, so `moat-vmd` reads only what the user can read, and it needs no access to the user's
-home. It makes a copy that belongs to the VM. The user never gets a file with which the VM's disk can be written: with one
-they could make it larger than any limit. On Btrfs and XFS the copy shares its blocks with the image if both are on the
+home. The first VM of a user with an image makes a [copy](vm.md#disks) that belongs to root and that all further ones
+read. The user never gets a file with which a VM's disk can be written: with one they could change the disk of a VM that
+runs, or make it larger than any limit. On Btrfs and XFS the copy shares its blocks with the image if both are on the
 same file system; otherwise it takes a moment (1 GB: 0.6 s).
 
 **The sockets** are in the VM's network namespace, where there is nothing but the VM ([vm.md](vm.md#network)). Having them
@@ -117,7 +121,7 @@ sudo usermod -aG moat "$USER"   # then sign in again
 | `$PREFIX/lib/moat/` | `moat-vmd`, Firecracker, the jailer, the kernel, `mke2fs`, `moat-init`, the image |
 | `/etc/systemd/system/moat-vmd.socket`, `moat-vmd@.service` | the units |
 | `/etc/tmpfiles.d/moat-vmd.conf` | makes `/run/netns`, which `ip` otherwise makes only when it needs it |
-| `/var/lib/moat-vmd/` | the jails of running VMs, only for root |
+| `/var/lib/moat-vmd/` | the jails of running VMs and the [copies of images](vm.md#disks), only for root |
 | `/run/moat/` | locks, only for root |
 
 `sudo make uninstall` ends the VMs and removes all of it, but not the group.
@@ -134,7 +138,10 @@ session process from inside of a VM.
 | Become root with odd requests | only numbers, each checked against its limits; five operations in a fixed order; a message that is cut off or has too many files ends the connection |
 | Have root read a file the user cannot | no paths; the file is opened by the user, has to be a regular file and at least 1 MiB (what the kernel shows in `/proc` says 0) |
 | Get at the VM of somebody else | a connection can only name its own VM; jails and locks are in directories of root's; the VM's user is new for each |
-| Exchange the image after it was checked | the size is read once, the copy has that size whatever happens to the file, and nobody but the VM can write to the copy |
+| Exchange the image after it was checked | the size is read once, the copy has that size whatever happens to the file, and nobody can write to the copy |
+| Have the VM of somebody else start from an image of the attacker's | each user has copies of their own, and `SO_PEERCRED` says who the user is |
+| Pass off a changed image as one that is there already | the copy is found by the time of the file's last change, which users cannot set, and an image that changes while it is copied is refused |
+| Fill the disk with copies | four for each user, and none that was not used for 30 days |
 | Get out through a socket of the VM's network | there is no interface to anywhere, and a socket cannot change its namespace |
 | Hold things up: say nothing, take no answers, give a file that never ends reading | 10 s for the first request and for taking an answer; the rest costs only one of the user's own 8 places |
 | Put another program in place of Firecracker | everything that runs is root's, checked up to `/` |
@@ -150,7 +157,6 @@ session process from inside of a VM.
 ## Not here yet
 
 - **Limits the administrator can change**, and one for all users together.
-- **A shared base for the disks**, so that the image is not copied for every VM (phase 2, with snapshots).
 - **Without any root:** user namespaces instead of the jailer would need no service, but would give up the VM's own user.
 - **Other systems with systemd** than Debian 13 are not tested. SELinux may need a policy.
 - macOS needs no such service: Virtualization.framework works without root.

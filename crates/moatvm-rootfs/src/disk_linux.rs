@@ -44,7 +44,7 @@ pub fn make_ext4(
     // A file and not a pipe: nobody would empty the pipe as long as the archive is written.
     let mut messages = tempfile::tempfile().context(what)?;
     let mut child = Command::new(mke2fs)
-        // No journal: the file system does not outlive the session. No reserved blocks: the free space is the agent's.
+        // No journal and no reserved blocks: nobody writes to it.
         .args([
             "-q",
             "-F",

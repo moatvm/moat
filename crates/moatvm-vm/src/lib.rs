@@ -1,6 +1,6 @@
 //! Runs a session's microVM in a network that ends at the policy proxy and the resolver.
 //!
-//! [`Host::prepare`] makes the jail and the network of a VM and hands out the sockets the guest will reach. Once
+//! [`Host::base`] keeps the image that VMs start from, and [`Host::prepare`] makes the jail and the network of a VM and hands out the sockets the guest will reach. Once
 //! something serves them, [`Prepared::boot`] starts Firecracker. Dropping the [`Vm`] kills it and removes everything.
 //! See `docs/vm.md`.
 //!
@@ -12,6 +12,8 @@ mod error;
 mod firewall;
 mod vsock;
 
+#[cfg(target_os = "linux")]
+mod base;
 #[cfg(target_os = "linux")]
 mod cgroup;
 #[cfg(target_os = "linux")]
@@ -31,7 +33,7 @@ pub use config::{Disk, HostConfig, MAX_DISKS, VmSpec};
 pub use denial::Denial;
 pub use error::Error;
 pub use firewall::Counters;
-pub use host::{Denials, Host, Prepared, Vm};
+pub use host::{Base, Denials, Host, Prepared, Vm};
 pub use moatvm_log::PacketReason as Reason;
 pub use vsock::connect as connect_port;
 

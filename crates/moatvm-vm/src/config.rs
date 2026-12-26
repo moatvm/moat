@@ -20,9 +20,13 @@ pub const VSOCK: &str = "v.sock";
 /// Names in the chroot.
 pub const KERNEL: &str = "vmlinux";
 pub const CONFIG: &str = "vm.json";
-pub const ROOTFS: &str = "rootfs.ext4";
+pub const BASE: &str = "base.ext4";
+pub const SCRATCH: &str = "scratch.ext4";
 
-/// The most disks a VM can have besides the root file system. Every device takes an interrupt line, and Firecracker has
+/// Where the guest finds [`SCRATCH`]. [`BASE`] is `/dev/vda`.
+const SCRATCH_DEVICE: &str = "/dev/vdb";
+
+/// The most disks a VM can have besides those for its root file system. Every device takes an interrupt line, and Firecracker has
 /// only a few of them.
 pub const MAX_DISKS: usize = 8;
 
@@ -40,14 +44,17 @@ pub struct HostConfig {
     pub jailer: PathBuf,
     /// The guest kernel, an uncompressed `vmlinux`.
     pub kernel: PathBuf,
+    /// The program that makes ext4 file systems, from e2fsprogs 1.47.4 or newer.
+    pub mke2fs: PathBuf,
 }
 
 /// One microVM.
 #[derive(Clone, Debug)]
 pub struct VmSpec {
-    /// The size of the root file system in bytes. The VM's disk has exactly this size, whatever the image has.
-    pub rootfs_size: u64,
-    /// More disks, in the guest `/dev/vdb`, `/dev/vdc` and so on. These files stay.
+    /// The size in bytes of the disk for everything the guest writes to its root file system. It is gone with the VM, and
+    /// takes space on the host only once the guest writes it.
+    pub scratch_size: u64,
+    /// More disks, in the guest `/dev/vdc`, `/dev/vdd` and so on. These files stay.
     pub disks: Vec<Disk>,
     /// The guest's host name.
     pub hostname: String,
@@ -78,11 +85,11 @@ pub struct Disk {
     pub read_only: bool,
 }
 
-impl VmSpec {
-    /// A VM with 2 CPUs, 4 GiB of memory and a root file system of `rootfs_size` bytes.
-    pub fn new(rootfs_size: u64) -> Self {
+impl Default for VmSpec {
+    /// A VM with 2 CPUs, 4 GiB of memory and room for 10 GiB of what it writes.
+    fn default() -> Self {
         Self {
-            rootfs_size,
+            scratch_size: 10 * GIB,
             disks: Vec::new(),
             hostname: "moat".to_owned(),
             init: "/sbin/moat-init".to_owned(),
@@ -94,7 +101,9 @@ impl VmSpec {
             console: false,
         }
     }
+}
 
+impl VmSpec {
     /// Refuses what Firecracker would refuse, or what would mean something else on the kernel's command line.
     pub fn check(&self) -> Result<()> {
         let bad = |what: &str| Err(Error::Invalid(what.to_owned()));
@@ -104,9 +113,12 @@ impl VmSpec {
         if self.memory_mib < 128 {
             return bad("a VM needs at least 128 MiB of memory");
         }
+        if self.scratch_size < 16 * MIB || !self.scratch_size.is_multiple_of(MIB) {
+            return bad("the disk for what a VM writes has at least 16 MiB, and whole ones");
+        }
         if self.disks.len() > MAX_DISKS {
             return Err(Error::Invalid(format!(
-                "a VM has at most {MAX_DISKS} disks besides the root file system"
+                "a VM has at most {MAX_DISKS} disks besides those for its root file system"
             )));
         }
         let label = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
@@ -147,10 +159,19 @@ impl VmSpec {
             bandwidth: Some(TokenBucket::per_second(self.network_bandwidth)),
             ops: None,
         };
-        let root = Drive {
-            drive_id: "rootfs".to_owned(),
-            path_on_host: format!("/{ROOTFS}"),
+        let base = Drive {
+            drive_id: "base".to_owned(),
+            path_on_host: format!("/{BASE}"),
             is_root_device: true,
+            // Other VMs have the same file.
+            is_read_only: true,
+            cache_type: "Unsafe",
+            rate_limiter: disk_limit,
+        };
+        let scratch = Drive {
+            drive_id: "scratch".to_owned(),
+            path_on_host: format!("/{SCRATCH}"),
+            is_root_device: false,
             is_read_only: false,
             // Nobody reads this disk after the VM, so the guest's flushes need not reach the host's disk.
             cache_type: "Unsafe",
@@ -169,7 +190,7 @@ impl VmSpec {
                 kernel_image_path: format!("/{KERNEL}"),
                 boot_args: self.boot_args(),
             },
-            drives: std::iter::once(root).chain(more).collect(),
+            drives: [base, scratch].into_iter().chain(more).collect(),
             machine_config: MachineConfig {
                 vcpu_count: self.vcpus,
                 mem_size_mib: self.memory_mib,
@@ -198,7 +219,7 @@ impl VmSpec {
             "8250.nr_uarts=0 quiet"
         };
         format!(
-            "{console} reboot=k panic=1 pci=off rw init={} moat.hostname={} \
+            "{console} reboot=k panic=1 pci=off ro init={} moat.scratch={SCRATCH_DEVICE} moat.hostname={} \
              moat.ip={GUEST_ADDRESS}/{PREFIX_LENGTH} moat.gw={HOST_ADDRESS} moat.dns={HOST_ADDRESS}",
             self.init, self.hostname
         )
@@ -290,7 +311,7 @@ mod tests {
     use super::*;
 
     fn change(f: impl FnOnce(&mut VmSpec)) -> VmSpec {
-        let mut spec = VmSpec::new(1 << 30);
+        let mut spec = VmSpec::default();
         f(&mut spec);
         spec
     }
@@ -322,6 +343,8 @@ mod tests {
                     s.disks = vec![disk; MAX_DISKS + 1];
                 }),
             ),
+            ("no room", change(|s| s.scratch_size = 0)),
+            ("half a sector", change(|s| s.scratch_size += 256)),
             ("no bandwidth", change(|s| s.network_bandwidth = 0)),
         ] {
             assert!(spec.check().is_err(), "{name} must be refused");
@@ -353,14 +376,17 @@ mod tests {
         let config: serde_json::Value = serde_json::from_slice(&json).expect("JSON");
         assert_eq!(
             config["boot-source"]["boot_args"],
-            "8250.nr_uarts=0 quiet reboot=k panic=1 pci=off rw init=/sbin/moat-init moat.hostname=moat \
-             moat.ip=198.18.0.2/30 moat.gw=198.18.0.1 moat.dns=198.18.0.1"
+            "8250.nr_uarts=0 quiet reboot=k panic=1 pci=off ro init=/sbin/moat-init moat.scratch=/dev/vdb \
+             moat.hostname=moat moat.ip=198.18.0.2/30 moat.gw=198.18.0.1 moat.dns=198.18.0.1"
         );
         let drives: Vec<_> = config["drives"].as_array().expect("a list").iter().collect();
         let paths: Vec<_> = drives.iter().map(|d| d["path_on_host"].as_str()).collect();
-        assert_eq!(paths, [Some("/rootfs.ext4"), Some("/disk0.img"), Some("/disk1.img")]);
+        assert_eq!(
+            paths,
+            ["/base.ext4", "/scratch.ext4", "/disk0.img", "/disk1.img"].map(Some)
+        );
         let read_only: Vec<_> = drives.iter().map(|d| d["is_read_only"].as_bool()).collect();
-        assert_eq!(read_only, [Some(false), Some(false), Some(true)]);
+        assert_eq!(read_only, [true, false, false, true].map(Some));
         assert_eq!(config["network-interfaces"].as_array().map(Vec::len), Some(1));
         assert_eq!(config["machine-config"]["mem_size_mib"], 4096);
         let text = String::from_utf8(json).expect("UTF-8");
