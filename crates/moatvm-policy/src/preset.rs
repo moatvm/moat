@@ -45,6 +45,26 @@ impl Preset {
         }
     }
 
+    /// The other way to the same provider. The two exclude each other: one replaces credentials, the other leaves them
+    /// alone, and whichever came first would decide.
+    pub const fn excludes(self) -> Option<Self> {
+        match self {
+            Self::Anthropic => Some(Self::AnthropicSubscription),
+            Self::AnthropicSubscription => Some(Self::Anthropic),
+            Self::OpenAi => Some(Self::OpenAiSubscription),
+            Self::OpenAiSubscription => Some(Self::OpenAi),
+            Self::Npm | Self::GithubRead => None,
+        }
+    }
+
+    /// The first preset in the list that comes with the one it excludes, and that one.
+    pub fn conflict(presets: &[Self]) -> Option<(Self, Self)> {
+        presets.iter().find_map(|preset| {
+            let other = preset.excludes().filter(|other| presets.contains(other))?;
+            Some((*preset, other))
+        })
+    }
+
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|preset| preset.name() == name)
     }

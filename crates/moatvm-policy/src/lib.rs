@@ -179,15 +179,6 @@ impl Policy {
                 .iter()
                 .any(|preset| preset.hosts().contains(&host.as_str()))
     }
-
-    /// Whether a rule or a preset is about `host`, whatever it says. For everything else there is only the mode.
-    pub fn names(&self, host: &HostName) -> bool {
-        self.rules.iter().any(|rule| rule.host.matches(host))
-            || self
-                .presets
-                .iter()
-                .any(|preset| preset.hosts().contains(&host.as_str()))
-    }
 }
 
 #[cfg(test)]
@@ -338,15 +329,6 @@ mod tests {
             assert_eq!(ask.resolves(&name), otherwise, "ask: {host}");
             assert_eq!(allow.resolves(&name), otherwise, "allow: {host}");
             assert!(!Policy::default().resolves(&name), "empty policy: {host}");
-        }
-        for (host, want) in [
-            ("registry.npmjs.org", true),
-            ("api.github.com", true), // also one that is denied
-            ("www.docs.example.com", true),
-            ("docs.example.com", false),
-            ("evil.net", false),
-        ] {
-            assert_eq!(ask.names(&HostName::parse(host).expect(host)), want, "{host}");
         }
     }
 }

@@ -294,7 +294,9 @@ fn codex_reaches_the_api() {
     assert!(err.contains("401"), "{out}\n{err}\n{log}");
     assert!(log.contains(r#""path":"/v1/responses","decision":"allow""#), "{log}");
     assert!(log.contains(r#""status":401"#), "{log}");
-    assert!(!log.contains("deny") && !log.contains("denied"), "{log}");
+    for denial in [r#""decision":"deny""#, r#""answer":"denied""#, "connection_denied"] {
+        assert!(!log.contains(denial), "{log}");
+    }
     assert!(!log.contains(key) && !out.contains(key) && !err.contains(key));
     assert_clean();
 }

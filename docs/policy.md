@@ -83,8 +83,8 @@ What they leave out on purpose: `npm audit` and `npm login` (both send data), th
 
 The presets for a subscription are presets of their own because they give up a countermeasure
 ([threat-model.md](threat-model.md#limits)); it should be visible in the policy that one is on. The two of a provider
-exclude each other. An agent gets the one of its own provider, and those of others in `moat.toml` are left out
-([agents.md](agents.md#what-moat-knows-about-whom)).
+exclude each other. An agent gets the one of its own provider, and those of others in `moat.toml` are left out and their
+hosts denied ([agents.md](agents.md#what-moat-knows-about-whom)).
 
 ## Whose policy it is
 

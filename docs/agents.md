@@ -24,14 +24,16 @@ moat run --image ./my-image --allow api.mistral.ai \
 | With `--subscription` | `anthropic:subscription` | `openai:subscription` | – | – |
 
 An agent gets the preset of its own provider and only that one. If `moat.toml` names a preset of another model provider,
-because several agents are used in the repository, it is left out: it would only be one more way out. `--policy` can add
-it. A shell and a command get what `moat.toml` and `--policy` say, unchanged.
+because several agents are used in the repository, it is left out: it would only be one more way out. Its hosts are
+denied then, also in the mode `allow`. `--policy` can add it. A shell and a command get what `moat.toml` and `--policy`
+say; of two presets that exclude each other, the one from `--policy` wins.
 
 ## Codex
 
 Codex works behind the proxy, but not with its defaults (tried with 0.180). So Moat puts settings into
 `/etc/codex/config.toml` in the VM, the file for the whole system. What the user of the image has in
-`~/.codex/config.toml` and what follows `--` wins over it.
+`~/.codex/config.toml` and what follows `--` wins over it. Only the web search is in `/etc/codex/requirements.toml`,
+over which nothing wins.
 
 | Setting | Why |
 |---|---|
@@ -39,6 +41,7 @@ Codex works behind the proxy, but not with its defaults (tried with 0.180). So M
 | `enable_request_compression` off | With a subscription Codex compresses requests, and the proxy has to read them. |
 | analytics, feature gates, tips, plugins, apps and the update check off | They contact `ab.chatgpt.com`, `chatgpt.com` and GitHub, which the policy denies. |
 | `sandbox_mode = "danger-full-access"` | The VM is the sandbox. The one of Codex would forbid commands the network, also what the policy allows. |
+| web search only `cached` or off | With full access Codex searches live, even if its settings say `cached`, and the proxy would refuse [every request](#the-preset-openai) with that. |
 | `/work` is trusted | It is the user's own repository, and what it can start runs in the VM. |
 
 One request cannot be turned off by a setting: at its start the terminal interface loads a tip of the day from
@@ -62,8 +65,8 @@ Here the check is a list of what is allowed, not of what is forbidden, because t
   `image_generation`, wherever in the request they are declared. These run in the VM or contact nobody. So there is no
   `mcp` (with `server_url` or a connector), no hosted shell and no code interpreter (containers that can have a
   network).
-- **`web_search`** only with `external_web_access: false`, which is what Codex sends by default. It searches OpenAI's
-  index. Live search can open a page the agent names, which is the same as sending data there.
+- **`web_search`** only with `external_web_access: false`, which is what Codex sends in this session. It searches
+  OpenAI's index. Live search can open a page the agent names, which is the same as sending data there.
 - **Images and files** only as data in the request or as the ID of an uploaded file: every field whose name ends in
   `_url` has to be a `data:` URL.
 - **No stored prompt** (`prompt`): what is in it is not in the request.

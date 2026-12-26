@@ -21,6 +21,10 @@ const CLAUDE_SETUP: &str =
 
 /// The settings of Codex for the whole system. Those of the user in the image and the arguments win over them.
 const CODEX_SETTINGS: &str = "/etc/codex/config.toml";
+/// What wins over those.
+const CODEX_REQUIREMENTS: &str = "/etc/codex/requirements.toml";
+/// With full access Codex searches the web live, whatever its settings say. The proxy refuses the whole request then.
+const CODEX_REQUIRED: &str = "# Written by Moat for this session.\nallowed_web_search_modes = [\"cached\"]\n";
 
 /// A shell, a better one if there is one.
 pub(crate) const SHELL: [&str; 4] = [
@@ -77,13 +81,22 @@ impl Provider {
         }
     }
 
-    /// Whether these presets, or the policy file, ask for a subscription. A file that cannot be read does not;
-    /// [`policy`] says why.
+    /// Whether these presets, or if they do not say it the policy file, ask for a subscription. A file that cannot be
+    /// read does not; [`policy`] says why.
     pub fn wants_subscription(self, file: Option<&str>, presets: &[Preset]) -> bool {
-        let [_, subscription] = self.presets();
-        presets.contains(&subscription)
-            || Policy::from_toml(file.unwrap_or_default(), Mode::Deny)
-                .is_ok_and(|policy| policy.presets.contains(&subscription))
+        let [key, subscription] = self.presets();
+        if presets.contains(&key) || presets.contains(&subscription) {
+            return presets.contains(&subscription);
+        }
+        Policy::from_toml(file.unwrap_or_default(), Mode::Deny)
+            .is_ok_and(|policy| policy.presets.contains(&subscription))
+    }
+
+    /// Those whose credentials `policy` lets through without a look, because the user signs in inside the VM.
+    pub fn with_a_subscription(policy: &Policy) -> impl Iterator<Item = Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|provider| policy.presets.contains(&provider.presets()[1]))
     }
 
     /// What an agent asks for by itself and cannot be told not to.
@@ -209,7 +222,10 @@ impl Agent {
         if let Access::ApiKey(key) = access {
             agent.add_key(Provider::OpenAi, "api.openai.com", &["authorization"], key)?;
         }
-        agent.files = vec![(CODEX_SETTINGS, codex_settings(access))];
+        agent.files = vec![
+            (CODEX_SETTINGS, codex_settings(access)),
+            (CODEX_REQUIREMENTS, CODEX_REQUIRED.to_owned()),
+        ];
         Ok(agent)
     }
 
@@ -238,7 +254,8 @@ impl Agent {
         if is_subscription_token(value) || SUBSCRIPTION_HOSTS.contains(&host.as_str()) {
             return invalid("Moat does not take the tokens of subscriptions. Sign in inside the VM instead");
         }
-        let placeholder = format!("moat-placeholder-{}", name.to_ascii_lowercase().replace('_', "-"));
+        // The name as it is: two secrets, or one and the key of the agent, must not have the same placeholder.
+        let placeholder = format!("moat-placeholder-secret-{name}");
         let headers = header.as_ref().map_or(&KEY_HEADERS[..], std::slice::from_ref);
         for header in headers {
             match Secret::new(host.clone(), header, placeholder.clone(), value.to_owned()) {
@@ -252,11 +269,12 @@ impl Agent {
     }
 }
 
-/// Whether this is the token of a Claude subscription. Moat never handles those: the proxy would hold it and put it in.
+/// Whether this is the token of a Claude subscription, alone or after a word such as `Bearer`. Moat never handles those:
+/// the proxy would hold it and put it in.
 pub fn is_subscription_token(value: &str) -> bool {
-    SUBSCRIPTION_TOKENS
-        .iter()
-        .any(|start| value.trim_start().starts_with(start))
+    value
+        .split_whitespace()
+        .any(|word| SUBSCRIPTION_TOKENS.iter().any(|start| word.starts_with(start)))
 }
 
 /// What Codex needs behind the proxy (docs/agents.md): no WebSockets and no compression, because the proxy could not
@@ -306,6 +324,9 @@ trust_level = "trusted"
 
 /// The policy of a session: the one in `moat.toml` if there is one, with `presets`, with everything at the hosts in
 /// `allowed`, and with what the agent needs for its model. `mode` applies if the file does not set one.
+///
+/// A preset in the file gives way to one that excludes it, and that of another provider to the agent's. Nothing at its
+/// hosts is allowed then, in any mode: without the preset the mode `allow` would open all of them.
 pub fn policy(
     file: Option<&str>,
     presets: &[Preset],
@@ -315,6 +336,12 @@ pub fn policy(
 ) -> Result<Policy> {
     let mut policy =
         Policy::from_toml(file.unwrap_or_default(), mode).map_err(|e| Error::Invalid(format!("moat.toml: {e}")))?;
+    if let Some((one, other)) = Preset::conflict(presets) {
+        return Err(Error::Invalid(format!(
+            "--policy: use either {one} or {other}, not both"
+        )));
+    }
+    let of_the_file = policy.presets.clone();
     let mut presets = presets.to_vec();
     if let Some((provider, access)) = model {
         // The file is for everybody who works in the repository. The API of another provider is only a way out.
@@ -325,6 +352,7 @@ pub fn policy(
         presets.push(provider.preset(access));
     }
     for preset in presets {
+        policy.presets.retain(|other| preset.excludes() != Some(*other));
         if !policy.presets.contains(&preset) {
             policy.presets.push(preset);
         }
@@ -338,6 +366,21 @@ pub fn policy(
         action: Action::Allow,
     }));
     policy.rules.extend(model.and_then(|(provider, _)| provider.unwanted()));
+    let is_open = |host: &&str| policy.presets.iter().any(|preset| preset.hosts().contains(host));
+    let closed: Vec<_> = of_the_file
+        .iter()
+        .filter(|preset| !policy.presets.contains(preset))
+        .flat_map(|preset| preset.hosts())
+        .filter(|host| !is_open(host))
+        .filter_map(|host| HostPattern::parse(host))
+        .collect();
+    policy.rules.extend(closed.into_iter().map(|host| Rule {
+        host,
+        methods: None,
+        path: None,
+        http: false,
+        action: Action::Deny,
+    }));
     Ok(policy)
 }
 
@@ -421,7 +464,7 @@ mod tests {
         agent
             .add_secret("OTHER", &api, Some("X-Other"), "real-2")
             .expect("a secret");
-        assert_eq!(agent.env["MISTRAL_API_KEY"], "moat-placeholder-mistral-api-key");
+        assert_eq!(agent.env["MISTRAL_API_KEY"], "moat-placeholder-secret-MISTRAL_API_KEY");
         assert_eq!(agent.secrets.len(), KEY_HEADERS.len() + 1);
         assert!(!format!("{agent:?}").contains("real-"), "{agent:?}");
         for (name, at, header, value) in [
@@ -434,6 +477,12 @@ mod tests {
                 None,
                 "sk-ant-oat01-real",
             ),
+            (
+                "AUTH",
+                "api.anthropic.com",
+                Some("authorization"),
+                "Bearer sk-ant-oat01-real",
+            ),
             ("TOKEN", "chatgpt.com", None, "real-3"),
         ] {
             let err = agent
@@ -442,6 +491,14 @@ mod tests {
                 .to_string();
             assert!(err.contains(name) && !err.contains("real"), "{err}");
         }
+        // Every placeholder stands for one value.
+        for name in ["other", "ANTHROPIC", "anthropic"] {
+            agent.add_secret(name, &api, None, "real-4").expect(name);
+        }
+        let mut placeholders: Vec<_> = agent.env.values().map(String::as_str).chain([PLACEHOLDER]).collect();
+        placeholders.sort_unstable();
+        placeholders.dedup();
+        assert_eq!(placeholders.len(), agent.env.len() + 1, "{placeholders:?}");
         let mut claude = Agent::claude([], &key()).expect("agent");
         assert!(claude.add_secret("ANTHROPIC_API_KEY", &api, None, "x").is_err());
     }
@@ -464,6 +521,8 @@ mod tests {
             (Some(both), vec![Anthropic, OpenAi], Some((Provider::OpenAi, &subscription)), vec![Npm, Anthropic, OpenAiSubscription]),
             // A command gets what was asked for.
             (Some(both), vec![GithubRead], None, vec![AnthropicSubscription, OpenAi, Npm, GithubRead]),
+            // What the user says now wins over the file.
+            (Some(both), vec![Anthropic, OpenAiSubscription], None, vec![Npm, Anthropic, OpenAiSubscription]),
             (None, vec![], None, vec![]),
         ];
         for (file, more, model, want) in cases {
@@ -474,6 +533,9 @@ mod tests {
         assert!(!Provider::OpenAi.wants_subscription(Some(both), &[]));
         assert!(Provider::OpenAi.wants_subscription(None, &[OpenAiSubscription]));
         assert!(!Claude.wants_subscription(None, &[]));
+        assert!(!Claude.wants_subscription(Some(both), &[Anthropic]));
+        let err = policy(None, &[OpenAi, Npm, OpenAiSubscription], &[], Mode::Deny, None).expect_err("both");
+        assert!(err.to_string().contains("not both"), "{err}");
         assert!(policy(Some("[Network]"), &[], &[], Mode::Deny, None).is_err());
         let ask = policy(Some("[network]\nmode = \"allow\""), &[], &[], Mode::Ask, None).expect("policy");
         assert_eq!(ask.mode, Mode::Allow, "the file wins over the default");
@@ -486,6 +548,57 @@ mod tests {
         let policy = policy(Some(file), &[], &hosts, Mode::Deny, None).expect("policy");
         assert!(!policy.resolves(&HostName::parse("a.example.com").expect("host")));
         assert!(policy.resolves(&HostName::parse("b.example.com").expect("host")));
+    }
+
+    #[test]
+    fn a_preset_that_is_left_out_opens_nothing() {
+        let file = |presets: &str| format!("[network]\nmode = \"allow\"\npresets = [{presets}]");
+        let key = key();
+        let openai = Some((Provider::OpenAi, &key));
+        for (presets, more, allowed, model, open, closed) in [
+            (
+                r#""anthropic:subscription", "openai:subscription""#,
+                vec![],
+                vec![],
+                openai,
+                vec!["api.openai.com", "example.com"],
+                vec![
+                    "api.anthropic.com",
+                    "platform.claude.com",
+                    "chatgpt.com",
+                    "auth.openai.com",
+                ],
+            ),
+            (
+                r#""anthropic:subscription""#,
+                vec![Preset::Anthropic],
+                vec![],
+                None,
+                vec!["api.anthropic.com"],
+                vec!["platform.claude.com"],
+            ),
+            // Somebody who asks for it gets it.
+            (
+                r#""anthropic""#,
+                vec![],
+                vec!["api.anthropic.com"],
+                openai,
+                vec!["api.anthropic.com"],
+                vec![],
+            ),
+        ] {
+            let allowed: Vec<_> = allowed.into_iter().filter_map(HostPattern::parse).collect();
+            let policy = policy(Some(&file(presets)), &more, &allowed, Mode::Deny, model).expect("policy");
+            for (hosts, want) in [(open, true), (closed, false)] {
+                for host in hosts {
+                    assert_eq!(
+                        policy.resolves(&HostName::parse(host).expect(host)),
+                        want,
+                        "{presets}: {host}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

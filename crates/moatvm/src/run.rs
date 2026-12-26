@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 
-use moatvm_policy::{HostName, HostPattern, Mode, Preset};
+use moatvm_policy::{HostName, HostPattern, Mode, Policy, Preset};
 use moatvm_rootfs::Reference;
 use moatvm_session::agent::{self, Access, Agent, Provider};
 use moatvm_session::{Error, Imported, Machine, Repository, Server, Session, Spec, User, Viewed, client, hide_memory};
@@ -192,9 +192,15 @@ fn session(args: RunArgs, values: Values, server: &Arc<Server>) -> Result<u8, Er
         let host = HostName::parse(&secret.host)
             .ok_or_else(|| Error::Invalid(format!("--secret {}: not the name of a host", secret.name)))?;
         agent.add_secret(&secret.name, &host, secret.header.as_deref(), value)?;
-        if !policy.names(&host) {
+        // Nobody is asked yet, so in the mode `ask` only a rule or a preset opens a host.
+        let mode = if policy.mode == Mode::Allow {
+            Mode::Allow
+        } else {
+            Mode::Deny
+        };
+        if !(Policy { mode, ..policy.clone() }).resolves(&host) {
             say(&format!(
-                "the policy says nothing about {0}, which {1} is for. --allow {0} allows it",
+                "the policy allows nothing at {0}, which {1} is for (--allow {0} would)",
                 secret.host, secret.name
             ));
         }
@@ -203,7 +209,7 @@ fn session(args: RunArgs, values: Values, server: &Arc<Server>) -> Result<u8, Er
     if repository.dirty {
         say("there are uncommitted changes, and the agent does not get them: it starts from the last commit");
     }
-    if let Some((provider, Access::Subscription)) = access {
+    for provider in Provider::with_a_subscription(&policy) {
         say(&format!(
             "with a subscription the agent can also send data to another account at {provider} (docs/threat-model.md)"
         ));
