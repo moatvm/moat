@@ -21,7 +21,8 @@ sudo --preserve-env=ANTHROPIC_API_KEY target/dist/bin/moat run claude --policy n
    guest can reach is there before the guest is.
 4. **The VM boots.** Over vsock it gets the certificate of the session's certificate authority, the
    [workspace](#workspace) and the first settings of the agent.
-5. **The agent runs** as the user of the image, on the user's [terminal](#terminal).
+5. **The agent runs** as the user of the image, on the user's [terminal](#terminal). From there the user can
+   [leave it and come back](attach.md).
 6. **The result:** when the agent ends, however it ends, everything else in the VM is killed, and its work is packed
    and fetched. Then the VM is ended. Only after that does the host look at what it got.
 7. **The branch** `moat/<session>` appears in the user's repository, if there is something new.
@@ -105,8 +106,8 @@ Moat does not add `--dangerously-skip-permissions`. Whether the agent asks is up
 
 ## Terminal
 
-If a person sits at a terminal, the agent gets one of the same size, and every key goes to it. Otherwise it gets pipes,
-and standard input is passed on unless it is a terminal.
+If a person sits at a terminal, the agent gets one of the same size, and every key but Ctrl-Q goes to it. That one opens
+Moat's [menu](attach.md). Otherwise the agent gets pipes, and standard input is passed on unless it is a terminal.
 
 **What the agent prints is the attacker's**, and a terminal takes commands from what is printed: put something into the
 clipboard, answer with text as if the user had typed it, print, save files. So output that goes to a terminal is taken
@@ -128,10 +129,12 @@ Lines of Moat itself start with `moat:`, but the agent can print that as well.
 | When | SIGINT | SIGTERM, SIGHUP |
 |---|---|---|
 | The VM starts | ends everything at once | the same |
-| The agent runs | goes to the agent | the agent gets SIGTERM, after 10 s SIGKILL; its work is still fetched |
+| The agent runs on a terminal | ends only the [view](attach.md#two-processes) | the same |
+| The agent runs without one | goes to the agent | the agent gets SIGTERM, after 10 s SIGKILL; its work is still fetched |
 | The result is fetched | first a warning, the second one gives the work up | the same |
 
-At a terminal, Ctrl-C is a key like any other and goes to the agent. A guest that was taken over, or that is out of
+At a terminal, Ctrl-C is a key like any other and goes to the agent. While the result is fetched there, it ends only the
+view, and the work still arrives. A guest that was taken over, or that is out of
 memory, may never say that the agent has ended. 30 s after the SIGKILL Moat closes the connection, gives the terminal
 back and tries to fetch the work. If the session process is killed, the VM's
 [watchdog](vm.md#lifetime-and-crashes) ends the VM, and the next session removes the files. The agent's work is lost
@@ -145,6 +148,8 @@ then.
 | `vms/` | the jails of running VMs |
 | `work/<session>/` | disk and transfer of a running session, gone with it. Only root can read the disk |
 | `sessions/<session>.jsonl` | its log, which belongs to the user. It takes at most 1 GiB; then nothing gets through any more |
+| `sessions/<session>.txt` | what Moat said during the session, also the user's |
+| `run/<session>` | the [socket](attach.md#the-socket) of a running session |
 
 The user has to be able to get into that directory, because Git takes the result over from there as the user.
 
@@ -176,8 +181,8 @@ The full red-team suite comes next.
 
 - **Without root.** The whole session process runs as root ([vm.md](vm.md#privileges)). That has to change before the
   first public version.
-- `ask` mode (it denies for now), byte budgets, `moat ls`, `attach`, `log` and `stop`, `--publish`, a cache for
-  dependencies, other agents: phase 2.
+- `ask` mode (it denies for now), byte budgets, `moat log`, `--publish`, a cache for dependencies, other agents:
+  phase 2.
 - Clean-up of old images and logs.
 - Going on with a conversation. Claude Code says `claude --resume …` when it ends, but the conversation is gone with the
   VM.
