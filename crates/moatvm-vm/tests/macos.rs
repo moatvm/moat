@@ -475,11 +475,12 @@ sleep 60
             fs::write(&path, [&b"original"[..], &vec![0; (8 << 20) - 8]].concat()).expect("write a disk");
             spec.disks.push(Disk { path, read_only });
         }
+        let guest = (image, spec);
         let NewVm {
             vm,
             sockets: _sockets,
             denials: _denials,
-        } = prepare(&(image.clone(), spec));
+        } = prepare(&guest);
         let base = vm.dir().join("base.ext4");
         let vm = vm.boot().expect("boot");
         wait_for(&vm, "DONE");
@@ -487,7 +488,7 @@ sleep 60
             .arg("-s")
             .arg(&base)
             .arg("-")
-            .stdin(image.open().expect("open the image"))
+            .stdin(guest.0.open().expect("open the image"))
             .status();
         assert!(same.expect("run cmp").success(), "the guest has changed the image");
         let text = console(&vm);

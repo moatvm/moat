@@ -40,6 +40,11 @@ impl Digest {
         Self(hash.iter().map(|b| format!("{b:02x}")).collect())
     }
 
+    /// Whether this is what [`Digest::hex`] returns.
+    pub(crate) fn is_hex(s: &str) -> bool {
+        s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    }
+
     /// The 64 hex digits.
     pub fn hex(&self) -> &str {
         &self.0
@@ -51,9 +56,7 @@ impl FromStr for Digest {
 
     fn from_str(s: &str) -> Result<Self, Error> {
         match s.strip_prefix("sha256:") {
-            Some(hex) if hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) => {
-                Ok(Self(hex.to_owned()))
-            }
+            Some(hex) if Self::is_hex(hex) => Ok(Self(hex.to_owned())),
             _ => Err(Error::Image(format!("{s:?} is not a SHA-256 digest"))),
         }
     }

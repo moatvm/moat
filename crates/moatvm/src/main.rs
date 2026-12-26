@@ -4,6 +4,7 @@ use std::io;
 use std::process::ExitCode;
 
 mod cli;
+mod images;
 mod run;
 mod sessions;
 mod table;

@@ -15,6 +15,7 @@ mod denial;
 mod disk;
 mod error;
 mod firewall;
+mod usage;
 mod vsock;
 
 #[cfg(target_os = "linux")]
@@ -48,6 +49,7 @@ pub use host::Sockets;
 pub use host::{Denials, Host, Prepared, Vm};
 pub use moatvm_log::PacketReason as Reason;
 pub use moatvm_net::{Counters, Denial};
+pub use usage::{Reading, Usage};
 pub use vsock::connect as connect_port;
 
 /// The result of everything in this crate.
@@ -117,4 +119,16 @@ pub struct NewVm {
     pub sockets: Sockets,
     /// What the firewall stops.
     pub denials: Denials,
+    /// What the VM takes from this machine. On macOS nobody has found out yet where to get that.
+    #[cfg(not(target_os = "macos"))]
+    pub usage: Usage,
+}
+
+/// What is gone after `Host::forget`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Forgotten {
+    /// The number of copies.
+    pub copies: u64,
+    /// How many bytes that has freed so far. What VMs still read is free when they end.
+    pub freed: u64,
 }

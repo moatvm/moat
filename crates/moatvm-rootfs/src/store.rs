@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::disk;
 use crate::error::Context;
+use crate::images::{self, INFO, Images, ROOTFS};
 use crate::layer::{self, Bounded};
 use crate::manifest::{self, MAX_CONFIG, RunConfig};
 use crate::source::{self, Source};
@@ -52,12 +53,13 @@ impl StoreConfig {
 #[derive(Debug)]
 pub struct Store {
     config: StoreConfig,
+    images: Images,
     init: Digest,
     init_size: u64,
 }
 
-/// An image as a file system.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// An image as a file system. As long as this exists, nobody removes it from the store.
+#[derive(Debug)]
 pub struct Image {
     /// The digest of the manifest or index the reference pointed to.
     pub digest: Digest,
@@ -66,11 +68,30 @@ pub struct Image {
     /// The size of the file system in bytes.
     pub size: u64,
     /// The file system. It is shared and read-only: what a VM writes has to go elsewhere.
-    #[serde(skip)]
     path: PathBuf,
+    /// The same file, with a shared lock.
+    _held: File,
+}
+
+/// What the store remembers about an image.
+#[derive(Serialize, Deserialize)]
+struct Info {
+    digest: Digest,
+    config: RunConfig,
+    size: u64,
 }
 
 impl Image {
+    fn new(Info { digest, config, size }: Info, path: PathBuf, held: File) -> Self {
+        Self {
+            digest,
+            config,
+            size,
+            path,
+            _held: held,
+        }
+    }
+
     /// Opens the file system for reading.
     pub fn open(&self) -> Result<File> {
         File::open(&self.path).context(|| format!("open {}", self.path.display()))
@@ -86,8 +107,10 @@ impl Store {
             let dir = config.dir.join(dir);
             fs::create_dir_all(&dir).context(|| format!("create {}", dir.display()))?;
         }
-        remove_leftovers(&config.dir.join("tmp"));
+        let images = Images::new(&config.dir);
+        remove_leftovers(&images.tmp());
         Ok(Self {
+            images,
             config,
             init,
             init_size,
@@ -95,8 +118,22 @@ impl Store {
     }
 
     /// The file system for `reference`, made now unless the store has it. If the reference has a digest and the store
-    /// has the image, no request is made.
+    /// has the image, no request is made. It counts as used now.
     pub fn get(&self, reference: &Reference) -> Result<Image> {
+        let image = self.find_or_make(reference)?;
+        if let Some(dir) = image.path.parent() {
+            // Otherwise the time counts at which it was made. That is no reason to do without the image.
+            let _ = self.images.mark(dir, reference);
+        }
+        Ok(image)
+    }
+
+    /// The images it has.
+    pub fn images(&self) -> &Images {
+        &self.images
+    }
+
+    fn find_or_make(&self, reference: &Reference) -> Result<Image> {
         if let Reference::Registry {
             digest: Some(digest), ..
         } = reference
@@ -118,26 +155,31 @@ impl Store {
 
     /// The image, if the store has it whole. What a crash or a full disk damaged is made again.
     fn cached(&self, digest: &Digest) -> Result<Option<Image>> {
-        let dir = self.config.dir.join("images").join(self.key(digest).hex());
-        let info = dir.join("image.json");
+        let dir = self.images.path(&self.key(digest));
+        let path = dir.join(ROOTFS);
+        // From here on nobody removes it.
+        let held = match images::hold(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            other => other.context(|| format!("open {}", path.display()))?,
+        };
+        let info = dir.join(INFO);
         let what = || format!("read {}", info.display());
         let bytes = match fs::read(&info) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             other => other.context(what)?,
         };
-        let Ok(mut image) = serde_json::from_slice::<Image>(&bytes) else {
+        let Ok(info) = serde_json::from_slice::<Info>(&bytes) else {
             return Ok(None);
         };
-        image.path = dir.join("rootfs.ext4");
-        let whole = fs::metadata(&image.path).is_ok_and(|m| m.len() == image.size);
-        Ok(whole.then_some(image))
+        let whole = held.metadata().is_ok_and(|m| m.len() == info.size);
+        Ok(whole.then(|| Image::new(info, path, held)))
     }
 
     fn convert(&self, source: &Source, digest: Digest, top: manifest::Manifest) -> Result<Image> {
         let key = self.key(&digest);
         let work = tempfile::Builder::new()
             .prefix(&key.hex()[..12])
-            .tempdir_in(self.config.dir.join("tmp"))
+            .tempdir_in(self.images.tmp())
             .context(|| "create a temporary directory".to_owned())?;
         let make = |name: &str| {
             let dir = work.path().join(name);
@@ -160,32 +202,29 @@ impl Store {
         self.add_ours(&mut tree, &config)?;
 
         let (size, inodes) = dimensions(&tree);
-        let rootfs = out.join("rootfs.ext4");
+        let rootfs = out.join(ROOTFS);
         disk::make_ext4(&self.config.mke2fs, &rootfs, size, inodes, &key.hex()[..32], |out| {
             pack::write(&tree, &layers, out)
         })?;
-        let mut image = Image {
-            digest,
-            config,
-            size,
-            path: PathBuf::new(),
-        };
-        let images = self.config.dir.join("images");
-        let dir = images.join(key.hex());
-        let write = || -> io::Result<()> {
+        let image = Info { digest, config, size };
+        let write = || -> io::Result<File> {
             let mut permissions = fs::metadata(&rootfs)?.permissions();
             permissions.set_readonly(true);
             fs::set_permissions(&rootfs, permissions)?;
-            let info = out.join("image.json");
+            let info = out.join(INFO);
             fs::write(&info, serde_json::to_vec_pretty(&image)?)?;
             // Everything has to be on the disk before the rename is, or a power failure leaves a damaged image.
             for path in [&rootfs, &info, &out] {
                 File::open(path)?.sync_all()?;
             }
-            Ok(())
+            // Before anybody else can see it, and remove it.
+            images::hold(&rootfs)
         };
         let what = || "publish the image".to_owned();
-        write().context(what)?;
+        let held = write().context(what)?;
+        let dir = self.images.path(&key);
+        // So that nobody else puts one there or takes one away meanwhile.
+        let _lock = self.images.lock().context(what)?;
         if fs::rename(&out, &dir).is_err() {
             // Another process was faster, with the same result, or there is a damaged one.
             if let Some(image) = self.cached(&image.digest)? {
@@ -196,9 +235,10 @@ impl Store {
                 .and_then(|()| fs::rename(&out, &dir))
                 .context(what)?;
         }
-        File::open(&images).and_then(|d| d.sync_all()).context(what)?;
-        image.path = dir.join("rootfs.ext4");
-        Ok(image)
+        File::open(self.config.dir.join("images"))
+            .and_then(|d| d.sync_all())
+            .context(what)?;
+        Ok(Image::new(image, dir.join(ROOTFS), held))
     }
 
     /// Adds the init process, and the directories that it and the image's configuration count on.
@@ -258,6 +298,7 @@ fn remove_leftovers(tmp: &Path) {
 mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
+    use std::os::unix::fs::MetadataExt;
     use std::process::Command;
     use std::sync::{Arc, Mutex};
 
@@ -349,7 +390,7 @@ mod tests {
             .and_then(|f| f.metadata().context(String::new))
             .expect("open");
         assert_eq!(file.len(), image.size);
-        let taken = std::os::unix::fs::MetadataExt::blocks(&file) * 512;
+        let taken = file.blocks() * 512;
         assert!(taken < 8 << 20, "{taken} bytes for a small image");
         assert!(file.permissions().readonly());
         for (path, want) in [
@@ -439,6 +480,87 @@ mod tests {
             let link = debugfs(&image.path, &format!("stat /link{length}"));
             assert!(link.contains(&format!("Size: {length}")), "{link}");
         }
+    }
+
+    #[test]
+    fn an_image_is_in_use_as_long_as_somebody_has_it() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        layout(&dir.path().join("layout"));
+        let store = store(dir.path());
+        let reference = Reference::Layout(dir.path().join("layout"));
+        let changed = |image: &Image| {
+            let metadata = fs::metadata(&image.path).expect("metadata");
+            (metadata.ctime(), metadata.ctime_nsec(), metadata.ino())
+        };
+        // Just made, and then found.
+        let made = store.get(&reference).expect("convert");
+        let before = changed(&made);
+        for image in [made, store.get(&reference).expect("find")] {
+            assert_eq!(store.images().prune().expect("prune").in_use, 1);
+            // By this moat-vmd knows its copy again.
+            assert_eq!(changed(&image), before);
+            let list = store.images().list().expect("list");
+            assert_eq!(list[0].reference, Some(reference.to_string()));
+            assert_eq!((list.len(), list[0].digest.as_ref()), (1, Some(&image.digest)));
+        }
+        assert_eq!(store.images().prune().expect("prune").removed.len(), 1);
+        let again = store.get(&reference).expect("convert again");
+        assert_eq!(debugfs(&again.path, "cat /bin/tool"), "new");
+        // The directory is where the user was, which says nothing later.
+        let relative = Reference::Layout("some/layout".into());
+        let dir = again.path.parent().expect("a directory");
+        store.images().mark(dir, &relative).expect("mark");
+        let list = store.images().list().expect("list");
+        let name = list[0].reference.as_deref().expect("a name");
+        assert!(name.starts_with("oci:/") && name.ends_with("/some/layout"), "{name}");
+    }
+
+    /// Sessions find and make an image while others remove all they can. Whoever has got it has it whole.
+    #[test]
+    fn images_go_and_come_back_at_the_same_time() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        layout(&dir.path().join("layout"));
+        let reference = Reference::Layout(dir.path().join("layout"));
+        drop(store(dir.path()));
+        let open = || {
+            let config = StoreConfig::new(dir.path().join("store"), dir.path().join("init"), tool("mke2fs"));
+            Store::open(config).expect("open the store")
+        };
+        let until = std::time::Instant::now() + Duration::from_secs(3);
+        let going = || std::time::Instant::now() < until;
+        std::thread::scope(|s| {
+            let users: Vec<_> = [1_u64, 7]
+                .into_iter()
+                .map(|pause| {
+                    let (open, going, reference) = (&open, &going, &reference);
+                    s.spawn(move || {
+                        let store = open();
+                        while going() {
+                            let image = store.get(reference).expect("an image");
+                            let file = image.open().and_then(|f| f.metadata().context(String::new));
+                            let file = file.expect("it is still there");
+                            assert_eq!((file.len(), file.nlink()), (image.size, 1));
+                            drop(image);
+                            std::thread::sleep(Duration::from_millis(pause));
+                        }
+                    })
+                })
+                .collect();
+            let removed = s.spawn(|| {
+                let (store, mut removed) = (open(), 0);
+                while going() {
+                    let result = store.images().prune().expect("prune");
+                    assert!(result.failed.is_empty(), "{:?}", result.failed);
+                    removed += result.removed.len();
+                }
+                removed
+            });
+            for user in users {
+                user.join().expect("no panic");
+            }
+            assert!(removed.join().expect("no panic") > 0, "it was never removed");
+        });
+        assert_eq!(fs::read_dir(dir.path().join("store/tmp")).expect("list").count(), 0);
     }
 
     #[test]

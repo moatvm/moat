@@ -12,7 +12,7 @@ up resources) and is what the others build on: a proxy only decides about traffi
 ```rust
 let host = Host::open(HostConfig { dir, firecracker, jailer, kernel, mke2fs })?;  // checks the host, cleans up after crashes
 let base = host.base(user, &image)?;                                      // the image's copy, made on its first use
-let NewVm { vm, sockets, denials } = host.prepare(&VmSpec::default(), base)?;  // jail, network, cgroup; nothing runs yet
+let NewVm { vm, sockets, denials, usage } = host.prepare(&VmSpec::default(), base)?;  // jail, network, cgroup; nothing runs yet
 // start the resolver and the proxy on `sockets`, log `denials` ...
 let vm = vm.boot()?;                                                      // the jailer starts Firecracker
 let stream = vm.connect(1024)?;                                           // vsock, to a port in the guest
@@ -48,7 +48,8 @@ Firecracker has been taken over. Users do not share copies, because who makes th
 
 A user has at most four copies, of which the one that was not used for the longest time goes first, and a copy that no VM
 has started from for 30 days is removed when the next VM starts. A VM that runs keeps its file by the link, so together
-with those there can be more than four on the disk. One copy at a time is made for each user; VMs whose image is there
+with those there can be more than four on the disk. `Host::forget` removes all of a user's
+[on request](housekeeping.md#the-copies-of-moat-vmd). One copy at a time is made for each user; VMs whose image is there
 already do not wait for it.
 
 On macOS every VM has a [clone](vm-macos.md#the-vm) of its own instead.
@@ -166,6 +167,9 @@ The init process and its protocol are a crate of their own.
 | Disk space | the size of the disk for what is written, 10 GiB by default |
 | Disk and network throughput | token buckets in Firecracker: 400 MB/s and 20,000 operations/s per disk, 125 MB/s per direction |
 | Connections | the firewall's limits above |
+
+The same cgroup says what the VM takes: `NewVm::usage` reads its CPU time and memory, for
+[`moat ls`](housekeeping.md#cpu-and-memory-in-moat-ls).
 
 The serial console is off (`8250.nr_uarts=0`, output to `/dev/null`), because the guest can write to it without limit.
 With `VmSpec::console` it is on and the last 64 KiB stay in memory, for tests and for finding out why a guest does not

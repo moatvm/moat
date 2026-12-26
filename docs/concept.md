@@ -256,7 +256,7 @@ One binary, `moat`, for people and for programs.
 moat run claude                       # Claude Code in the current repository, policy from moat.toml
 moat run codex --policy npm,github-read -- exec "Fix the failing tests"
 moat run --image ./my-image -- python agent.py    # your own agent
-moat ls | attach <id> | log <id> | stop <id>
+moat ls | attach <id> | log <id> | stop <id> | images [prune]
 moat diff <id> && moat apply <id>     # take over the result (copy mode)
 moat policy learn <id>                # derive a policy from the log of a session
 ```

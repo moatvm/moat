@@ -9,6 +9,7 @@ use std::io::Write;
 use moatvm_policy::HostName;
 use moatvm_session::NETWORK_PROCESS;
 
+use crate::images;
 use crate::run::{self, Program, RunArgs, SESSION_PROCESS, SecretArg};
 use crate::sessions::{self, say};
 
@@ -33,6 +34,7 @@ Commands:
   exec [SESSION]    Run a program in the VM of a session, or a shell
   pull [SESSION]    Fetch the commits an agent has made so far
   stop [SESSION]    End an agent and fetch its work
+  images [prune]    List the converted images, or remove those that no session uses
 
 Options:
   -h, --help        Print this help
@@ -119,6 +121,19 @@ Arguments:
   [SESSION]  The name from moat ls, or the start of it. Not needed if only one is running
 ";
 
+const USAGE_IMAGES: &str = "\
+List the images that Moat has converted, or remove those that no session uses.
+
+Usage: moat images [prune]
+
+Commands:
+  prune  Remove them, and on Linux the copies that moat-vmd has made for VMs. The next session that needs an image makes
+         it again, which takes some minutes
+
+Images go by themselves when they were not used for 30 days, and the ones not used for the longest time when there are
+more than 8.
+";
+
 /// What the arguments ask for.
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
@@ -134,6 +149,8 @@ enum Command {
     Exec(Option<String>, Vec<String>),
     Pull(Option<String>),
     Stop(Option<String>),
+    Images,
+    PruneImages,
 }
 
 /// Arguments that make no sense, and which help explains them.
@@ -165,6 +182,8 @@ where
                 Command::Exec(session, args) => sessions::exec(session.as_deref(), args),
                 Command::Pull(session) => sessions::pull(session.as_deref()),
                 Command::Stop(session) => sessions::stop(session.as_deref()),
+                Command::Images => images::list(out),
+                Command::PruneImages => images::prune(),
             };
             return result.unwrap_or_else(|err| {
                 say(&err.to_string());
@@ -196,6 +215,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
                 help: "moat ls",
             }),
         },
+        Some("images") => parse_images(args),
         Some("attach") => Ok(match parse_session(args, "moat attach", false)? {
             Some((session, _)) => Command::Attach(session),
             None => Command::Help(USAGE_ATTACH),
@@ -217,6 +237,23 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
             help: "moat",
         }),
     }
+}
+
+fn parse_images(args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
+    let mut command = Command::Images;
+    for arg in args {
+        command = match arg.to_str() {
+            Some("-h" | "--help") => return Ok(Command::Help(USAGE_IMAGES)),
+            Some("prune") if command == Command::Images => Command::PruneImages,
+            _ => {
+                return Err(Misuse {
+                    what: format!("unknown argument '{}'", arg.display()),
+                    help: "moat images",
+                });
+            }
+        };
+    }
+    Ok(command)
 }
 
 /// The name of a session and a program for it.
@@ -473,6 +510,10 @@ mod tests {
             ("exec 3f9a2c -- sh -c --", Command::Exec(session(), shell())),
             ("pull 3f9a2c", Command::Pull(session())),
             ("stop", Command::Stop(None)),
+            ("images", Command::Images),
+            ("images prune", Command::PruneImages),
+            ("images -h", Command::Help(USAGE_IMAGES)),
+            ("images prune --help", Command::Help(USAGE_IMAGES)),
         ] {
             assert_eq!(parse(args), Ok(want), "{args:?}");
         }
@@ -482,6 +523,9 @@ mod tests {
             ("attach a b", "only one session"),
             ("stop -- a", "unknown option '--'"),
             ("exec 3f9a2c sh", "comes after --"),
+            ("images claude", "unknown argument 'claude'"),
+            ("images prune claude", "unknown argument 'claude'"),
+            ("images --all", "unknown argument '--all'"),
         ] {
             let misuse = parse(args).expect_err("misuse");
             assert!(misuse.what.contains(what), "{args:?}: {}", misuse.what);

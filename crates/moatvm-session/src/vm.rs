@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::PipeReader;
 use std::path::Path;
 
-use moatvm_vm::{Denials, Sockets};
+use moatvm_vm::{Denials, Sockets, Usage};
 #[cfg(target_os = "macos")]
 use moatvm_vm::{Host, HostConfig, VmSpec};
 #[cfg(not(target_os = "macos"))]
@@ -20,7 +20,7 @@ pub(crate) use system::Vm;
 
 /// What a VM gets.
 const VCPUS: u8 = 2;
-const MEMORY_MIB: u32 = 4096;
+pub(crate) const MEMORY_MIB: u32 = 4096;
 
 /// A VM that has not started yet.
 pub(crate) struct NewVm {
@@ -29,6 +29,8 @@ pub(crate) struct NewVm {
     pub sockets: Sockets,
     /// What the firewall stops.
     pub denials: Denials,
+    /// What the VM takes. On macOS nobody has found out yet where to get that.
+    pub usage: Option<Usage>,
     /// Closes when `moat-vmd` has to end. On macOS there is nobody who could say that.
     pub notice: Option<PipeReader>,
 }
@@ -56,12 +58,14 @@ impl<'a> Source<'a> {
             vm,
             sockets,
             denials,
+            usage,
             notice,
         } = system::prepare(&self.0.service, size, session, image)?;
         Ok(NewVm {
             vm,
             sockets,
             denials,
+            usage: Some(usage),
             notice: Some(notice),
         })
     }
@@ -102,6 +106,7 @@ impl Source {
             vm,
             sockets,
             denials,
+            usage: None,
             notice: None,
         })
     }

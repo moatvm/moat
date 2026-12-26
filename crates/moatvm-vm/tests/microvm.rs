@@ -16,7 +16,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use moatvm_rootfs::{Image, Store, StoreConfig};
-use moatvm_vm::{Disk, Host, HostConfig, MAX_DISKS, NewVm, Reason, Vm, VmSpec};
+use moatvm_vm::{Disk, Host, HostConfig, MAX_DISKS, NewVm, Reason, Usage, Vm, VmSpec};
 
 const IMAGE: &str = "docker.io/alpine/socat@sha256:c20bdf9720e300a0bf4995b28f795e45ff76ad1ad154a659e8e5f4e8e91e9ef6";
 
@@ -206,6 +206,7 @@ sleep 60
         vm,
         sockets,
         mut denials,
+        ..
     } = prepare(&spec, &image);
     serve(sockets.http);
     serve(sockets.proxy);
@@ -272,6 +273,64 @@ sleep 60
     let name = vm.name();
     vm.kill().expect("kill");
     assert_gone(&name);
+}
+
+/// The share of one CPU that the VM takes, over a second.
+fn cpu(usage: &Usage) -> f64 {
+    let (start, before) = (Instant::now(), usage.read().expect("read").cpu);
+    std::thread::sleep(Duration::from_secs(1));
+    (usage.read().expect("read").cpu - before).as_secs_f64() / start.elapsed().as_secs_f64()
+}
+
+#[test]
+#[ignore = "needs root and KVM: make test-vm"]
+fn the_kernel_counts_what_a_vm_takes() {
+    // O_DIRECT: the guest keeps nothing of the file in its own memory, but the host does.
+    let script = "
+echo IDLE; sleep 4
+dd if=/dev/zero of=/file bs=1M count=100 oflag=direct && echo DISK; sleep 3
+mount -t tmpfs -o size=150m memory /mnt && dd if=/dev/zero of=/mnt/file bs=1M count=100 && echo MEMORY; sleep 3
+while :; do :; done &
+echo BUSY; sleep 60
+";
+    const MIB: u64 = 1 << 20;
+    let (image, mut spec) = guest("usage", script);
+    spec.scratch_size = 200 * MIB;
+    let NewVm { vm, usage, .. } = prepare(&spec, &image);
+    assert_eq!(usage.read().expect("read").memory, 0, "nothing runs yet");
+    let vm = vm.boot().expect("boot");
+    let stat = Path::new("/sys/fs/cgroup/moat").join(vm.name()).join("memory.stat");
+    let cached = || {
+        let text = fs::read_to_string(&stat).expect("read");
+        let line = text.lines().find_map(|line| line.strip_prefix("file "));
+        line.expect("a line").parse::<u64>().expect("a number")
+    };
+    let memory = || usage.read().expect("read").memory;
+
+    wait_for(&vm, "IDLE");
+    std::thread::sleep(Duration::from_secs(1));
+    let idle = cpu(&usage);
+    assert!(idle < 0.3, "{idle}");
+    let (before, cached_before) = (memory(), cached());
+    assert!((20 * MIB..256 * MIB).contains(&before), "{before}");
+
+    wait_for(&vm, "DISK");
+    let (after_disk, cached_after) = (memory(), cached());
+    assert!(
+        cached_after > cached_before + 60 * MIB,
+        "{cached_before} {cached_after}"
+    );
+    assert!(after_disk < before + 40 * MIB, "{before} {after_disk}");
+
+    wait_for(&vm, "MEMORY");
+    let full = memory();
+    assert!(full > after_disk + 80 * MIB && full < 300 * MIB, "{after_disk} {full}");
+
+    wait_for(&vm, "BUSY");
+    let busy = cpu(&usage);
+    assert!((0.7..1.2).contains(&busy), "{busy}");
+    vm.kill().expect("kill");
+    usage.read().expect_err("the VM is gone");
 }
 
 #[test]

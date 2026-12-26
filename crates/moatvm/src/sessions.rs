@@ -2,9 +2,10 @@
 //! process.
 
 use std::io::{self, Write};
+use std::time::Duration;
 
 use moatvm_session::client::{self, Found, Running};
-use moatvm_session::{Error, Info, Key, User, Viewed, printable};
+use moatvm_session::{Error, Info, Key, Usage, User, Viewed, printable};
 
 use crate::cli::{EXIT_MOAT, EXIT_OK};
 use crate::run::{describe, state};
@@ -12,6 +13,8 @@ use crate::table;
 
 /// The variable with the key that opens the menu.
 const KEY: &str = "MOAT_KEY";
+/// How long `moat ls` looks how much of the CPUs the VMs take.
+const LOOK: Duration = Duration::from_millis(250);
 
 /// Everything Moat itself says goes to standard error: standard output belongs to programs in the VM.
 pub fn say(text: &str) {
@@ -32,11 +35,21 @@ pub fn key() -> Result<Key, Error> {
 /// `moat ls`: a line for each session.
 pub fn list(out: &mut dyn Write) -> Result<u8, Error> {
     let sessions = client::sessions(&state(&User::current()?)?);
+    let infos: Vec<_> = sessions.iter().map(Running::info).collect();
+    let is_measured = |info: &Result<Info, Error>| info.as_ref().is_ok_and(|info| info.usage.is_some());
+    if infos.iter().any(is_measured) {
+        std::thread::sleep(LOOK);
+    }
     let rows: Vec<_> = sessions
         .iter()
-        .map(|session| row(&session.name, session.info()))
+        .zip(infos)
+        .map(|(session, info)| {
+            // One that has ended meanwhile is shown as it was.
+            let later = is_measured(&info).then(|| session.info().ok()?.usage).flatten();
+            row(&session.name, info, later)
+        })
         .collect();
-    let header = ["SESSION", "AGENT", "STATE", "SINCE", "REPOSITORY"];
+    let header = ["SESSION", "AGENT", "STATE", "SINCE", "CPU", "MEMORY", "REPOSITORY"];
     table::write(out, &header, &rows).map_err(|source| Error::Io {
         what: "write the list".to_owned(),
         source,
@@ -44,7 +57,8 @@ pub fn list(out: &mut dyn Write) -> Result<u8, Error> {
     Ok(EXIT_OK)
 }
 
-fn row(name: &str, info: Result<Info, Error>) -> Vec<String> {
+/// `later` is what the VM has taken a while after `info`.
+fn row(name: &str, info: Result<Info, Error>, later: Option<Usage>) -> Vec<String> {
     match info {
         Ok(info) => vec![
             name.to_owned(),
@@ -55,6 +69,8 @@ fn row(name: &str, info: Result<Info, Error>) -> Vec<String> {
                 more => format!("{}, {more} questions", info.state),
             },
             table::duration(info.seconds),
+            info.usage.zip(later).and_then(cpu).unwrap_or_else(|| "-".to_owned()),
+            info.usage.map_or_else(|| "-".to_owned(), memory),
             printable(&info.repository.to_string_lossy()),
         ],
         Err(e) => vec![
@@ -62,9 +78,24 @@ fn row(name: &str, info: Result<Info, Error>) -> Vec<String> {
             "?".to_owned(),
             "?".to_owned(),
             "?".to_owned(),
+            "?".to_owned(),
+            "?".to_owned(),
             e.to_string(),
         ],
     }
+}
+
+/// How much the VM has taken of the CPUs between two answers. One CPU is 100%.
+fn cpu((before, after): (Usage, Usage)) -> Option<String> {
+    let time = after.at.checked_sub(before.at).filter(|time| !time.is_zero())?;
+    let taken = after.cpu.saturating_sub(before.cpu);
+    Some(format!("{:.0}%", taken.as_secs_f64() / time.as_secs_f64() * 100.0))
+}
+
+/// Such as `2.6 of 4.0 GiB`.
+fn memory(usage: Usage) -> String {
+    let gib = |bytes: u64| bytes as f64 / f64::from(1 << 30);
+    format!("{:.1} of {:.1} GiB", gib(usage.memory), gib(usage.memory_size))
 }
 
 /// `moat attach`
@@ -122,5 +153,72 @@ fn with_session(
             say(&words);
             Ok(ended)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GIB: u64 = 1 << 30;
+
+    /// So much CPU time after so much time, in milliseconds.
+    fn usage(cpu: u64, at: u64) -> Usage {
+        Usage {
+            cpu: Duration::from_millis(cpu),
+            at: Duration::from_millis(at),
+            memory: 2 * GIB + GIB * 6 / 10,
+            memory_size: 4 * GIB,
+        }
+    }
+
+    #[test]
+    fn a_vm_takes_a_share_of_the_cpus() {
+        let start = usage(10_000, 60_000);
+        for (after, want) in [
+            (usage(10_000, 60_250), Some("0%")),
+            (usage(10_338, 60_250), Some("135%")),
+            (usage(10_500, 60_250), Some("200%")),
+            // Neither is possible, so nothing can be said about it.
+            (usage(10_500, 60_000), None),
+            (usage(10_500, 59_000), None),
+            (usage(9_000, 60_250), Some("0%")),
+        ] {
+            assert_eq!(cpu((start, after)).as_deref(), want, "{after:?}");
+        }
+        assert_eq!(memory(start), "2.6 of 4.0 GiB");
+        let empty = Usage { memory: 0, ..start };
+        assert_eq!(memory(empty), "0.0 of 4.0 GiB");
+    }
+
+    #[test]
+    fn a_session_without_numbers_has_a_row_too() {
+        let info = |usage| Info {
+            name: "3f9a2c".to_owned(),
+            agent: "claude".to_owned(),
+            state: moatvm_session::State::Detached,
+            questions: 1,
+            seconds: 480,
+            repository: "/home/jane/\x1b[2J".into(),
+            base: String::new(),
+            object_format: String::new(),
+            exec: Default::default(),
+            usage,
+        };
+        let cells = |info, later| row("3f9a2c", info, later)[2..].join("|");
+        let (first, later) = (usage(0, 0), usage(250, 250));
+        let start = "detached, 1 question|8m";
+        for (usage, later, want) in [
+            (Some(first), Some(later), "100%|2.6 of 4.0 GiB"),
+            // It has ended between the two answers.
+            (Some(first), None, "-|2.6 of 4.0 GiB"),
+            (None, None, "-|-"),
+        ] {
+            let cells = cells(Ok(info(usage)), later);
+            assert!(cells.starts_with(&format!("{start}|{want}|/home/jane/")), "{cells}");
+            assert!(!cells.contains('\x1b'), "{cells}");
+        }
+        let broken = row("3f9a2c", Err(Error::Session("another version".to_owned())), None);
+        assert_eq!(broken[1..], ["?", "?", "?", "?", "?", "another version"]);
     }
 }
