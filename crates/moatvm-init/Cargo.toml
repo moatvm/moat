@@ -13,7 +13,7 @@ name = "moat-init"
 path = "src/main.rs"
 
 [dependencies]
-moatvm-proto = { path = "../moatvm-proto" }
+moatvm-proto.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Safe wrappers for the system calls an init needs and std does not have: mount, reboot, vsock, terminals, users.
@@ -34,7 +34,7 @@ nix = { version = "0.32.0", default-features = false, features = [
 ] }
 
 [dev-dependencies]
-serde_json = "1.0.157"
+serde_json.workspace = true
 
 [lints]
 workspace = true
