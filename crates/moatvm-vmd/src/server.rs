@@ -171,13 +171,11 @@ pub fn serve(connection: OwnedFd, stop: impl AsFd, config: &Config, say: &dyn Fn
 /// Checks what the user wants. Returns it with the image.
 fn spec(vcpus: u64, memory_mib: u64, session: u64, files: Vec<OwnedFd>) -> Result<(VmSpec, File)> {
     let bad = |what: String| Err(Error::Invalid(what));
-    let vcpus = match u8::try_from(vcpus) {
-        Ok(vcpus @ 1..=MAX_VCPUS) => vcpus,
-        _ => return bad(format!("a VM has 1 to {MAX_VCPUS} CPUs")),
+    let Ok(vcpus @ 1..=MAX_VCPUS) = u8::try_from(vcpus) else {
+        return bad(format!("a VM has 1 to {MAX_VCPUS} CPUs"));
     };
-    let memory_mib = match u32::try_from(memory_mib) {
-        Ok(memory_mib @ 128..=MAX_MEMORY_MIB) => memory_mib,
-        _ => return bad(format!("a VM has 128 to {MAX_MEMORY_MIB} MiB of memory")),
+    let Ok(memory_mib @ 128..=MAX_MEMORY_MIB) = u32::try_from(memory_mib) else {
+        return bad(format!("a VM has 128 to {MAX_MEMORY_MIB} MiB of memory"));
     };
     if session >= 1 << 24 {
         return bad("the number of the session is too large".to_owned());

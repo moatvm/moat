@@ -3,6 +3,7 @@
 //! The guest is a small Alpine image with socat. Its first process is a shell script that sets up the network like
 //! moat-init does, runs one test's part in the guest and writes the results to the serial console.
 
+#![allow(clippy::expect_used, clippy::panic, reason = "a test fails by panicking")]
 #![cfg(target_os = "linux")]
 
 use std::fs;

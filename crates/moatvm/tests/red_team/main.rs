@@ -4,6 +4,7 @@
 //! They need KVM, `make dist`, the installed `moat-vmd`, and root for their own networks: `make test-red-team`. `moat`
 //! itself runs as a user. They need no internet and do not touch the networks of this machine: the user's machine, its LAN and the internet are network namespaces ([`world`]).
 
+#![allow(clippy::expect_used, clippy::panic, reason = "a test fails by panicking")]
 #![cfg(target_os = "linux")]
 
 mod attack;
