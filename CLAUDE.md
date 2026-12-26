@@ -32,6 +32,8 @@ the maintainer before implementing it.
 | Crate | What |
 |---|---|
 | `crates/moatvm` | the CLI, binary `moat` |
+| `crates/moatvm-proto` | the protocol between the host and the guest init, and its host side ([docs/proto.md](docs/proto.md)) |
+| `crates/moatvm-init` | PID 1 in the VM, binary `moat-init`, a static Linux binary ([docs/init.md](docs/init.md)) |
 | `crates/moatvm-policy` | the policy: `moat.toml`, rules, presets ([docs/policy.md](docs/policy.md)) |
 | `crates/moatvm-log` | the session log as JSON lines, shared by all parts ([docs/log.md](docs/log.md)) |
 | `crates/moatvm-dns` | the resolver ([docs/dns.md](docs/dns.md)) |
@@ -61,6 +63,7 @@ or let rustup install it on first use. To change the Rust version, edit both fil
 | Tests / one crate | `make test` / `cargo test -p moatvm` |
 | Lint (pinned versions agree, `cargo fmt --check`, clippy `-D warnings` for Linux and macOS) | `make lint` |
 | Format | `make fmt` |
+| The static `moat-init` / its tests in a microVM (needs KVM, [docs/init.md](docs/init.md#tests)) | `make build-init` / `make test-init-vm KERNEL=…` |
 
 CI (`.github/workflows/ci.yml`) runs `make check` on pushes to `main` and on pull requests, on our own runner on the
 maintainer's server ([docs/ci.md](docs/ci.md)). Jobs there are not isolated from each other: what one leaves in the
