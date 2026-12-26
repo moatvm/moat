@@ -78,6 +78,8 @@ pub struct Grant {
     pub body: Body,
     /// Headers to set, with names in lower case. What the guest has sent in them does not count.
     pub headers: &'static [(&'static str, &'static str)],
+    /// Whether to send the path as [`RequestPath::encode`] spells it, and not as the guest did.
+    pub respell_path: bool,
 }
 
 /// What to do with credentials in the headers of an allowed request.
@@ -133,15 +135,16 @@ impl Policy {
     /// Decides about a request: the first rule that matches, then the presets together, then the mode.
     pub fn decide(&self, request: &Request<'_>) -> Decision {
         let allow = |by, (credentials, body)| {
-            let headers = match by {
-                Source::Preset(preset) => preset.headers(),
-                Source::Rule(_) | Source::Mode => &[],
+            let (headers, respell_path) = match by {
+                Source::Preset(preset) => (preset.headers(), preset.respells_path()),
+                Source::Rule(_) | Source::Mode => (&[][..], false),
             };
             Decision::Allow(Grant {
                 by,
                 credentials,
                 body,
                 headers,
+                respell_path,
             })
         };
         const AS_SENT: (Credentials, Body) = (Credentials::Untouched, Body::Any);
@@ -317,6 +320,43 @@ mod tests {
                 panic!("{host}: {decision:?}");
             };
             assert_eq!(grant.headers, want, "{host}");
+            assert_eq!(grant.respell_path, host == "files.pythonhosted.org", "{host}");
+        }
+    }
+
+    /// Where a registry only takes uploads, not even the mode allows anything.
+    #[test]
+    fn publishing_is_denied_in_every_mode() {
+        let presets = Preset::ALL
+            .into_iter()
+            .filter(|preset| *preset != Preset::Anthropic)
+            .collect();
+        for mode in [Mode::Deny, Mode::Ask, Mode::Allow] {
+            let policy = Policy {
+                mode,
+                rules: Vec::new(),
+                presets: Vec::clone(&presets),
+            };
+            for (method, host, path) in [
+                ("PUT", "registry.npmjs.org", "/a"),
+                ("POST", "upload.pypi.org", "/legacy/"),
+                ("PUT", "crates.io", "/api/v1/crates/new"),
+                ("POST", "central.sonatype.com", "/api/v1/publisher/upload"),
+                ("PUT", "ossrh-staging-api.central.sonatype.com", "/service/local/a"),
+                ("POST", "uploads.github.com", "/repos/o/r/releases/1/assets"),
+            ] {
+                let decision = policy.decide(&Request {
+                    host: &HostName::parse(host).expect(host),
+                    encrypted: true,
+                    method,
+                    path: &RequestPath::parse(path).expect(path),
+                    query: None,
+                });
+                assert!(
+                    matches!(decision, Decision::Deny(Source::Preset(_))),
+                    "{mode:?} {host}: {decision:?}"
+                );
+            }
         }
     }
 

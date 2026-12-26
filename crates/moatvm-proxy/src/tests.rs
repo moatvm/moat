@@ -552,7 +552,7 @@ async fn package_sources_are_no_relay() {
     // PyPI publishes what the client says about itself.
     let agent = format!("User-Agent: pip/{LOOT} {{\"python\":\"{LOOT}\"}}");
     let head = [
-        "GET /packages/a/b/c/x.whl",
+        "GET //packages///a/%62/c%2Fx.whl",
         "Host: files.pythonhosted.org",
         &agent,
         &agent,
@@ -562,6 +562,10 @@ async fn package_sources_are_no_relay() {
     let arrived = world.arrived().pop().expect("arrived");
     let values: Vec<_> = arrived.headers.get_all("user-agent").iter().collect();
     assert_eq!(values, ["moat"]);
+    assert_eq!(
+        arrived.line, "GET /packages/a/b/c/x.whl",
+        "the spelling of a path is not the guest's either"
+    );
 
     // apt uses unencrypted HTTP, directly and through a proxy. Nothing else is less strict because of that.
     let host = "Host: deb.debian.org";

@@ -73,9 +73,9 @@ What a server does beyond that, such as ignoring upper and lower case or cutting
 | `pypi` | `pypi.org`, `files.pythonhosted.org`, `upload.pypi.org` | `GET` of the index (`/simple/**`, `/pypi/**`) and of the files; nothing on `upload.pypi.org` |
 | `cargo` | `index.crates.io`, `static.crates.io`, `crates.io` | `GET` of the index and the crates, and of `/api/v1/crates/**` on `crates.io` (`cargo search`, `cargo info`) |
 | `go` | `proxy.golang.org`, `sum.golang.org`, `storage.googleapis.com` | `GET` of modules the mirror [already has](#services-that-pass-something-on) and of checksums; on `storage.googleapis.com` only the mirror's own bucket, where it keeps large files such as toolchains |
-| `maven` | `repo.maven.apache.org`, `repo1.maven.org`, `central.sonatype.com` | `GET` of artifacts; nothing on `central.sonatype.com`, where they are published |
+| `maven` | `repo.maven.apache.org`, `repo1.maven.org`, `central.sonatype.com`, `ossrh-staging-api.central.sonatype.com` | `GET` of artifacts from the first two; nothing on the others, where they are published |
 | `apt` | `deb.debian.org`, `security.debian.org`, `archive.ubuntu.com`, `security.ubuntu.com`, `ports.ubuntu.com` | `GET`, also over [unencrypted HTTP](#unencrypted-apt) |
-| `github-read` | `github.com`, `api.github.com`, `codeload.github.com`, `raw.githubusercontent.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com` | on `github.com` cloning and fetching, releases, archives and raw files; on the others `GET` |
+| `github-read` | `github.com`, `api.github.com`, `codeload.github.com`, `raw.githubusercontent.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`, `uploads.github.com` | on `github.com` cloning and fetching, releases, archives and raw files; nothing on `uploads.github.com`; on the others `GET` |
 
 Presets hold only for HTTPS (except `apt`), `GET` includes `HEAD`, and a request that reads may not have a body.
 Credentials must be the session's own ([proxy.md](proxy.md#what-a-preset-can-demand)), except with
@@ -106,8 +106,8 @@ exclude each other.
 
 ### Services that pass something on
 
-Reading is not harmless everywhere. Two services would pass data on to others, so the proxy sets a header in every
-request the preset allows, whatever the guest has put there:
+Reading is not harmless everywhere. Two services would pass data on to others, so the proxy changes the requests their
+presets allow:
 
 - **`go`: `Disable-Module-Fetch: true`.** For a module or version they do not know, `proxy.golang.org` and
   `sum.golang.org` ask the server in the module's path. A request for `attacker.example/<data>/@v/list` would make
@@ -115,9 +115,10 @@ request the preset allows, whatever the guest has put there:
   version that nobody has asked the mirror for yet is "not found". `go` then tries the repository itself, which works
   for GitHub with `github-read`, but the checksum database does not know the version either. Asking for it once outside
   of Moat (`go list -m <module>@<version>`) helps.
-- **`pypi`: `User-Agent: moat`.** PyPI [publishes](https://docs.pypi.org/api/bigquery/) its download log, with what the
+- **`pypi`: `User-Agent: moat`, and one spelling for every path.** PyPI [publishes](https://docs.pypi.org/api/bigquery/) its download log, with what the
   client says about itself in this header, such as its name and the version of Python. Whatever an agent wrote there
-  could come out in a public table.
+  could come out in a public table. The log also has the path as it was sent, and `/simple//s%69x/` is the same page as
+  `/simple/six/`, so the proxy sends the path the policy has seen, without needless slashes and percent-encoding.
 
 A rule of the user's for one of these hosts comes before the preset, and its requests go out as they are.
 

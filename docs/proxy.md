@@ -57,7 +57,7 @@ refused`. If a name resolves to an address that is not public, the response says
 - **No body**, for presets that only read.
 - **A header with a fixed value**, for services that would pass on what they get: `Disable-Module-Fetch` for Go's module
   mirror and `User-Agent` for PyPI ([why](policy.md#services-that-pass-something-on)). The proxy replaces whatever the
-  guest has sent there.
+  guest has sent there. For PyPI it also spells the path anew.
 - **A checked body**, for `POST /v1/messages/**` of the Anthropic API. Some fields make Anthropic's servers contact
   another server, which would be a leak the proxy cannot see: sources of type `url`, `mcp_servers` and the web fetch
   tool. The body is read as a whole (at most 32 MB) and refused if it has one of them. It must not be compressed, so

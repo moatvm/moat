@@ -93,7 +93,7 @@ What Moat does not protect against, by design:
 - **Reading is a narrow channel, too.** Which package, file or release the agent asks for tells something to whoever
   can see it: the service itself, and an attacker who watches the public download counter of a package or a release of
   their own. The presets leave out what shows more, such as pages with visitor statistics, and hide what the client says
-  about itself from PyPI, which publishes it. Web search in the Messages
+  about itself, and how it spells a path, from PyPI, which publishes its log. Web search in the Messages
   API stays allowed; its queries go to the search provider.
 - **apt is not encrypted.** With the preset `apt`, networks between the host and the archives of Debian and Ubuntu can
   read the requests ([policy.md](policy.md#unencrypted-apt)).

@@ -74,11 +74,17 @@ impl Preset {
                 "raw.githubusercontent.com",
                 "objects.githubusercontent.com",
                 "release-assets.githubusercontent.com",
+                "uploads.github.com",
             ],
             Self::Pypi => &["pypi.org", "files.pythonhosted.org", "upload.pypi.org"],
             Self::Cargo => &["index.crates.io", "static.crates.io", "crates.io"],
             Self::Go => &["proxy.golang.org", "sum.golang.org", "storage.googleapis.com"],
-            Self::Maven => &["repo.maven.apache.org", "repo1.maven.org", "central.sonatype.com"],
+            Self::Maven => &[
+                "repo.maven.apache.org",
+                "repo1.maven.org",
+                "central.sonatype.com",
+                "ossrh-staging-api.central.sonatype.com",
+            ],
             Self::Apt => &[
                 "deb.debian.org",
                 "security.debian.org",
@@ -116,7 +122,7 @@ impl Preset {
             Self::Pypi => pypi(request),
             Self::Cargo => cargo(request),
             Self::Go => go(request),
-            Self::Maven => (request.host.as_str() != "central.sonatype.com" && downloads(request)).then_some(READ),
+            Self::Maven => maven(request),
             Self::Apt => downloads(request).then_some(READ),
         }
     }
@@ -132,6 +138,12 @@ impl Preset {
             Self::Go => &[("disable-module-fetch", "true")],
             _ => &[],
         }
+    }
+
+    /// Whether the destination gets the path in one fixed spelling. There are many for the same path, with more slashes
+    /// or more percent-encoding, and PyPI's log has the one that was sent.
+    pub(crate) const fn respells_path(self) -> bool {
+        matches!(self, Self::Pypi)
     }
 
     /// What the preset allows, in words for the agent and the log.
@@ -167,6 +179,9 @@ fn anthropic(request: &Request<'_>, credentials: Credentials) -> Option<Terms> {
 }
 
 fn github_read(request: &Request<'_>) -> Option<Terms> {
+    if request.host.as_str() == "uploads.github.com" {
+        return None;
+    }
     if request.host.as_str() != "github.com" {
         // Reading the API, archives, raw files and release assets.
         return request.reads().then_some(READ);
@@ -221,6 +236,12 @@ fn go(request: &Request<'_>) -> Option<Terms> {
     let mut segments = request.path.segments();
     let of_mirror = segments.next() == Some("proxy-golang-org-prod") && segments.next().is_some();
     (of_mirror && request.reads()).then_some(READ)
+}
+
+/// Nothing on the hosts where artifacts are published.
+fn maven(request: &Request<'_>) -> Option<Terms> {
+    let repository = matches!(request.host.as_str(), "repo.maven.apache.org" | "repo1.maven.org");
+    (repository && downloads(request)).then_some(READ)
 }
 
 impl fmt::Display for Preset {
@@ -444,6 +465,16 @@ mod tests {
                 false,
             ),
             (Apt, "GET http://deb.debian.org/debian/dists/trixie/InRelease", true),
+            (
+                Maven,
+                "PUT https://ossrh-staging-api.central.sonatype.com/service/local/staging/deploy/maven2/a",
+                false,
+            ),
+            (
+                Maven,
+                "GET https://ossrh-staging-api.central.sonatype.com/service/local/",
+                false,
+            ),
             (Apt, "GET https://deb.debian.org/debian/dists/trixie/InRelease", true),
             (
                 Apt,

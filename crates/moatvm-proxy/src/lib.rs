@@ -476,7 +476,12 @@ impl Proxy {
             }
         }
 
-        let path_and_query = head.uri.path_and_query().map_or("/", |path| path.as_str());
+        let path_and_query = if grant.respell_path {
+            let query = head.uri.query().map(|query| format!("?{query}")).unwrap_or_default();
+            format!("{}{query}", target.path.encode())
+        } else {
+            head.uri.path_and_query().map_or("/", |path| path.as_str()).to_owned()
+        };
         let host = HeaderValue::from_str(target.host.as_str()).map_err(|_| Refusal::invalid("invalid host"))?;
         headers.insert(header::HOST, host);
         let mut request = Request::new(body);
