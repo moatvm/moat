@@ -1,8 +1,8 @@
 //! The flattened image: what the layers add up to.
 //!
-//! The tree is built in memory from the layers' headers, without touching the disk, and written afterwards. So the
-//! rules for deletions and symlinks can be tested on every system, and nothing ever follows a symlink of the image on
-//! the host: every directory in the tree is one this code decided on.
+//! The tree is built in memory from the layers' headers, without touching the disk, and written into the file system
+//! afterwards. So nothing ever follows a symlink of the image on the host: every directory in the tree is one this code
+//! decided on.
 //!
 //! The rules are those of the OCI image spec:
 //!
@@ -25,6 +25,10 @@ use crate::{Error, Result};
 const MAX_ENTRIES: usize = 4_000_000;
 /// Longer paths do not exist on Linux.
 const MAX_PATH: usize = 4096;
+/// Neither do longer names.
+const MAX_NAME: usize = 255;
+/// The largest device numbers of Linux.
+const MAX_DEVICE: (u32, u32) = (0xfff, 0xf_ffff);
 /// The most that all paths, symlink targets and extended attributes may have together, in bytes. Directories with long
 /// names and symlinks to them would otherwise give every small entry a path of 4 KiB in memory.
 const MAX_TEXT: usize = 256 << 20;
@@ -58,10 +62,6 @@ pub enum Content {
 
 /// A file without its name. Hard links share it.
 #[derive(Clone, Debug)]
-#[cfg_attr(
-    not(target_os = "linux"),
-    allow(dead_code, reason = "only extracting reads the metadata")
-)]
 pub struct Inode {
     pub kind: Kind,
     /// Permission bits with setuid, setgid and sticky.
@@ -70,7 +70,8 @@ pub struct Inode {
     pub gid: u32,
     /// Seconds since 1970.
     pub mtime: u64,
-    pub xattrs: Vec<(String, Vec<u8>)>,
+    /// The file capabilities, as Linux keeps them in the attribute `security.capability`.
+    pub capability: Option<Vec<u8>>,
 }
 
 impl Inode {
@@ -85,7 +86,7 @@ impl Inode {
             uid: 0,
             gid: 0,
             mtime: 0,
-            xattrs: Vec::new(),
+            capability: None,
         }
     }
 }
@@ -188,6 +189,9 @@ impl Tree {
             }
             EntryType::Char | EntryType::Block => {
                 let (major, minor) = entry.device.ok_or("a device without a number")?;
+                if major > MAX_DEVICE.0 || minor > MAX_DEVICE.1 {
+                    return Err("an invalid device number".to_owned());
+                }
                 if entry.kind == EntryType::Char {
                     Kind::CharDevice(major, minor)
                 } else {
@@ -242,6 +246,9 @@ impl Tree {
         if path_length >= MAX_PATH {
             return Err("the path is too long".to_owned());
         }
+        if name.len() > MAX_NAME {
+            return Err("a name is too long".to_owned());
+        }
         self.count_text(path_length)?;
         let id = self.nodes.len();
         self.nodes.push(Node {
@@ -266,23 +273,31 @@ impl Tree {
 
     fn inode_of(&mut self, entry: &Entry, kind: Kind) -> std::result::Result<Inode, String> {
         let id = |v: u64| u32::try_from(v).map_err(|_| "invalid owner".to_owned());
-        // File capabilities, and what programs store for themselves. Not trusted.* (bookkeeping of overlayfs) and not
-        // the labels of the machine the image was built on.
-        let wanted = |name: &str| name == "security.capability" || name.starts_with("user.");
-        let xattrs: Vec<_> = entry.xattrs.iter().filter(|(n, _)| wanted(n)).cloned().collect();
+        // The only attribute mke2fs takes from an archive. The others are bookkeeping of overlayfs, labels of the
+        // machine the image was built on, and user.*, which hardly any image has.
+        let mut capability = None;
+        if let Kind::File { .. } = kind
+            && let Some((_, value)) = entry.xattrs.iter().rfind(|(name, _)| name == "security.capability")
+        {
+            // The sizes of the three versions there are. Linux would not set anything else.
+            if !matches!(value.len(), 12 | 20 | 24) {
+                return Err("invalid file capabilities".to_owned());
+            }
+            capability = Some(value.clone());
+        }
         let target = if let Kind::Symlink(target) = &kind {
             target.len()
         } else {
             0
         };
-        self.count_text(target + xattrs.iter().map(|(n, v)| n.len() + v.len()).sum::<usize>())?;
+        self.count_text(target + capability.as_ref().map_or(0, Vec::len))?;
         Ok(Inode {
             kind,
             mode: entry.mode & 0o7777,
             uid: id(entry.uid)?,
             gid: id(entry.gid)?,
             mtime: entry.mtime,
-            xattrs,
+            capability,
         })
     }
 
@@ -641,6 +656,7 @@ pub mod tests {
             ("hard link to a directory", &[Dir("d", 0o755), Hardlink("a", "d")]),
             ("hard link to the root", &[Hardlink("a", "/")]),
             ("empty symlink", &[Symlink("a", "")]),
+            ("capabilities that are none", &[Capability("a", b"\x01\0\0\x02")]),
         ];
         for (name, entries) in cases {
             assert!(flatten(&[entries]).is_err(), "{name} must be refused");
@@ -669,16 +685,14 @@ pub mod tests {
 
     #[test]
     fn metadata() {
-        let tree = flatten(&[&[Capability("ping", b"\x01\0\0\x02")]]).expect("valid");
+        let capability = b"\x01\0\0\x02\0\x20\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+        let tree = flatten(&[&[Capability("ping", capability)]]).expect("valid");
         let inode = tree.inode(tree.paths()[1].1);
         assert_eq!(
             (inode.mode, inode.uid, inode.gid, inode.mtime),
             (0o4755, 12, 34, 1_000_000)
         );
-        assert_eq!(
-            inode.xattrs,
-            [("security.capability".to_owned(), b"\x01\0\0\x02".to_vec())]
-        );
+        assert_eq!(inode.capability.as_deref(), Some(&capability[..]));
     }
 
     #[test]

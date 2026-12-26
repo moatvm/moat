@@ -32,7 +32,7 @@ The details are in [docs/concept.md](docs/concept.md), the attacks this is built
 
 ## Trying it
 
-On Linux on x86_64 with KVM, nftables, iproute2, e2fsprogs, and Docker or Podman to build the image:
+On Linux on x86_64 with KVM, nftables, iproute2, a C compiler, and Docker or Podman to build the image:
 
 ```bash
 make dist           # target/dist: moat, Firecracker, the guest kernel and the image with Claude Code

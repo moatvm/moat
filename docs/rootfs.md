@@ -4,7 +4,8 @@
 image, so an image of your own is a Dockerfile.
 
 ```rust
-let store = Store::open(StoreConfig::new("/var/lib/moat/images", "/usr/lib/moat/moat-init"))?;
+let lib = Path::new("/usr/lib/moat");
+let store = Store::open(StoreConfig::new("/var/lib/moat/images", lib.join("moat-init"), lib.join("mke2fs")))?;
 let image = store.get(&"docker.io/library/debian:13".parse()?)?;   // converted once, then cached
 image.clone_to("/var/lib/moat/work/session.ext4")?;                 // this session's own copy
 // image.config: entrypoint, command, environment, user, for the init process
@@ -30,11 +31,14 @@ Private registries are not supported yet: that needs credentials, and those need
    directories are looked up through the symlinks *inside the image*, never on the host.
 4. **Add** the init process as `/sbin/moat-init`, the working directory, and the mount points `/dev`, `/proc`, `/sys`,
    `/run` and `/tmp`.
-5. **Extract** into a staging directory. Every directory is made by this step, and files are opened with
-   `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`, so a crafted layer cannot write outside.
-6. **`mkfs.ext4 -d`** makes the file system from the staging directory, in a sparse file.
+5. **Pack** the result as one archive in which every path appears once, with the contents from the layers.
+6. **`mke2fs -d -`** reads that archive from a pipe while it is written, and makes the file system in a sparse file.
 7. **Publish** it with a rename, after everything has reached the disk, so the cache never holds half an image, also
    after a power failure. An image in the cache that is damaged anyway is made again.
+
+**None of this needs root.** The owners, device nodes, setuid bits and file capabilities of an image are only bytes in
+the archive and in the file system. No file of the image ever exists as a file of the host, so there is nothing a
+crafted layer could write outside of, and no setuid program lies around in the cache.
 
 An image is something the user chose, but its content is still not trusted on the host. Nothing in it is ever run or
 mounted there, and a small layer cannot take much of the host:
@@ -46,12 +50,20 @@ mounted there, and a small layer cannot take much of the host:
 | Paths, symlink targets and extended attributes together | 256 MiB, and 4 KiB per path after following symlinks |
 | Extension headers (PAX, GNU long names) | 1 MiB each |
 | Manifest and configuration | a few MiB |
+| File names | 255 bytes |
+| Time to make the file system | 1 hour |
 | Silence of a registry in the middle of an answer | 30 seconds |
+
+The time limit is for directories with very many files, because mke2fs reads the whole directory for every file: 20,000
+in one directory take 10 seconds, 80,000 take three minutes.
 
 **Sparse files are refused.** Their header gives any size for a few bytes of archive, and the tools that build images do
 not write them. The headers are read by a small reader of our own on top of the `tar` crate's header type, because the
 crate's reader has no limits for extension headers and splits PAX records at line breaks, which file capabilities can
 contain.
+
+Of the extended attributes only file capabilities are kept, because mke2fs takes no others from an archive.
+`/lost+found` has to be a directory if the image has it.
 
 The cache key covers the image digest, the init binary, the free space and a format version. A new init gives new
 file systems; the old ones stay until somebody deletes them (there is no clean-up yet).
@@ -71,5 +83,22 @@ kernel. What comes out of a VM comes out over vsock.
 
 ## Requirements
 
-Linux, root (owners and device nodes) and `mkfs.ext4` from e2fsprogs 1.43 or newer. While an image is converted it
-takes about three times its unpacked size in the store's directory.
+Linux, and the `mke2fs` that Moat brings along. While an image is converted, the store's directory needs room for its
+compressed layers and for the file system.
+
+**Why an mke2fs of our own:** reading an archive needs e2fsprogs 1.47.1 with libarchive, and files over 2 GiB need
+1.47.4. Many distributions have an older one. `make mke2fs` builds e2fsprogs and libarchive from source, both pinned
+with checksums in [deploy/versions.env](../deploy/versions.env). It needs a C compiler and Git, takes about a minute, and
+keeps the result in `~/.cache/moat/artifacts`. `make dist` puts it next to Firecracker. It has built-in settings and does
+not read the host's `/etc/mke2fs.conf`, so every host makes the same file systems.
+
+It gets [one patch](../deploy/mke2fs-symlink.patch): a symlink whose target has 1024, 2048 or 3072 bytes made it write
+one byte past a buffer.
+
+mke2fs is under the GPL. Whoever passes on a build of Moat has to offer its source too, as for the guest kernel.
+
+## How it is tested
+
+`make test` builds mke2fs and converts small images as a normal user: layers over layers, long and odd names, device
+nodes, capabilities, changed blobs. `debugfs` and `e2fsck` of the system (e2fsprogs) look at the results. The archive is
+also read again by our own reader, on every system.

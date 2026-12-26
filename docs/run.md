@@ -148,8 +148,8 @@ then.
 
 The user has to be able to get into that directory, because Git takes the result over from there as the user.
 
-`MOAT_LIB_DIR`, default `../lib/moat` next to the program, has `firecracker`, `jailer`, `vmlinux`, `moat-init` and
-`images/claude`. `make dist` makes it.
+`MOAT_LIB_DIR`, default `../lib/moat` next to the program, has `firecracker`, `jailer`, `vmlinux`, `moat-init`,
+`mke2fs` and `images/claude`. `make dist` makes it.
 
 ## The image
 

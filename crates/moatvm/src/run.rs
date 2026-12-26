@@ -125,7 +125,7 @@ fn machine() -> Result<Machine, Error> {
     };
     if !parts.is_dir() {
         return Err(Error::Invalid(format!(
-            "{} does not exist: it should have firecracker, jailer, vmlinux, moat-init and the image \
+            "{} does not exist: it should have firecracker, jailer, vmlinux, mke2fs, moat-init and the image \
              (make dist, or set MOAT_LIB_DIR)",
             parts.display()
         )));

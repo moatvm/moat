@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Builds the pinned mke2fs (deploy/versions.env), the program that makes the root file systems. Moat brings its own,
+# because it has to read an archive: distributions have versions that cannot, or build it without libarchive. Needs a C
+# compiler, make and Git, and takes about a minute.
+#
+#   deploy/build-mke2fs.sh [OUT_DIR]      default OUT_DIR: ${XDG_CACHE_HOME:-~/.cache}/moat/artifacts
+#
+# Writes mke2fs to OUT_DIR. It needs nothing but the C library. Does nothing when it is there in the pinned version.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=versions.env
+. "$root/deploy/versions.env"
+out=${1:-${XDG_CACHE_HOME:-$HOME/.cache}/moat/artifacts}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+
+sha256() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | awk '{print $1}'; }
+
+patch=$root/deploy/mke2fs-symlink.patch
+# This script is part of the version: it decides what is built in.
+version="$E2FSPROGS_SHA256 $LIBARCHIVE_SHA256 $(sha256 "$patch") $(sha256 "$root/deploy/build-mke2fs.sh")"
+stamp=$out/mke2fs.version
+if [ -x "$out/mke2fs" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$version" ]; then
+  exit 0
+fi
+
+work=$(mktemp -d "$out/mke2fs.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+# source_of NAME URL SHA256: unpacks the source into $work/NAME.
+source_of() {
+  curl -fsSL -o "$work/$1.tar.xz" "$2"
+  if [ "$(sha256 "$work/$1.tar.xz")" != "$3" ]; then
+    echo "build-mke2fs: $2 does not have the pinned checksum" >&2
+    exit 1
+  fi
+  mkdir "$work/$1"
+  tar -xJf "$work/$1.tar.xz" -C "$work/$1" --strip-components=1
+}
+source_of libarchive "https://www.libarchive.org/downloads/libarchive-$LIBARCHIVE_VERSION.tar.xz" "$LIBARCHIVE_SHA256"
+source_of e2fsprogs \
+  "https://cdn.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v$E2FSPROGS_VERSION/e2fsprogs-$E2FSPROGS_VERSION.tar.xz" \
+  "$E2FSPROGS_SHA256"
+
+# Git would leave out the files if it found a repository around them.
+(cd "$work/e2fsprogs" && GIT_CEILING_DIRECTORIES=$work git apply "$patch")
+
+jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+build() (
+  # Only what reads an archive that is not compressed, so no other library is needed.
+  cd "$work/libarchive"
+  ./configure --prefix="$work/lib" --disable-shared --enable-static --disable-bsdtar --disable-bsdcat \
+    --disable-bsdcpio --disable-bsdunzip --disable-acl --disable-xattr --without-zlib --without-bz2lib \
+    --without-libb2 --without-iconv --without-lz4 --without-zstd --without-lzma --without-cng --without-openssl \
+    --without-xml2 --without-expat --without-mbedtls --without-nettle
+  make -j"$jobs"
+  make install
+  # Without pkg-config, which would find the system's libarchive first.
+  cd "$work/e2fsprogs"
+  ./configure PKG_CONFIG=false CPPFLAGS="-I$work/lib/include" LDFLAGS="-L$work/lib/lib" --with-libarchive=direct \
+    --enable-libuuid --enable-libblkid --disable-nls --disable-debugfs --disable-imager --disable-resizer \
+    --disable-defrag --disable-fsck --disable-e2initrd-helper --disable-uuidd --disable-fuse2fs --disable-tdb
+  make -j"$jobs" libs
+  make -C misc mke2fs
+)
+echo "build-mke2fs: building e2fsprogs $E2FSPROGS_VERSION with libarchive $LIBARCHIVE_VERSION"
+if ! build >"$work/log" 2>&1; then
+  tail -n 40 "$work/log" >&2
+  exit 1
+fi
+
+strip "$work/e2fsprogs/misc/mke2fs"
+# With a rename, because another build may use the one that is there.
+mv "$work/e2fsprogs/misc/mke2fs" "$out/mke2fs"
+echo "$version" > "$stamp"
+echo "build-mke2fs: $out/mke2fs"

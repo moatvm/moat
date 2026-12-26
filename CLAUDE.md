@@ -50,7 +50,8 @@ Linux first (Firecracker with the jailer, nftables), macOS later (Virtualization
 - Linux-only code goes behind `#[cfg(target_os = "linux")]`, macOS-only code behind `"macos"`, each with a
   counterpart that returns a clear error on other systems. Neither build may break because of the other.
 - `make lint` runs clippy for a Linux and a macOS target on either system, so both sides of every `cfg` are compiled.
-- Firecracker, the jailer and the guest kernel are pinned with checksums in [deploy/versions.env](deploy/versions.env).
+- Firecracker, the jailer, the guest kernel and mke2fs are pinned with checksums in
+  [deploy/versions.env](deploy/versions.env).
 - Firecracker needs Linux with `/dev/kvm`. Code that is not tied to the VM (policy, proxy rules, resolver, protocol)
   must be testable without it.
 
@@ -68,6 +69,7 @@ or let rustup install it on first use. To change the Rust version, edit both fil
 | Lint (pinned versions agree, `cargo fmt --check`, clippy `-D warnings` for Linux and macOS) | `make lint` |
 | Firewall tests, on Linux as root | `make test-root` |
 | Tests with real microVMs, on Linux with KVM as root | `make test-vm` |
+| The pinned `mke2fs` for the tests of `moatvm-rootfs` (`make test` runs it, on Linux) | `make mke2fs` |
 | `moat` with Firecracker, kernel and image, into `target/dist` | `make dist` |
 | Tests of whole sessions against the real services, on Linux with KVM as root | `make test-session` |
 | Format | `make fmt` |

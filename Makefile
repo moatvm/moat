@@ -6,7 +6,7 @@ CARGO ?= cargo
 # either system. Each target must be listed in rust-toolchain.toml. Some crates compile C (aws-lc-sys), for which there
 # is no compiler for the other system. Clippy never links, so one that does nothing (true) is enough.
 LINT_TARGETS ?= x86_64-unknown-linux-gnu aarch64-apple-darwin
-# Where the pinned Firecracker and guest kernel for the tests go. The tests with microVMs also work in there.
+# Where the pinned Firecracker, guest kernel and mke2fs go. The tests with microVMs also work in there.
 ARTIFACTS ?= $(HOME)/.cache/moat/artifacts
 # What runs the test binaries of test-root and test-vm. Cargo itself runs as you.
 AS_ROOT ?= sudo -E
@@ -20,7 +20,7 @@ FIRECRACKER ?= $(shell command -v firecracker)
 BUSYBOX ?= $(shell command -v busybox)
 
 .DEFAULT_GOAL := help
-.PHONY: help bootstrap build build-init image-claude dist test test-root test-vm test-init-vm test-session lint lint-versions lint-fmt lint-clippy fmt \
+.PHONY: help bootstrap build build-init image-claude mke2fs dist test test-root test-vm test-init-vm test-session lint lint-versions lint-fmt lint-clippy fmt \
 	check clean
 
 help: ## List targets
@@ -38,19 +38,24 @@ build-init: ## Build moat-init, the static binary that is PID 1 in the VM
 image-claude: ## Build the image with Claude Code (needs docker or podman)
 	deploy/build-image.sh claude "$(DIST)/lib/moat/images/claude"
 
-dist: build-init image-claude ## Build moat with all it needs for `moat run`, into target/dist
+mke2fs: ## Build the pinned mke2fs, which makes the root file systems
+	deploy/build-mke2fs.sh "$(ARTIFACTS)"
+
+dist: build-init image-claude mke2fs ## Build moat with all it needs for `moat run`, into target/dist
 	$(CARGO) build --release --locked -p moatvm
 	deploy/fetch-firecracker.sh "$(ARTIFACTS)"
 	deploy/kernel/build.sh "$(ARTIFACTS)"
 	@set -e; . deploy/versions.env; mkdir -p "$(DIST)/bin"; \
 	install -m 755 target/release/moat "$(DIST)/bin/moat"; \
 	install -m 755 "target/$(INIT_TARGET)/release/moat-init" "$(ARTIFACTS)/firecracker" "$(ARTIFACTS)/jailer" \
+		"$(ARTIFACTS)/mke2fs" \
 		"$(DIST)/lib/moat/"; \
 	install -m 644 "$(ARTIFACTS)/vmlinux-$$KERNEL_VERSION-$$KERNEL_BUILD" "$(DIST)/lib/moat/vmlinux"; \
 	echo "$(DIST)/bin/moat"
 
-test: ## Run all tests
-	$(CARGO) test --workspace --locked
+# Images are converted only on Linux.
+test: $(if $(filter Linux,$(shell uname -s)),mke2fs) ## Run all tests
+	MOAT_TEST_ARTIFACTS="$(ARTIFACTS)" $(CARGO) test --workspace --locked
 
 test-root test-vm test-session: export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER = $(AS_ROOT)
 
@@ -58,7 +63,7 @@ test-root: ## Firewall and network tests, on Linux as root (AS_ROOT=env if you a
 	$(CARGO) test -p moatvm-vm --lib --locked -- --ignored
 
 # One at a time: a test looks at what a VM leaves behind, under a name that the next VM gets.
-test-vm: ## Tests with real microVMs, on Linux with KVM as root; builds the guest kernel once
+test-vm: mke2fs ## Tests with real microVMs, on Linux with KVM as root; builds the guest kernel once
 	deploy/fetch-firecracker.sh "$(ARTIFACTS)"
 	deploy/kernel/build.sh "$(ARTIFACTS)"
 	MOAT_TEST_ARTIFACTS="$(ARTIFACTS)" $(CARGO) test -p moatvm-vm --test microvm --locked -- --ignored --test-threads=1

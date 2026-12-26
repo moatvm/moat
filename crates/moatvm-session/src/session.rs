@@ -55,7 +55,7 @@ const CA_VARIABLES: [&str; 8] = [
 pub struct Machine {
     /// Moat's own directory: images, disks and logs. It belongs to root.
     pub state: PathBuf,
-    /// The directory with `firecracker`, `jailer`, `vmlinux` and `moat-init`.
+    /// The directory with `firecracker`, `jailer`, `vmlinux`, `mke2fs` and `moat-init`.
     pub parts: PathBuf,
 }
 
@@ -135,7 +135,8 @@ impl Session {
         let signals = Signals::start(runtime.handle(), &dir.work)?;
 
         progress("preparing the image (the first time this takes some minutes)");
-        let image = Store::open(StoreConfig::new(machine.state.join("images"), part("moat-init")))?.get(&image)?;
+        let config = StoreConfig::new(machine.state.join("images"), part("moat-init"), part("mke2fs"));
+        let image = Store::open(config)?.get(&image)?;
         let rootfs = dir.work.join("rootfs.ext4");
         image.clone_to(&rootfs)?;
 

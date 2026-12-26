@@ -33,7 +33,7 @@ ip link set lo up; ip link set eth0 up; ip route add default via "$gw"
 try() { name=$1; shift; if "$@" >/tmp/out 2>&1; then echo "RESULT $name yes"; else echo "RESULT $name no"; fi; }
 "#;
 
-/// The directory with firecracker, jailer and vmlinux, where the tests also put their own files.
+/// The directory with firecracker, jailer, vmlinux and mke2fs, where the tests also put their own files.
 fn artifacts() -> PathBuf {
     std::env::var_os("MOAT_TEST_ARTIFACTS")
         .expect("MOAT_TEST_ARTIFACTS is set by make test-vm")
@@ -68,7 +68,7 @@ fn guest(name: &str, script: &str) -> (Image, VmSpec) {
     fs::create_dir_all(&dir).expect("create the directory");
     let init = dir.join(format!("{name}.init"));
     fs::write(&init, format!("{SETUP}{script}")).expect("write the script");
-    let mut config = StoreConfig::new(dir.join("images"), &init);
+    let mut config = StoreConfig::new(dir.join("images"), &init, artifacts().join("mke2fs"));
     config.free_space = 64 << 20;
     let image = Store::open(config)
         .and_then(|store| store.get(&IMAGE.parse()?))

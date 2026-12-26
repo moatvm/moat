@@ -1,17 +1,19 @@
 //! Turns OCI images into ext4 root file systems for microVMs.
 //!
 //! A [`Store`] takes an image from a registry or from an OCI layout on disk, flattens its layers, adds Moat's init
-//! process and writes the result with `mkfs.ext4` into a sparse file. The file is cached by the image's digest; every
-//! session boots from a copy of its own ([`Image::clone_to`]). See `docs/rootfs.md`.
+//! process and has `mke2fs` make a file system of the result, in a sparse file. None of that needs root. The file is
+//! cached by the image's digest; every session boots from a copy of its own ([`Image::clone_to`]). See
+//! `docs/rootfs.md`.
 //!
-//! The content of an image is not trusted on the host: nothing of it is run or mounted, sizes are bounded, and no
-//! path in it can lead outside the directory it is unpacked into.
+//! The content of an image is not trusted on the host: nothing of it is run or mounted, sizes are bounded, and its
+//! files never exist as files of the host.
 
 mod archive;
 mod digest;
 mod error;
 mod layer;
 mod manifest;
+mod pack;
 mod reference;
 mod source;
 mod store;

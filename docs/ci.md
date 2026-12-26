@@ -14,7 +14,8 @@ with everything in that user's home: no sudo, no container engine, no access to 
 for this repository only, with the label `moat`.
 
 - **What a job leaves in the home stays for the next job.** That is what makes it fast (rustup's toolchains in
-  `~/.rustup`, downloaded crates in `~/.cargo`), and it is why only code we trust runs there.
+  `~/.rustup`, downloaded crates in `~/.cargo`, the mke2fs of the tests in `~/.cache/moat/artifacts`), and it is why
+  only code we trust runs there.
 - **Look at it:** `sudo -u moat-ci XDG_RUNTIME_DIR=/run/user/$(id -u moat-ci) systemctl --user status actions-runner`.
 - **Disk:** old toolchains stay in `~/.rustup/toolchains`; `rustup toolchain uninstall <version>` as that user
   removes one.
