@@ -297,7 +297,7 @@ fn machine(user: &User) -> Result<Machine, Error> {
         None => {
             let program = std::env::current_exe().map_err(|e| Error::Invalid(format!("find this program: {e}")))?;
             let prefix = program.parent().and_then(|dir| dir.parent());
-            prefix.map(|dir| dir.join("lib/moat")).unwrap_or_default()
+            prefix.map_or_default(|dir| dir.join("lib/moat"))
         }
     };
     if !parts.is_dir() {

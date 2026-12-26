@@ -1,6 +1,7 @@
 //! The host's client against the guest's server, over socket pairs instead of vsock and without a VM.
 //!
 //! What needs to be PID 1 (mounts, network, vsock, the end of the VM) is tested in `microvm.rs`.
+#![allow(clippy::expect_used, clippy::panic, reason = "a test fails by panicking")]
 #![cfg(target_os = "linux")]
 
 use std::fs;

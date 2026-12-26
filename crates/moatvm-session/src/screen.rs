@@ -193,6 +193,7 @@ impl Screen {
     }
 }
 
+#[allow(clippy::expect_used, reason = "clamp() lets no size of zero through")]
 fn terminal(size: WinSize) -> Terminal {
     Terminal::with_scrollback(size.cols.into(), size.rows.into(), Some(HISTORY)).expect("the size is not zero")
 }
@@ -254,7 +255,7 @@ impl Writer {
     /// Puts the cursor behind the last column of `row`, which it is in: the next character goes into the next line. A
     /// terminal gets there only by writing the last character again.
     fn wrap(&mut self, row: Option<&Row>) {
-        let cells = row.map(Row::cells).unwrap_or_default();
+        let cells = row.map_or_default(Row::cells);
         if let Some((at, last)) = cells.iter().enumerate().rfind(|(_, cell)| cell.width() > 0) {
             self.write(&format!("\x1b[{}G", at + 1));
             self.pen(last.pen());

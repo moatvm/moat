@@ -12,7 +12,8 @@ mod keys;
 mod menu;
 mod modes;
 mod outbox;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
+#[cfg(target_os = "linux")]
 mod pty;
 mod screen;
 mod server;

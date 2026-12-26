@@ -1,4 +1,5 @@
-# Runs `make check` (lint, tests, build) on pushes to main and on pull requests, on our own runner (docs/ci.md).
+# Runs `make check` (lint, tests, build) and `make advisories` (known vulnerabilities in the dependencies) on pushes to
+# main and on pull requests, on our own runner (docs/ci.md).
 #
 # Rules of the moatvm organization: only actions made by GitHub, pinned to a full commit SHA; GITHUB_TOKEN is
 # read-only; a workflow that a pull request from a fork can trigger never runs on a self-hosted runner.
@@ -40,3 +41,20 @@ jobs:
 
       - name: make check
         run: make bootstrap check
+
+  # A job of its own, because a new advisory turns it red without a change in the pull request.
+  advisories:
+    name: Known vulnerabilities in dependencies
+    # As above: code from a fork never runs on our own runner.
+    runs-on: ${{ fromJSON((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted", "moat"]' || '"ubuntu-26.04"') }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: make advisories
+        run: make advisories
