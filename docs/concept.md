@@ -286,7 +286,7 @@ Every phase ends with something usable and a test that tries to get around the s
    Cargo, Go, Maven, apt; snapshots for a fast start; documentation and threat model in the repository. Gate: start
    from a snapshot in under one second, the red-team suite in CI on a runner with KVM.
 3. **macOS.** Virtualization.framework, userspace network, workspace `mount` over virtiofs. Gate: the same red-team
-   suite green on a Mac.
+   suite green on a Mac. Started before phase 2 on a branch ([vm-macos.md](vm-macos.md)).
 4. **Servers and CI.** Serve mode with the API, a GitHub Action, several sessions per host, a package cache with a
    minimum age and an OSV check.
 
@@ -324,7 +324,7 @@ What that means already for the first version:
 | # | Question | Decision |
 |---|---|---|
 | 1 | Own project or a contribution to Matchlock? | **Own project, with the proxy as a library that can be used on its own.** L7 presets, `ask` and budgets are the core of the proxy, not an addition, and the core has to fit Iceway and the control plane. |
-| 2 | Which platform first? | **Linux first** (phases 1 and 2), macOS in phase 3. The security model is tested most strictly there. |
+| 2 | Which platform first? | **Linux first** (phases 1 and 2), macOS in phase 3. The security model is tested most strictly there. Work on macOS began before phase 2, on a branch. |
 | 3 | Name and place of the repository | **Moat**: the CLI is `moat`; the GitHub organization, the domain and the package names are `moatvm`. |
 | 4 | Language | **Rust for everything that runs at the user** (CLI, proxy, resolver, init, later the host agent); **Go for the control plane**. The recommendation had been Go for everything. |
 | 5 | Hypervisor on macOS | **Virtualization.framework** (`objc2-virtualization`), not libkrun. Maintained by Apple, virtiofs built in, no additional C project to ship. |

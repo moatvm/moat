@@ -37,10 +37,11 @@ the maintainer before implementing it.
 | `crates/moatvm-init` | PID 1 in the VM, binary `moat-init`, a static Linux binary ([docs/init.md](docs/init.md)) |
 | `crates/moatvm-policy` | the policy: `moat.toml`, rules, presets ([docs/policy.md](docs/policy.md)) |
 | `crates/moatvm-log` | the session log as JSON lines, shared by all parts ([docs/log.md](docs/log.md)) |
+| `crates/moatvm-net` | how the proxy and the resolver get what the guest sends ([docs/net.md](docs/net.md)) |
 | `crates/moatvm-dns` | the resolver ([docs/dns.md](docs/dns.md)) |
 | `crates/moatvm-proxy` | the policy proxy ([docs/proxy.md](docs/proxy.md)) |
 | `crates/moatvm-rootfs` | OCI images to ext4 root file systems ([docs/rootfs.md](docs/rootfs.md)) |
-| `crates/moatvm-vm` | the Firecracker microVM, its jail and its network ([docs/vm.md](docs/vm.md)) |
+| `crates/moatvm-vm` | the Firecracker microVM, its jail and its network ([docs/vm.md](docs/vm.md)); the macOS backend is a proposal ([docs/vm-macos.md](docs/vm-macos.md), [docs/stack.md](docs/stack.md)) |
 
 ## Platforms
 
@@ -69,7 +70,7 @@ or let rustup install it on first use. To change the Rust version, edit both fil
 | Lint (pinned versions agree, `cargo fmt --check`, clippy `-D warnings` for Linux and macOS) | `make lint` |
 | Firewall tests, on Linux as root | `make test-root` |
 | Tests with real microVMs, on Linux with KVM as root | `make test-vm` |
-| The pinned `mke2fs` for the tests of `moatvm-rootfs` (`make test` runs it, on Linux) | `make mke2fs` |
+| The pinned `mke2fs` for the tests of `moatvm-rootfs` (`make test` runs it) | `make mke2fs` |
 | `moat` with Firecracker, kernel and image, into `target/dist` | `make dist` |
 | Tests of whole sessions against the real services, on Linux with KVM as root | `make test-session` |
 | Attacks from inside of whole sessions ([docs/red-team.md](docs/red-team.md)), on Linux with KVM as root | `make test-red-team` |
