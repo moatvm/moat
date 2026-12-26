@@ -1,17 +1,21 @@
 //! `moat run`: reads the policy and the credentials, and starts a session with them.
 
-use std::io::{IsTerminal, Write};
+use std::io::{self, IsTerminal};
 use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Arc;
 
 use moatvm_policy::{Mode, Preset};
 use moatvm_rootfs::Reference;
 use moatvm_session::agent::{self, Access, Agent};
-use moatvm_session::{Error, Machine, Repository, Session, Spec, User};
+use moatvm_session::{Error, Imported, Machine, Repository, Server, Session, Spec, User, Viewed, client};
+use serde::{Deserialize, Serialize};
 
 use crate::cli::{EXIT_MOAT, EXIT_OK};
+use crate::sessions::key;
 
 /// The arguments of `moat run claude`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunArgs {
     /// Names of presets, on top of those in `moat.toml`.
     pub presets: Vec<String>,
@@ -21,29 +25,58 @@ pub struct RunArgs {
     pub args: Vec<String>,
 }
 
+/// The name of the command with which `moat` starts itself again, as the process a session runs in.
+pub const SESSION_PROCESS: &str = "session-process";
+
+/// The variable with the key for the Anthropic API.
+const API_KEY: &str = "ANTHROPIC_API_KEY";
+
+/// What the session process gets from `moat run`.
+#[derive(Serialize, Deserialize)]
+struct Request {
+    args: RunArgs,
+    /// Not in the environment and not among the arguments, where other programs could see it.
+    api_key: Option<String>,
+}
+
 /// Runs a session and returns the exit code of the agent.
-pub fn run(args: RunArgs) -> u8 {
-    match session(args) {
-        Ok(code) => code,
-        Err(err) => {
-            say(&err.to_string());
-            EXIT_MOAT
-        }
-    }
-}
-
-/// Everything Moat itself says goes to standard error: standard output belongs to the agent.
-fn say(text: &str) {
-    for line in text.lines() {
-        // Not eprintln!, which panics when the terminal is gone. The result still has to be fetched then.
-        let _ = writeln!(std::io::stderr(), "moat: {line}");
-    }
-}
-
-fn session(args: RunArgs) -> Result<u8, Error> {
+pub fn run(args: RunArgs) -> Result<u8, Error> {
     if !cfg!(target_os = "linux") {
         return Err(Error::Invalid("microVMs run only on Linux so far".to_owned()));
     }
+    let api_key = std::env::var(API_KEY).ok();
+    if moatvm_session::interactive() {
+        // The session gets a process of its own, so that it can go on without this terminal.
+        let key = key()?;
+        let program = std::env::current_exe().map_err(|e| Error::Invalid(format!("find this program: {e}")))?;
+        let mut command = Command::new(program);
+        command.arg(SESSION_PROCESS).env_remove(API_KEY);
+        return client::start(command, key, Request { args, api_key }).map(Viewed::code);
+    }
+    let server = Arc::new(Server::foreground());
+    let code = finish(&server, session(args, api_key, &server));
+    Ok(code)
+}
+
+/// The process a session runs in. Its standard input is the connection to `moat run`.
+pub fn session_process() -> Result<u8, Error> {
+    let (server, Request { args, api_key }) = Server::background()?;
+    let server = Arc::new(server);
+    Ok(finish(&server, session(args, api_key, &server)))
+}
+
+/// Tells everybody how the session has ended.
+fn finish(server: &Server, result: Result<u8, Error>) -> u8 {
+    let code = result.unwrap_or_else(|err| {
+        server.say(&err.to_string());
+        EXIT_MOAT
+    });
+    server.end(code);
+    code
+}
+
+fn session(args: RunArgs, api_key: Option<String>, server: &Arc<Server>) -> Result<u8, Error> {
+    let say = |text: &str| server.say(text);
     let machine = machine()?;
     let dir = std::env::current_dir().map_err(|e| Error::Invalid(format!("the current directory: {e}")))?;
     let repository = Repository::open(&dir, User::current()?)?;
@@ -53,8 +86,8 @@ fn session(args: RunArgs) -> Result<u8, Error> {
     let subscription = args.subscription
         || presets.contains(&Preset::AnthropicSubscription)
         || agent::wants_subscription(file.as_deref());
-    let access = access(subscription, std::env::var("ANTHROPIC_API_KEY").ok())?;
-    let interactive = moatvm_session::interactive();
+    let access = access(subscription, api_key)?;
+    let interactive = server.has_terminal();
     // As the concept has it. Nobody is asked yet, so for now both deny.
     let mode = if interactive { Mode::Ask } else { Mode::Deny };
     let policy = agent::policy(file.as_deref(), &presets, mode, &access)?;
@@ -81,8 +114,8 @@ fn session(args: RunArgs) -> Result<u8, Error> {
         repository,
     };
     // Between the steps there is only something to see for a person.
-    let watched = std::io::stderr().is_terminal();
-    let mut session = Session::start(&machine, spec, &|step| {
+    let watched = interactive || io::stderr().is_terminal();
+    let mut session = Session::start(&machine, spec, server, &|step| {
         if watched {
             say(step);
         }
@@ -97,11 +130,7 @@ fn session(args: RunArgs) -> Result<u8, Error> {
     let outcome = session.finish()?;
     match outcome.result {
         Some(result) => {
-            let commits = if result.commits == 1 { "commit" } else { "commits" };
-            say(&format!(
-                "{} {commits} on the branch {}. Review them before you use them: git log -p HEAD..{}",
-                result.commits, result.branch, result.branch
-            ));
+            say(&describe(&result));
         }
         None => say("the agent has not changed anything"),
     }
@@ -112,10 +141,37 @@ fn session(args: RunArgs) -> Result<u8, Error> {
     Ok(if exit.code == 0 { EXIT_OK } else { exit.code })
 }
 
+/// The commits of a session in words.
+pub fn describe(result: &Imported) -> String {
+    let Imported {
+        branch,
+        commits,
+        unchanged,
+        ..
+    } = result;
+    let what = if *commits == 1 { "commit" } else { "commits" };
+    let nothing_new = if *unchanged { ", as before" } else { "" };
+    format!(
+        "{commits} {what} on the branch {branch}{nothing_new}. Review them before you use them: git log -p HEAD..{branch}"
+    )
+}
+
+/// A directory from the environment. Programs that run in another directory get it as well.
+fn from_env(name: &str) -> Result<Option<PathBuf>, Error> {
+    let dir = std::env::var_os(name).filter(|dir| !dir.is_empty()).map(PathBuf::from);
+    dir.map(|dir| std::path::absolute(&dir))
+        .transpose()
+        .map_err(|e| Error::Invalid(format!("{name}: {e}")))
+}
+
+/// Where the state of all sessions is.
+pub fn state() -> Result<PathBuf, Error> {
+    Ok(from_env("MOAT_STATE_DIR")?.unwrap_or_else(|| PathBuf::from("/var/lib/moat")))
+}
+
 /// Where the parts and the state are. `make dist` lays out the first.
 fn machine() -> Result<Machine, Error> {
-    let from_env = |name| std::env::var_os(name).filter(|dir| !dir.is_empty()).map(PathBuf::from);
-    let parts = match from_env("MOAT_LIB_DIR") {
+    let parts = match from_env("MOAT_LIB_DIR")? {
         Some(dir) => dir,
         None => {
             let program = std::env::current_exe().map_err(|e| Error::Invalid(format!("find this program: {e}")))?;
@@ -130,15 +186,7 @@ fn machine() -> Result<Machine, Error> {
             parts.display()
         )));
     }
-    let state = from_env("MOAT_STATE_DIR").unwrap_or_else(|| PathBuf::from("/var/lib/moat"));
-    // Programs that run in another directory get these paths as well.
-    let absolute = |dir: PathBuf| {
-        std::path::absolute(&dir).map_err(|e| Error::Invalid(format!("the directory {}: {e}", dir.display())))
-    };
-    Ok(Machine {
-        state: absolute(state)?,
-        parts: absolute(parts)?,
-    })
+    Ok(Machine { state: state()?, parts })
 }
 
 fn presets(names: &[String]) -> Result<Vec<Preset>, Error> {
@@ -168,7 +216,8 @@ fn access(subscription: bool, key: Option<String>) -> Result<Access, Error> {
         Some(key) => Ok(Access::ApiKey(key)),
         None => Err(Error::Invalid(
             "ANTHROPIC_API_KEY is not set. With sudo it has to be passed on: \
-             sudo --preserve-env=ANTHROPIC_API_KEY moat run claude\n\
+             sudo -E moat run claude\n\
+             (or with sudo-rs, as on Ubuntu since 25.10: sudo --preserve-env=ANTHROPIC_API_KEY moat run claude)\n\
              Or sign in to your Claude subscription inside the VM with --subscription"
                 .to_owned(),
         )),
@@ -187,10 +236,7 @@ mod tests {
         assert_eq!(access(true, None).ok(), Some(Access::Subscription));
         for missing in [None, Some(String::new())] {
             let err = access(false, missing).expect_err("no key").to_string();
-            assert!(
-                err.contains("--preserve-env") && err.contains("--subscription"),
-                "{err}"
-            );
+            assert!(err.contains("sudo -E") && err.contains("--subscription"), "{err}");
         }
     }
 

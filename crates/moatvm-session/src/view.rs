@@ -1,0 +1,345 @@
+//! Shows a session on the user's terminal, until the session ends or the user goes away.
+
+use std::io::{self, Write};
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
+
+use moatvm_proto::Exit;
+use moatvm_proto::frame::{self, Kind};
+use rustix::event::{PollFd, PollFlags, poll};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::oneshot;
+
+use crate::filter::Filter;
+use crate::keys::{Key, Keys};
+use crate::outbox::Outbox;
+use crate::terminal::{self, INPUT_PAUSE, RawMode, Sink};
+use crate::wire::{self, Control, Event};
+use crate::{Error, Result};
+
+/// How the view of a session ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Viewed {
+    /// The session is over, with this exit code.
+    Ended(u8),
+    /// The user has left, by a key or by a signal with this number, and the session goes on.
+    Left(Option<u8>),
+}
+
+impl Viewed {
+    /// The exit code for a command that has shown a session.
+    pub fn code(self) -> u8 {
+        match self {
+            Self::Ended(code) => code,
+            Self::Left(signal) => signal.map_or(0, |signal| 128 + signal),
+        }
+    }
+}
+
+struct View {
+    outbox: Arc<Outbox>,
+    display: Mutex<Display>,
+    /// Set by whoever closes the connection on this side.
+    left: Mutex<Option<Viewed>>,
+    /// The agent does not have the terminal any more.
+    done: AtomicBool,
+    key: Key,
+}
+
+/// The user's terminal.
+struct Display {
+    sink: Sink<io::Stdout>,
+    raw: Option<RawMode>,
+    session: String,
+    /// The menu is shown instead of the agent.
+    menu: bool,
+    /// The screen does not show what the agent has drawn, until it comes again as a whole.
+    stale: bool,
+}
+
+/// Shows what comes from `stream` until the session is over or the user leaves.
+pub(crate) fn view(stream: UnixStream, key: Key) -> Result<Viewed> {
+    let failed = |e| Error::io("show the session", e);
+    let view = Arc::new(View {
+        outbox: Outbox::start(stream, None).map_err(failed)?,
+        display: Mutex::new(Display {
+            sink: Sink::new(io::stdout(), Some(Filter::default())),
+            raw: None,
+            session: String::new(),
+            menu: false,
+            stale: false,
+        }),
+        left: Mutex::new(None),
+        done: AtomicBool::new(false),
+        key,
+    });
+    let _signals = Signals::start(&view)?;
+    let mut input = None;
+    let result = view.show(&mut input);
+    view.outbox.give_up();
+    view.leave(&mut input, true);
+    let left = *view.left.lock().unwrap_or_else(PoisonError::into_inner);
+    let name = view.display().session.clone();
+    match (result, left) {
+        (Ok(None), Some(left)) => {
+            if !name.is_empty() {
+                say(&format!("the session goes on. Come back with: moat attach {name}"));
+            }
+            Ok(left)
+        }
+        (Ok(None), None) => Err(Error::Session(
+            "the connection to the session is gone. If it still runs, moat ls shows it".to_owned(),
+        )),
+        (Ok(Some(viewed)), _) => Ok(viewed),
+        (Err(e), _) => Err(e),
+    }
+}
+
+/// Everything Moat itself says goes to standard error.
+pub(crate) fn say(text: &str) {
+    for line in text.lines() {
+        // Not eprintln!, which panics when the terminal is gone.
+        let _ = writeln!(io::stderr(), "moat: {line}");
+    }
+}
+
+impl View {
+    fn display(&self) -> MutexGuard<'_, Display> {
+        self.display.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Returns `None` if the connection has ended before the session.
+    fn show(self: &Arc<Self>, input: &mut Option<JoinHandle<()>>) -> Result<Option<Viewed>> {
+        loop {
+            let Ok(Some(frame)) = frame::read(self.outbox.stream()) else {
+                return Ok(None);
+            };
+            let failed = |e: moatvm_proto::Error| Error::Session(format!("the session cannot be understood: {e}"));
+            match frame.kind {
+                Kind::Data => {
+                    if !self.display().show(&frame.payload) {
+                        self.close(Viewed::Left(Some(terminal::HANGUP)));
+                    }
+                    continue;
+                }
+                Kind::Exit => {
+                    let Exit { code, .. } = frame::decode(&frame).map_err(failed)?;
+                    return Ok(Some(Viewed::Ended(code)));
+                }
+                _ => {}
+            }
+            match frame::decode(&frame).map_err(failed)? {
+                Event::Say { text } => say(&text),
+                Event::Started { session } => {
+                    let mut display = self.display();
+                    display.session = session;
+                    if input.is_none() {
+                        display.raw = Some(RawMode::start()?);
+                        let view = Arc::clone(self);
+                        *input = Some(thread::spawn(move || view.read_keys()));
+                    }
+                }
+                Event::Redraw => self.display().stale = false,
+                Event::Ended => self.leave(input, false),
+                Event::Detached { why } => {
+                    self.leave(input, true);
+                    say(&why);
+                    return Ok(Some(Viewed::Left(None)));
+                }
+                Event::Error { message } => return Err(Error::Session(message)),
+                // Not to a view.
+                Event::Info(_) | Event::Dialed => {}
+            }
+        }
+    }
+
+    /// Gives the terminal back to the user. If the agent goes on, its screen stays above.
+    fn leave(&self, input: &mut Option<JoinHandle<()>>, goes_on: bool) {
+        self.done.store(true, Ordering::Relaxed);
+        if let Some(input) = input.take() {
+            let _ = input.join();
+        }
+        self.display().leave(goes_on);
+    }
+
+    /// Closes the connection from this side.
+    fn close(&self, why: Viewed) {
+        let mut left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
+        left.get_or_insert(why);
+        drop(left);
+        self.outbox.give_up();
+    }
+
+    fn read_keys(&self) {
+        let mut keys = Keys::new(self.key);
+        let mut buf = [0; 16 << 10];
+        while !self.done.load(Ordering::Relaxed) {
+            let stdin = io::stdin();
+            let mut out = Vec::new();
+            // Not a blocking read: it would take the first key the user types after the agent has ended.
+            let ready = poll(&mut [PollFd::new(&stdin.as_fd(), PollFlags::IN)], Some(&INPUT_PAUSE));
+            let typed = match ready {
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(_) => break,
+                Ok(0) => {
+                    if keys.waits() {
+                        keys.flush(&mut out);
+                        self.outbox.push_data(&out);
+                    }
+                    continue;
+                }
+                // Not through the standard library, which reads ahead.
+                Ok(_) => match rustix::io::read(&stdin, &mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => &buf[..n],
+                    Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => continue,
+                    Err(_) => break,
+                },
+            };
+            if self.display().menu {
+                if !self.choose(typed) {
+                    return;
+                }
+                continue;
+            }
+            let ours = keys.read(typed, &mut out);
+            self.outbox.push_data(&out);
+            if ours {
+                self.display().open_menu(self.key);
+            }
+        }
+        if !self.done.load(Ordering::Relaxed) {
+            // The terminal is gone.
+            self.close(Viewed::Left(Some(terminal::HANGUP)));
+        }
+    }
+
+    /// Something was typed while the menu is shown. Returns false if the user leaves.
+    fn choose(&self, typed: &[u8]) -> bool {
+        match *typed {
+            [b'd' | b'D'] => {
+                self.close(Viewed::Left(None));
+                return false;
+            }
+            [b's' | b'S' | 0x1b | b'q'] => {}
+            [byte] if self.key.byte() == Some(byte) => self.outbox.push_data(&[byte]),
+            // Several keys at once were not typed, but pasted.
+            _ => return true,
+        }
+        self.display().close_menu();
+        self.outbox.push(wire::encode(&Control::Redraw));
+        // After that, so that the agent's last words are on the screen.
+        if matches!(*typed, [b's' | b'S']) {
+            self.outbox.push(wire::encode(&Control::Stop));
+        }
+        true
+    }
+}
+
+impl Display {
+    /// Returns false if the terminal is gone.
+    fn show(&mut self, bytes: &[u8]) -> bool {
+        self.menu || self.stale || self.sink.write(bytes)
+    }
+
+    /// The alternate screen keeps what is on the main one.
+    fn open_menu(&mut self, key: Key) {
+        self.sink.reset();
+        self.menu = true;
+        self.draw_menu(key);
+    }
+
+    fn draw_menu(&mut self, key: Key) {
+        if !self.menu {
+            return;
+        }
+        let name = &self.session;
+        self.sink.write_plain(
+            format!(
+                "\x1b[?1049h\x1b[2J\x1b[H\r\n  \x1b[1mMoat\x1b[0m  session {name}\r\n\r\n  \
+                 \x1b[1md\x1b[0m  leave: the agent goes on (back with moat attach {name})\r\n  \
+                 \x1b[1ms\x1b[0m  stop the agent and fetch its work\r\n  \
+                 \x1b[1m{key}\x1b[0m  send {key} to the agent\r\n  \
+                 \x1b[1mEsc\x1b[0m  back to the agent\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+
+    fn close_menu(&mut self) {
+        if std::mem::take(&mut self.menu) {
+            self.sink.write_plain(b"\x1b[?1049l");
+            self.stale = true;
+        }
+    }
+
+    fn leave(&mut self, goes_on: bool) {
+        self.close_menu();
+        let Some(raw) = self.raw.take() else { return };
+        let alternate = self.sink.alternate();
+        self.sink.reset();
+        if goes_on && !alternate {
+            // Below what the agent has drawn. After the alternate screen the cursor is where it was before.
+            self.sink.write_plain(b"\x1b[999;1H\r\n");
+        }
+        drop(raw);
+    }
+}
+
+/// Passes on what signals mean for a view.
+struct Signals {
+    stop: Option<oneshot::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Signals {
+    fn start(view: &Arc<View>) -> Result<Self> {
+        let failed = |e| Error::io("receive signals", e);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .map_err(failed)?;
+        let context = runtime.enter();
+        let mut resize = signal(SignalKind::window_change()).map_err(failed)?;
+        let mut hangup = signal(SignalKind::hangup()).map_err(failed)?;
+        let mut interrupt = signal(SignalKind::interrupt()).map_err(failed)?;
+        let mut terminate = signal(SignalKind::terminate()).map_err(failed)?;
+        drop(context);
+        let (stop, mut stopped) = oneshot::channel();
+        let view = Arc::clone(view);
+        let thread = thread::spawn(move || {
+            runtime.block_on(async {
+                loop {
+                    let number = tokio::select! {
+                        _ = &mut stopped => return,
+                        _ = resize.recv() => {
+                            view.outbox.push(wire::encode(&Control::Resize { size: terminal::size() }));
+                            view.display().draw_menu(view.key);
+                            continue;
+                        }
+                        _ = hangup.recv() => terminal::HANGUP,
+                        _ = interrupt.recv() => 2,
+                        _ = terminate.recv() => 15,
+                    };
+                    view.close(Viewed::Left(Some(number)));
+                }
+            });
+        });
+        Ok(Self {
+            stop: Some(stop),
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Signals {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}

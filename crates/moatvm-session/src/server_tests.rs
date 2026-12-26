@@ -1,0 +1,453 @@
+//! Sessions without a VM, seen from real terminals: the guest is the real `moat-init` server on this machine, and the
+//! session process and the commands are this test binary, started again.
+
+use std::io::Read;
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command};
+
+use rustix::process::{getegid, geteuid};
+
+use super::*;
+use crate::client::{self, Found, Running};
+use crate::keys::Key;
+use crate::pty::Pty;
+use crate::state::{self, SessionDir};
+use crate::view::Viewed;
+use crate::workspace::tests::{guest, guest_socket};
+
+/// The directory of a test, for the processes it starts.
+const STATE: &str = "MOAT_TEST_STATE";
+/// What the agent does: a shell script.
+const SCRIPT: &str = "MOAT_TEST_SCRIPT";
+
+const RUN: &str = "server::tests::run_process";
+const ATTACH: &str = "server::tests::attach_process";
+
+/// Moat's directory for one test, and what runs there.
+struct Setup {
+    state: PathBuf,
+    user: User,
+}
+
+impl Setup {
+    fn new(name: &str) -> Self {
+        let state = std::env::temp_dir().join(format!("moat-server-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        Self {
+            state,
+            user: User::current().expect("user"),
+        }
+    }
+
+    /// Runs a command of Moat on a terminal.
+    fn on(&self, pty: &Pty, test: &str, script: &str) -> Child {
+        let state = self.state.to_str().expect("a path");
+        pty.run(test, &[(STATE, state), (SCRIPT, script)])
+    }
+
+    /// Starts a session and waits until the agent has written `text`.
+    fn start(&self, pty: &mut Pty, script: &str, text: &str) -> Child {
+        let child = self.on(pty, RUN, script);
+        pty.wait_for(text);
+        child
+    }
+
+    fn session(&self) -> Running {
+        match client::find(&self.state, &self.user, None).expect("a session") {
+            Found::Running(session) => session,
+            Found::Ended { .. } => panic!("it has ended"),
+        }
+    }
+
+    fn wait_for(&self, what: &str, mut is: impl FnMut() -> bool) {
+        let until = Instant::now() + Duration::from_secs(30);
+        while !is() {
+            assert!(Instant::now() < until, "waiting until {what}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn wait_for_state(&self, state: State) {
+        self.wait_for(&format!("it is {state}"), || {
+            self.session().info().expect("info").state == state
+        });
+    }
+
+    fn wait_for_end(&self) {
+        self.wait_for("no session runs", || {
+            client::sessions(&self.state, &self.user).is_empty()
+        });
+    }
+
+    fn words(&self) -> String {
+        let logs = fs::read_dir(self.state.join("sessions")).expect("sessions").flatten();
+        let words = logs
+            .map(|entry| entry.path())
+            .find(|path| path.extension().is_some_and(|end| end == "txt"));
+        fs::read_to_string(words.expect("words")).expect("read")
+    }
+}
+
+impl Drop for Setup {
+    fn drop(&mut self) {
+        for session in client::sessions(&self.state, &self.user) {
+            let _ = session.open(Op::Stop);
+        }
+        if !thread::panicking() {
+            self.wait_for_end();
+        }
+        let _ = fs::remove_dir_all(&self.state);
+    }
+}
+
+fn from_env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+/// What `moat run` does, without a VM and without a repository.
+#[test]
+#[ignore = "not a test, but a process for one"]
+fn session_process() {
+    let Some(state) = from_env(STATE).map(PathBuf::from) else {
+        return;
+    };
+    let (server, script): (Server, String) = Server::background().expect("start");
+    let server = Arc::new(server);
+    let user = User::current().expect("user");
+    state::prepare(&state).expect("prepare");
+    let (dir, _log) = SessionDir::create(&state, &user).expect("create");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let signals = Signals::start(runtime.handle(), &[&dir.socket, &dir.work], Some(server.goodbye()));
+    let signals = signals.expect("signals");
+    let about = About {
+        name: dir.name.clone(),
+        agent: "test".to_owned(),
+        ..About::default()
+    };
+    server
+        .open(&dir.socket, dir.words(&user).expect("words"), &user, about)
+        .expect("open");
+    server.say("starting the VM");
+    if script == "never ready" {
+        thread::sleep(Duration::from_secs(60));
+    }
+    let guest = Arc::new(guest());
+    let exec = Exec {
+        args: ["sh", "-c", &script].map(str::to_owned).to_vec(),
+        user: format!("{}:{}", geteuid(), getegid()),
+        // An image can bring a lot.
+        env: [("LARGE".to_owned(), "x".repeat(100_000))].into(),
+        ..Exec::default()
+    };
+    server.connect(&exec, Arc::new(|| UnixStream::connect(guest_socket())));
+    let exit = server.run_agent(&guest, &exec, &signals).expect("run");
+    server.disconnect();
+    server.say("1 commit on the branch");
+    drop((signals, dir));
+    server.end(exit.code);
+}
+
+#[test]
+#[ignore = "not a test, but a process for one"]
+fn run_process() {
+    let Some(script) = from_env(SCRIPT) else { return };
+    let mut command = Command::new(std::env::current_exe().expect("this program"));
+    command.args(["--exact", "--ignored", "--nocapture", "server::tests::session_process"]);
+    println!("<{:?}>", client::start(command, Key::default(), script).expect("run"));
+}
+
+#[test]
+#[ignore = "not a test, but a process for one"]
+fn attach_process() {
+    let Some(state) = from_env(STATE).map(PathBuf::from) else {
+        return;
+    };
+    let user = User::current().expect("user");
+    match client::find(&state, &user, None).expect("find") {
+        Found::Running(session) => println!("<{:?}>", session.attach(Key::default()).expect("attach")),
+        Found::Ended { .. } => println!("<ended>"),
+    }
+}
+
+/// An agent that says what it gets, on a screen of its own.
+const ECHO: &str = r#"stty raw -echo; printf '\033[?1049h\033[?1003hready '
+    while :; do key=$(head -c 1 | od -An -tx1); printf 'key%s ' "$key"; if [ "$key" = " 78" ]; then exit 4; fi; done"#;
+
+#[test]
+fn a_session_goes_on_without_a_terminal_and_comes_back() {
+    let setup = Setup::new("detach");
+    let mut first = Pty::new(24, 80);
+    let mut run = setup.start(&mut first, ECHO, "ready");
+    first.type_in(b"a");
+    first.wait_for("key 61");
+    assert_eq!(setup.session().info().expect("info").state, State::Attached);
+
+    // The menu. The agent does not get what is typed there, and pasted text is no answer.
+    first.type_in(b"\x11");
+    first.wait_for("leave: the agent goes on");
+    first.type_in(b"dx");
+    thread::sleep(Duration::from_millis(200));
+    first.forget();
+    first.type_in(b"\x1b");
+    first.wait_for("key 61");
+    assert!(
+        first.seen.contains("\x1b[?1003h"),
+        "the modes are back: {:?}",
+        first.seen
+    );
+    // Once more it goes to the agent.
+    first.type_in(b"\x11");
+    first.wait_for("leave: the agent goes on");
+    first.type_in(b"\x11");
+    first.wait_for("key 11");
+    first.type_in(b"\x11");
+    thread::sleep(Duration::from_millis(200));
+    first.forget();
+    first.type_in(b"d");
+    first.wait_for("<Left(None)>");
+    assert!(first.seen.contains("Come back with: moat attach"), "{:?}", first.seen);
+    assert!(first.canonical(), "the terminal is as it was");
+    assert!(run.wait().expect("wait").success());
+    setup.wait_for_state(State::Detached);
+
+    let mut second = Pty::new(30, 100);
+    let mut attach = setup.on(&second, ATTACH, "");
+    second.wait_for("ready key 61 key 11");
+    assert!(second.seen.contains("\x1b[?1049h") && second.seen.contains("\x1b[?1003h"));
+    assert!(!second.seen.contains("key 64"), "d was for the menu: {:?}", second.seen);
+    second.type_in(b"x");
+    second.wait_for("1 commit on the branch");
+    second.wait_for("<Ended(4)>");
+    assert!(second.canonical());
+    assert!(attach.wait().expect("wait").success());
+    setup.wait_for_end();
+    assert!(setup.words().starts_with("starting the VM\n1 commit on the branch\n"));
+}
+
+#[test]
+fn the_agent_gets_the_size_of_the_terminal_that_shows_it() {
+    let setup = Setup::new("size");
+    let mut first = Pty::new(24, 80);
+    let script = "trap 'stty size' WINCH; stty size; while :; do sleep 0.05; printf .; done";
+    let mut run = setup.start(&mut first, script, "24 80");
+    first.resize(20, 70, &run);
+    first.wait_for("20 70");
+
+    // Another terminal takes it over.
+    let mut second = Pty::new(50, 132);
+    let mut attach = setup.on(&second, ATTACH, "");
+    second.wait_for("50 132");
+    assert!(
+        second.seen.contains("20 70"),
+        "what was there before: {:?}",
+        second.seen
+    );
+    first.wait_for("attached to another terminal");
+    first.wait_for("<Left(None)>");
+    assert!(first.canonical());
+    assert!(run.wait().expect("wait").success());
+    assert_eq!(setup.session().info().expect("info").state, State::Attached);
+
+    // Stopped from the menu.
+    second.type_in(b"\x11");
+    second.wait_for("stop the agent");
+    second.type_in(b"s");
+    second.wait_for("<Ended(143)>");
+    // What Moat says does not start in the middle of what the agent wrote last.
+    assert!(second.seen.contains("\r\n\x1b[!p"), "{:?}", second.seen);
+    assert!(attach.wait().expect("wait").success());
+}
+
+/// The window is closed, or the connection to another machine breaks.
+#[test]
+fn a_session_outlives_the_command_that_started_it() {
+    let setup = Setup::new("killed");
+    let mut pty = Pty::new(24, 80);
+    let script = r#"echo up; n=0; while :; do n=$((n+1)); echo "line $n"; sleep 0.01; done"#;
+    let mut run = setup.start(&mut pty, script, "line 3");
+    run.kill().expect("kill");
+    run.wait().expect("wait");
+    drop(pty);
+    setup.wait_for_state(State::Detached);
+
+    // The command for the user ends with the session, and says what has become of it.
+    let session = setup.session();
+    let stopped = session.stop().expect("stop");
+    assert_eq!(stopped, Viewed::Ended(143));
+    assert!(setup.words().contains("1 commit on the branch\n"));
+    let name = match client::find(&setup.state, &setup.user, Some(&session.name[..3])) {
+        Err(e) => panic!("{e}"),
+        Ok(Found::Running(_)) => panic!("it has ended"),
+        Ok(Found::Ended { name, words }) => {
+            // The process of a test still writes there when the session is over.
+            assert!(words.contains("1 commit on the branch\n"), "{words}");
+            assert!(setup.words().starts_with(&words));
+            name
+        }
+    };
+    assert_eq!(name, session.name);
+    assert!(client::find(&setup.state, &setup.user, Some(&format!("moat/{name}"))).is_ok());
+    for (wanted, why) in [(None, "no session is running"), (Some("zz"), "there is no session zz")] {
+        let err = client::find(&setup.state, &setup.user, wanted)
+            .expect_err("none")
+            .to_string();
+        assert!(err.contains(why), "{err}");
+    }
+}
+
+#[test]
+fn a_terminal_that_goes_away_during_the_start_ends_the_session() {
+    let setup = Setup::new("early");
+    let mut pty = Pty::new(24, 80);
+    let mut run = setup.start(&mut pty, "never ready", "starting the VM");
+    assert_eq!(setup.session().info().expect("info").state, State::Starting);
+    assert!(
+        setup
+            .session()
+            .exec(Vec::new())
+            .expect_err("too early")
+            .to_string()
+            .contains("starting")
+    );
+    run.kill().expect("kill");
+    run.wait().expect("wait");
+    setup.wait_for_end();
+    assert_eq!(fs::read_dir(state::sockets(&setup.state)).expect("run").count(), 0);
+}
+
+#[test]
+fn a_session_can_be_stopped_while_it_starts() {
+    let setup = Setup::new("stop-early");
+    let mut pty = Pty::new(24, 80);
+    let mut run = setup.start(&mut pty, "never ready", "starting the VM");
+    assert_eq!(setup.session().stop().expect("stop"), Viewed::Ended(143));
+    pty.wait_for("<Ended(143)>");
+    assert!(run.wait().expect("wait").success());
+    assert!(setup.words().contains("ended by a signal"));
+}
+
+/// For example one behind a connection that hangs.
+#[test]
+fn a_terminal_that_takes_nothing_does_not_hold_up_the_agent() {
+    let setup = Setup::new("stuck");
+    let mut pty = Pty::new(24, 80);
+    let done = setup.state.join("done");
+    let script = format!(
+        "echo up; head -c 5000000 /dev/zero | tr '\\0' x; touch {}; sleep 60",
+        done.display()
+    );
+    let mut run = setup.start(&mut pty, &script, "up");
+    // Nobody reads the terminal from here on.
+    setup.wait_for("the agent is through", || done.exists());
+    setup.wait_for_state(State::Detached);
+    run.kill().expect("kill");
+    run.wait().expect("wait");
+}
+
+/// An agent that reads nothing must not keep the user from leaving.
+#[test]
+fn an_agent_that_takes_nothing_does_not_hold_up_the_terminal() {
+    let setup = Setup::new("deaf");
+    let mut pty = Pty::new(24, 80);
+    let mut run = setup.start(&mut pty, "stty raw -echo; echo up; sleep 60", "up");
+    for _ in 0..600 {
+        pty.type_in(&[b'x'; 4096]);
+    }
+    pty.type_in(b"\x11");
+    pty.wait_for("leave: the agent goes on");
+    pty.forget();
+    pty.type_in(b"\x1b");
+    pty.wait_for("up");
+    pty.forget();
+    pty.type_in(b"\x11");
+    pty.wait_for("stop the agent");
+    pty.type_in(b"s");
+    pty.wait_for("<Ended(143)>");
+    assert!(run.wait().expect("wait").success());
+}
+
+#[test]
+fn programs_run_next_to_the_agent() {
+    // An address of a socket has only room for a short path.
+    let setup = Setup::new(&format!("exec{}", "-long".repeat(30)));
+    let mut pty = Pty::new(24, 80);
+    let mut run = setup.start(&mut pty, "echo up; sleep 60", "up");
+    let session = setup.session();
+    let command = |script: &str| ["sh", "-c", script].map(str::to_owned).to_vec();
+    assert_eq!(session.exec(command("exit 7")).expect("exec").code, 7);
+    // The agent has not noticed.
+    assert_eq!(session.info().expect("info").state, State::Attached);
+    pty.type_in(b"\x11");
+    pty.wait_for("leave");
+    pty.type_in(b"s");
+    pty.wait_for("<Ended(143)>");
+    assert!(run.wait().expect("wait").success());
+}
+
+/// The socket belongs to the user. Others do not get in, not even if its mode were wrong for a moment, and the user can
+/// send anything without harm to the session.
+#[test]
+fn only_the_user_gets_in_and_nonsense_does_no_harm() {
+    let setup = Setup::new("others");
+    let mut pty = Pty::new(24, 80);
+    let mut run = setup.start(&mut pty, "echo up; sleep 60", "up");
+    let path = state::sockets(&setup.state).join(&setup.session().name);
+    assert_eq!(
+        fs::metadata(&path).expect("metadata").permissions().mode() & 0o777,
+        0o600
+    );
+
+    let ask = |bytes: &[u8]| {
+        let mut stream = UnixStream::connect(&path).expect("connect");
+        stream.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        let _ = stream.write_all(bytes);
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        let mut answer = Vec::new();
+        let _ = stream.read_to_end(&mut answer);
+        String::from_utf8_lossy(&answer).into_owned()
+    };
+    let raw = |json: &str| {
+        let mut out = Vec::new();
+        frame::write(&mut out, Kind::Request, json.as_bytes()).expect("write");
+        out
+    };
+    let info = raw(r#"{"version":1,"op":"info"}"#);
+    assert!(ask(&info).contains(r#""state":"attached""#));
+    assert!(ask(&raw(r#"{"version":2,"op":"fly"}"#)).contains("another version"));
+    for nonsense in [
+        raw(r#"{"version":1,"op":"fly"}"#),
+        raw("{"),
+        vec![0xff; 100],
+        vec![1, 0xff, 0xff, 0xff, 0xff],
+        Vec::new(),
+    ] {
+        assert_eq!(ask(&nonsense), "");
+    }
+    // Attached, but then something that is no control message.
+    let attach = raw(r#"{"version":1,"op":"attach","size":{"rows":0,"cols":65535}}"#);
+    let mut stream = UnixStream::connect(&path).expect("connect");
+    stream.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+    stream.write_all(&attach).expect("write");
+    let started = frame::receive::<Event>(&stream).expect("an answer");
+    assert!(matches!(started, Event::Started { .. }), "{started:?}");
+    stream.write_all(&raw(r#"{"control":"fly"}"#)).expect("write");
+    let _ = stream.read_to_end(&mut Vec::new());
+    setup.wait_for_state(State::Detached);
+    assert!(run.wait().expect("wait").success(), "it was displaced");
+
+    if geteuid().is_root() {
+        fs::set_permissions(&path, Permissions::from_mode(0o666)).expect("chmod");
+        let connected = Command::new("python3")
+            .args(["-c", "import socket, sys\ns = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])\ntry: s.send(sys.stdin.buffer.read()); print(len(s.recv(100)))\nexcept ConnectionError: print(0)"])
+            .arg(&path)
+            .stdin({
+                let (mut writer, reader) = UnixStream::pair().expect("pair");
+                writer.write_all(&info).expect("write");
+                std::os::fd::OwnedFd::from(reader)
+            })
+            .uid(65534)
+            .output()
+            .expect("python3");
+        assert_eq!(String::from_utf8_lossy(&connected.stdout).trim(), "0", "{connected:?}");
+    }
+}

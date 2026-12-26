@@ -8,13 +8,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use moatvm_dns::Resolver;
 use moatvm_log::{Event, Log};
 use moatvm_policy::{Mode, Policy};
 use moatvm_proto::host::{Dial, Guest};
-use moatvm_proto::{Exec, Exit};
+use moatvm_proto::{Exec, Exit, PORT};
 use moatvm_proxy::Proxy;
 use moatvm_rootfs::{Reference, Store, StoreConfig};
 use moatvm_vm::{Denials, HOST_ADDRESS, Host, HostConfig, NewVm, Vm, VmSpec};
@@ -22,6 +22,7 @@ use rustix::process::{Resource, getrlimit, setrlimit};
 use tokio::runtime::Runtime;
 
 use crate::agent::Agent;
+use crate::server::{About, Server};
 use crate::signals::Signals;
 use crate::state::{self, SessionDir};
 use crate::workspace::{self, GUEST_DIR, Imported, Repository};
@@ -33,6 +34,8 @@ const MAX_LOG: u64 = 1 << 30;
 const BOOT: Duration = Duration::from_secs(30);
 /// How often the thread that logs denials looks whether the session has ended.
 const DENIALS_PAUSE: Duration = Duration::from_millis(200);
+/// How long a command that uses the VM right now can hold up its end. Requests to the guest take at most 10 s.
+const LAST_USE: Duration = Duration::from_secs(15);
 /// Every connection of the guest is two files here, and there can be some thousands.
 const OPEN_FILES: u64 = 65_536;
 
@@ -87,9 +90,19 @@ impl Dial for Dialer {
     }
 }
 
+/// The way into the VM for others. Dropping it closes it, because an open one keeps the VM alive.
+struct Door(Arc<Server>);
+
+impl Drop for Door {
+    fn drop(&mut self) {
+        self.0.disconnect();
+    }
+}
+
 /// A running VM with everything the agent needs. The fields are dropped from top to bottom: first the VM ends, then
 /// what it could reach.
 pub struct Session {
+    server: Door,
     guest: Arc<Guest<Dialer>>,
     vm: Arc<Vm>,
     denials: DenialLog,
@@ -105,7 +118,8 @@ pub struct Session {
 
 impl Session {
     /// Starts the VM, puts a clone of the repository into it and prepares the agent. `progress` is told what takes time.
-    pub fn start(machine: &Machine, spec: Spec, progress: &dyn Fn(&str)) -> Result<Self> {
+    /// `server` lets others in as soon as the session has a name.
+    pub fn start(machine: &Machine, spec: Spec, server: &Arc<Server>, progress: &dyn Fn(&str)) -> Result<Self> {
         let Spec {
             image,
             agent,
@@ -132,7 +146,16 @@ impl Session {
             .enable_all()
             .build()
             .map_err(|e| Error::io("start the runtime", e))?;
-        let signals = Signals::start(runtime.handle(), &dir.work)?;
+        let signals = Signals::start(runtime.handle(), &[&dir.socket, &dir.work], Some(server.goodbye()))?;
+        let about = About {
+            name: dir.name.clone(),
+            agent: agent.name.to_owned(),
+            repository: repository.root().to_owned(),
+            base: repository.base().to_owned(),
+            object_format: repository.object_format().to_owned(),
+            exec: Exec::default(),
+        };
+        server.open(&dir.socket, dir.words(repository.user())?, repository.user(), about)?;
 
         progress("preparing the image (the first time this takes some minutes)");
         let image = Store::open(StoreConfig::new(machine.state.join("images"), part("moat-init")))?.get(&image)?;
@@ -185,6 +208,7 @@ impl Session {
             runtime,
             log,
             dir,
+            server: Door(Arc::clone(server)),
             repository,
             exit: None,
         };
@@ -202,6 +226,8 @@ impl Session {
             let args: Vec<_> = args.iter().map(String::as_str).collect();
             workspace::prepare(&session.guest, &session.exec, script, &args)?;
         }
+        let vm = Arc::clone(&session.vm);
+        server.connect(&session.exec, Arc::new(move || vm.connect(PORT)));
         Ok(session)
     }
 
@@ -215,18 +241,21 @@ impl Session {
         &self.dir.log
     }
 
-    /// Runs the agent until it ends, on the terminal and the streams of this process.
+    /// Runs the agent until it ends: on the terminal of the [`Server`] if it has one, or else on the terminal and the
+    /// streams of this process.
     pub fn run(&mut self) -> Result<Exit> {
-        let mut exec = self.exec.clone();
-        if terminal::interactive() {
-            exec.tty = Some(terminal::size());
-            for name in ["TERM", "COLORTERM"] {
-                if let Ok(value) = std::env::var(name) {
-                    exec.env.insert(name.to_owned(), value);
-                }
+        let server = &self.server.0;
+        let exit = if server.has_terminal() {
+            server.run_agent(&self.guest, &self.exec, &self.signals)?
+        } else {
+            server.runs();
+            let mut exec = self.exec.clone();
+            if terminal::interactive() {
+                exec.tty = Some(terminal::size());
+                exec.env.extend(terminal::environment());
             }
-        }
-        let exit = terminal::attach(&self.guest, &exec, &self.signals)?;
+            terminal::attach(&self.guest, &exec, &self.signals)?
+        };
         self.exit = Some(exit);
         Ok(exit)
     }
@@ -242,11 +271,13 @@ impl Session {
             signals,
             log,
             dir,
+            server,
             repository,
             exec,
             exit,
         } = self;
         signals.unwatch();
+        drop(server);
         let branch = format!("moat/{}", dir.name);
         let user = repository.user();
 
@@ -264,7 +295,7 @@ impl Session {
         // The guest is not needed any more, so it is gone before anybody looks at what it sent.
         let counters = vm.counters();
         drop(guest);
-        let ended = Arc::into_inner(vm).map_or(Ok(()), Vm::kill);
+        let ended = last(vm).map_or(Ok(()), Vm::kill);
         denials.stop();
 
         let mut left_behind = Vec::new();
@@ -303,6 +334,19 @@ impl Session {
         };
         ended?;
         Ok(outcome)
+    }
+}
+
+/// Waits until nobody else uses this any more. Then it is dropped here and not somewhere else at some time.
+fn last<T>(mut shared: Arc<T>) -> Option<T> {
+    let until = Instant::now() + LAST_USE;
+    loop {
+        match Arc::try_unwrap(shared) {
+            Ok(inner) => return Some(inner),
+            Err(_) if Instant::now() > until => return None,
+            Err(again) => shared = again,
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 

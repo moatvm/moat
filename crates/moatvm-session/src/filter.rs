@@ -5,6 +5,8 @@
 //! filter takes every sequence apart and writes only those it knows, whole, so the terminal cannot understand them in
 //! another way than it did.
 
+use crate::modes::Modes;
+
 /// The longest control sequence. Those that draw are far shorter.
 const MAX_CSI: usize = 128;
 /// How much of a title is shown, in bytes.
@@ -23,14 +25,14 @@ const ANSI_MODES: [&[u8]; 2] = [b"4", b"20"];
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
 
-/// Takes the output of one program, in pieces of any size.
+/// Takes the output of one program, in pieces of any size. What comes out is made of whole characters and sequences.
 #[derive(Debug, Default)]
 pub struct Filter {
     state: State,
     /// The sequence or the character so far, without its start.
     pending: Vec<u8>,
-    /// Whether the program has switched to the alternate screen.
-    alternate: bool,
+    /// What the program has switched on.
+    pub(crate) modes: Modes,
     /// Whether the program has no terminal and only prints on this one: see [`Filter::text`].
     text: bool,
     /// Whether text can have a color now.
@@ -81,8 +83,9 @@ impl Filter {
             }
             return;
         }
-        if std::mem::take(&mut self.alternate) {
-            out.extend_from_slice(b"\x1b[?1049l");
+        if std::mem::take(&mut self.modes).alternate {
+            // Each screen can have keyboard flags of its own.
+            out.extend_from_slice(b"\x1b[<99u\x1b[=0u\x1b[?1049l");
         }
         // A soft reset, which not every terminal knows. Margins and origin mode: they move the cursor, so it is saved
         // around them. Then keys, mouse, focus, paste and synchronized output, colors, the character set, the cursor.
@@ -164,10 +167,10 @@ impl Filter {
                 return;
             }
             self.pending = [mark, &modes.join(&b';')].concat();
-            self.note_screen(last);
         } else if !draws(&self.pending, last) {
             return;
         }
+        self.modes.control(&self.pending, last);
         out.extend_from_slice(b"\x1b[");
         out.extend_from_slice(&self.pending);
         out.push(last);
@@ -230,6 +233,9 @@ impl Filter {
                     _ => false,
                 };
                 if known {
+                    if self.pending.is_empty() {
+                        self.modes.escape(byte);
+                    }
                     out.push(ESC);
                     out.extend_from_slice(&self.pending);
                     out.push(byte);
@@ -250,21 +256,12 @@ impl Filter {
                 .chars()
                 .filter(|c| !c.is_control())
                 .collect();
+            self.modes.title(&title);
             out.extend_from_slice(b"\x1b]2;");
             out.extend_from_slice(title.as_bytes());
             out.push(BEL);
         }
         self.enter(State::Ground);
-    }
-
-    fn note_screen(&mut self, last: u8) {
-        if let (Some(modes), b'h' | b'l') = (self.pending.strip_prefix(b"?"), last)
-            && modes
-                .split(|&b| b == b';')
-                .any(|mode| matches!(mode, b"47" | b"1047" | b"1049"))
-        {
-            self.alternate = last == b'h';
-        }
     }
 }
 
@@ -445,7 +442,8 @@ mod tests {
             filter.push(input.as_bytes(), &mut out);
             out.clear();
             filter.reset(&mut out);
-            assert_eq!(out.starts_with(b"\x1b[?1049l"), left, "{input:?}");
+            let text = String::from_utf8(out).expect("text");
+            assert_eq!(text.contains("\x1b[?1049l"), left, "{input:?}");
         }
     }
 

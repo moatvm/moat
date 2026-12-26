@@ -50,6 +50,8 @@ impl Access {
 /// A program for a session, with everything it needs.
 #[derive(Clone, Debug)]
 pub struct Agent {
+    /// What the user calls it.
+    pub name: &'static str,
     /// The program and its arguments.
     pub command: Vec<String>,
     /// Added to the environment of the image.
@@ -92,6 +94,7 @@ impl Agent {
             }
         }
         Ok(Self {
+            name: "claude",
             command: std::iter::once("claude".to_owned()).chain(args).collect(),
             env,
             secrets,

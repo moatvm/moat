@@ -13,13 +13,16 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep_until};
 
-use crate::{Error, Result, terminal, workspace};
+use crate::{Error, Result, terminal, user, workspace};
 
 /// How long the agent may take to end after it was asked to.
 const GRACE: Duration = Duration::from_secs(10);
 /// How long the guest may take to say that the agent has ended, after it was told to kill it. A guest that is out of
 /// memory needs a while.
 const LAST_GRACE: Duration = Duration::from_secs(30);
+/// The exit code that others get to know if the user gives up the agent's work. It is not the agent's: Moat has failed.
+const GIVEN_UP: u8 = 125;
+const SIGHUP: u32 = 1;
 const SIGINT: u8 = 2;
 const SIGKILL: u8 = 9;
 const SIGTERM: u8 = 15;
@@ -31,10 +34,14 @@ pub(crate) struct Signals {
     thread: Option<JoinHandle<()>>,
 }
 
+pub(crate) type Goodbye = Box<dyn Fn(u8) + Send + Sync>;
+
 struct Shared {
     phase: Mutex<Phase>,
     /// What has to be removed if this process ends at once. The VM's watchdog takes care of the rest.
-    cleanup: PathBuf,
+    cleanup: Vec<PathBuf>,
+    /// Called before that, with the exit code or [`GIVEN_UP`].
+    goodbye: Option<Goodbye>,
     /// [`GRACE`] and [`LAST_GRACE`], except in tests.
     graces: (Duration, Duration),
     /// Whether the connection to the agent was closed because the guest did not say that it has ended.
@@ -59,22 +66,34 @@ enum Action {
 }
 
 impl Signals {
-    pub fn start(runtime: &Handle, cleanup: &Path) -> Result<Self> {
-        Self::start_with(runtime, cleanup, (GRACE, LAST_GRACE))
+    /// If a signal ends this process at once, `cleanup` is removed and `goodbye` called before.
+    pub fn start(runtime: &Handle, cleanup: &[&Path], goodbye: Option<Goodbye>) -> Result<Self> {
+        Self::start_with(runtime, cleanup, goodbye, (GRACE, LAST_GRACE))
     }
 
-    pub(crate) fn start_with(runtime: &Handle, cleanup: &Path, graces: (Duration, Duration)) -> Result<Self> {
+    pub(crate) fn start_with(
+        runtime: &Handle,
+        cleanup: &[&Path],
+        goodbye: Option<Goodbye>,
+        graces: (Duration, Duration),
+    ) -> Result<Self> {
         let _context = runtime.enter();
         let on = |kind| signal(kind).map_err(|e| Error::io("receive signals", e));
         let (interrupt, terminate, hangup, resize) = (
             on(SignalKind::interrupt())?,
             on(SignalKind::terminate())?,
-            on(SignalKind::hangup())?,
+            // `nohup` wants it to be ignored.
+            if ignored(SIGHUP) {
+                None
+            } else {
+                Some(on(SignalKind::hangup())?)
+            },
             on(SignalKind::window_change())?,
         );
         let shared = Arc::new(Shared {
             phase: Mutex::new(Phase::Starting),
-            cleanup: cleanup.to_owned(),
+            cleanup: cleanup.iter().map(|&path| path.to_owned()).collect(),
+            goodbye,
             graces,
             gave_up: AtomicBool::new(false),
         });
@@ -116,6 +135,30 @@ impl Signals {
     }
 }
 
+async fn receive(signal: &mut Option<Signal>) {
+    match signal {
+        Some(signal) => {
+            signal.recv().await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// Whether whoever has started this process wants it to ignore the signal.
+#[cfg(target_os = "linux")]
+fn ignored(number: u32) -> bool {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let mask = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
+    mask.and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+        .is_some_and(|mask| mask & (1 << (number - 1)) != 0)
+}
+
+/// There are no sessions on other systems so far.
+#[cfg(not(target_os = "linux"))]
+fn ignored(_: u32) -> bool {
+    false
+}
+
 impl Drop for Signals {
     fn drop(&mut self) {
         drop(self.stop.take());
@@ -134,7 +177,7 @@ impl Shared {
         &self,
         mut interrupt: Signal,
         mut terminate: Signal,
-        mut hangup: Signal,
+        mut hangup: Option<Signal>,
         mut resize: Signal,
         mut stopped: oneshot::Receiver<()>,
     ) {
@@ -147,7 +190,7 @@ impl Shared {
                 _ = resize.recv() => self.act(Action::Resize),
                 _ = interrupt.recv() => self.act(Action::Send(SIGINT)),
                 _ = terminate.recv() => self.end(&mut next),
-                _ = hangup.recv() => self.end(&mut next),
+                () = receive(&mut hangup) => self.end(&mut next),
                 () = sleep_until(deadline), if next.is_some() => {
                     next = None;
                     if !matches!(*self.phase.lock().unwrap_or_else(PoisonError::into_inner), Phase::Agent(_)) {
@@ -185,7 +228,79 @@ impl Shared {
             }
             (_, Action::Send(number)) => *number,
         };
-        workspace::remove(&self.cleanup);
-        std::process::exit(128 + i32::from(number));
+        let given_up = matches!(*phase, Phase::Finishing { .. });
+        user::stop_programs();
+        for path in &self.cleanup {
+            workspace::remove(path);
+        }
+        let code = 128 + number;
+        if let Some(goodbye) = &self.goodbye {
+            goodbye(if given_up { GIVEN_UP } else { code });
+        }
+        std::process::exit(i32::from(code));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::io::{BufRead, BufReader, Read};
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Command, Stdio};
+
+    use rustix::process::{Pid, Signal, kill_process};
+
+    use super::*;
+
+    const PHASE: &str = "MOAT_TEST_PHASE";
+
+    #[test]
+    #[ignore = "not a test, but a process for one"]
+    fn signals_process() {
+        let Ok(phase) = std::env::var(PHASE) else { return };
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let goodbye: Goodbye = Box::new(|code| println!("<{code}>"));
+        let signals = Signals::start(runtime.handle(), &[], Some(goodbye)).expect("signals");
+        if phase == "finishing" {
+            signals.unwatch();
+        }
+        println!("\nready");
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    #[test]
+    fn what_a_signal_means_depends_on_the_phase() {
+        // The phase, the signals, the exit code and what others get to know.
+        for (phase, signals, code, told) in [
+            ("starting", [None, Some(Signal::TERM)], 143, "<143>"),
+            ("finishing", [Some(Signal::INT), Some(Signal::INT)], 130, "<125>"),
+            // Ignored, as with nohup.
+            ("starting", [Some(Signal::HUP), Some(Signal::TERM)], 143, "<143>"),
+        ] {
+            let mut process = Command::new("sh")
+                .args(["-c", r#"trap "" HUP; exec "$@""#, "sh"])
+                .arg(std::env::current_exe().expect("this program"))
+                .args(["--exact", "--ignored", "--nocapture", "signals::tests::signals_process"])
+                .env(PHASE, phase)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("start");
+            let mut said = BufReader::new(process.stdout.take().expect("stdout"));
+            let mut line = String::new();
+            while line != "ready\n" {
+                line.clear();
+                assert!(said.read_line(&mut line).expect("read") > 0, "{phase}: it has ended");
+            }
+            for signal in signals.into_iter().flatten() {
+                kill_process(Pid::from_child(&process), signal).expect("kill");
+                // Two at once would be one.
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            let mut rest = String::new();
+            said.read_to_string(&mut rest).expect("read");
+            let status = process.wait().expect("wait");
+            assert_eq!((status.code(), status.signal()), (Some(code), None), "{phase}");
+            assert!(rest.contains(told), "{phase}: {rest}");
+        }
     }
 }

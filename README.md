@@ -37,11 +37,14 @@ On Linux on x86_64 with KVM, nftables, iproute2, e2fsprogs, and Docker or Podman
 ```bash
 make dist           # target/dist: moat, Firecracker, the guest kernel and the image with Claude Code
 cd ~/my-project
-sudo --preserve-env=ANTHROPIC_API_KEY ~/moat/target/dist/bin/moat run claude --policy npm,github-read
+sudo -E ~/moat/target/dist/bin/moat run claude --policy npm,github-read
 ```
 
 Claude Code starts on a clone of the repository, and its commits come back as the branch `moat/<session>`. How that
 works is in [docs/run.md](docs/run.md).
+
+Ctrl-Q and then `d` leaves Claude Code running, as does closing the window; `moat attach` shows it again
+([docs/attach.md](docs/attach.md)).
 
 ## Platforms
 

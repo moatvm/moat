@@ -1,6 +1,8 @@
 //! The person at this machine, who owns the repository. Moat runs as root in phase 1; what it does with the user's
 //! files it does as the user.
 
+#[cfg(target_os = "linux")]
+use std::ffi::CString;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -8,13 +10,21 @@ use std::os::unix::fs::{chown, fchown};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use moatvm_proto::printable;
 use nix::unistd::Uid;
-use rustix::process::{Pid, Signal, kill_process_group};
+#[cfg(target_os = "linux")]
+use nix::unistd::{Gid, initgroups, setgid, setgroups, setuid};
+use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
 
 use crate::Error;
+
+/// The process groups of the programs that [`output`] runs, and whether [`stop_programs`] has ended that.
+static RUNNING: Mutex<(Vec<Pid>, bool)> = Mutex::new((Vec::new(), false));
+/// How long programs may take to clean up when they are stopped.
+const STOPPING: Duration = Duration::from_secs(2);
 
 /// How much of what a program writes is kept. Everything we ask Git for is short.
 const MAX_OUTPUT: u64 = 1 << 20;
@@ -41,6 +51,25 @@ impl User {
             switch_to,
             home: entry.map_or_else(|| PathBuf::from("/"), |entry| entry.dir),
         })
+    }
+
+    /// Gives up root for good if this process has it only on behalf of the user.
+    pub fn without_root(self) -> Result<Self, Error> {
+        if let Some((uid, gid)) = self.switch_to {
+            become_user(uid, gid).map_err(|e| Error::io("go on without root", e.into()))?;
+        }
+        Ok(Self {
+            switch_to: None,
+            ..self
+        })
+    }
+
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    pub fn uid(&self) -> u32 {
+        self.switch_to.map_or_else(|| Uid::effective().as_raw(), |(uid, _)| uid)
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -94,16 +123,35 @@ impl User {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn become_user(uid: u32, gid: u32) -> nix::Result<()> {
+    let (uid, gid) = (Uid::from_raw(uid), Gid::from_raw(gid));
+    let entry = nix::unistd::User::from_uid(uid)?;
+    match entry.and_then(|entry| CString::new(entry.name).ok()) {
+        Some(name) => initgroups(&name, gid)?,
+        None => setgroups(&[])?,
+    }
+    setgid(gid)?;
+    setuid(uid)
+}
+
+/// There are no sessions on other systems so far.
+#[cfg(not(target_os = "linux"))]
+fn become_user(_: u32, _: u32) -> nix::Result<()> {
+    Err(nix::errno::Errno::ENOTSUP)
+}
+
 /// Runs a program and returns what it printed. After `limit` it is killed, with everything it started.
 ///
 /// Its error messages can quote what the guest wrote, so they are escaped.
 pub fn output(command: &mut Command, limit: Duration) -> Result<String, String> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    let mut running = running();
     let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
         .spawn()
         .map_err(|e| format!("{}: {e}", command.get_program().display()))?;
+    running.0.extend(group(&child));
+    drop(running);
     let (stdout, stderr) = (collect(child.stdout.take()), collect(child.stderr.take()));
     let status = wait(&mut child, limit);
     let text = |thread: std::thread::JoinHandle<Vec<u8>>| {
@@ -130,17 +178,56 @@ fn collect(from: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<
     })
 }
 
+/// Waits forever if [`stop_programs`] was called: this process is about to end, and nobody should act on a program that
+/// was stopped half way.
+fn running() -> MutexGuard<'static, (Vec<Pid>, bool)> {
+    loop {
+        let running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        if !running.1 {
+            return running;
+        }
+        drop(running);
+        std::thread::sleep(STOPPING);
+    }
+}
+
+fn group(child: &Child) -> Option<Pid> {
+    Pid::from_raw(child.id().cast_signed())
+}
+
+/// Ends the programs that [`output`] runs, with everything they started, and lets no new ones start. This is for a
+/// process that ends: whoever waits for [`output`] waits until then.
+pub fn stop_programs() {
+    let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+    running.1 = true;
+    let groups = std::mem::take(&mut running.0);
+    drop(running);
+    // Git removes most of its temporary files when it is asked to end.
+    for signal in [Signal::TERM, Signal::KILL] {
+        for &group in &groups {
+            let _ = kill_process_group(group, signal);
+        }
+        let until = Instant::now() + STOPPING;
+        while groups.iter().any(|&group| test_kill_process_group(group).is_ok()) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
 fn wait(child: &mut Child, limit: Duration) -> io::Result<Option<std::process::ExitStatus>> {
     let until = Instant::now() + limit;
+    let group = group(child);
     loop {
         if let Some(status) = child.try_wait()? {
+            running().0.retain(|&other| Some(other) != group);
             return Ok(Some(status));
         }
         if Instant::now() >= until {
-            if let Some(group) = Pid::from_raw(child.id().cast_signed()) {
+            if let Some(group) = group {
                 let _ = kill_process_group(group, Signal::KILL);
             }
             child.wait()?;
+            running().0.retain(|&other| Some(other) != group);
             return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -185,5 +272,77 @@ mod tests {
         assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
         let env = output(&mut sh("env"), Duration::from_secs(20)).expect("env");
         assert!(!env.contains("CARGO_MANIFEST_DIR"), "{env}");
+    }
+
+    /// Runs in a process of its own, because nothing starts there any more.
+    #[test]
+    #[ignore = "not a test, but a process for one"]
+    fn stop_programs_process() {
+        let Ok(file) = std::env::var("MOAT_TEST_FILE") else {
+            return;
+        };
+        // As Git with a program of its own.
+        let script =
+            format!("(trap 'sleep 0.3; rm {file}; exit' TERM; touch {file}; while :; do sleep 0.05; done) & wait");
+        std::thread::spawn(move || {
+            let result = output(&mut sh(&script), Duration::from_secs(60));
+            println!("went on with {result:?}");
+        });
+        while !Path::new(&file).exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        stop_programs();
+        println!("<{}>", Path::new(&file).exists());
+    }
+
+    #[test]
+    fn programs_are_stopped_before_this_one_ends() {
+        let file = std::env::temp_dir().join(format!("moat-stop-{}", std::process::id()));
+        let mut process = Command::new(std::env::current_exe().expect("this program"));
+        process
+            .args([
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "user::tests::stop_programs_process",
+            ])
+            .env("MOAT_TEST_FILE", &file);
+        let said = output(&mut process, Duration::from_secs(20)).expect("run");
+        assert!(said.contains("<false>") && !said.contains("went on"), "{said}");
+    }
+
+    /// Runs in a process of its own, because it is for good.
+    #[test]
+    #[ignore = "not a test, but a process for one"]
+    #[cfg(target_os = "linux")]
+    fn without_root_process() {
+        if std::env::var_os("SUDO_UID").is_none() {
+            return;
+        }
+        let user = User::current().expect("user").without_root().expect("without root");
+        assert_eq!((user.uid(), user.switch_to), (65534, None));
+        assert!(File::open("/proc/1/environ").is_err());
+        assert!(nix::unistd::setuid(Uid::from_raw(0)).is_err(), "there is no way back");
+        let groups = output(user.command("id").arg("-G"), Duration::from_secs(20));
+        println!("<{groups:?}>");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn root_is_given_up() {
+        if !Uid::effective().is_root() {
+            return;
+        }
+        let mut process = Command::new(std::env::current_exe().expect("this program"));
+        process
+            .args([
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "user::tests::without_root_process",
+            ])
+            .envs([("SUDO_UID", "65534"), ("SUDO_GID", "65534")]);
+        let said = output(&mut process, Duration::from_secs(20)).expect("run");
+        assert!(said.contains(r#"<Ok("65534\n")>"#), "{said}");
     }
 }

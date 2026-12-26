@@ -6,12 +6,22 @@
 //! is in `docs/run.md`.
 
 pub mod agent;
+pub mod client;
 mod filter;
+mod keys;
+mod modes;
+mod outbox;
+#[cfg(all(test, target_os = "linux"))]
+mod pty;
+mod screen;
+mod server;
 mod session;
 mod signals;
 mod state;
 mod terminal;
 mod user;
+mod view;
+mod wire;
 mod workspace;
 
 use std::fmt;
@@ -19,9 +29,14 @@ use std::io;
 
 pub use agent::Agent;
 pub use filter::Filter;
+pub use keys::Key;
+pub use moatvm_proto::printable;
+pub use server::Server;
 pub use session::{Machine, Outcome, Session, Spec};
 pub use terminal::interactive;
 pub use user::User;
+pub use view::Viewed;
+pub use wire::{Info, State};
 pub use workspace::{GUEST_DIR, Imported, Repository};
 
 /// The result of everything in this crate.
@@ -42,6 +57,8 @@ pub enum Error {
     Workspace(String),
     /// The guest did not do what it should.
     Guest(String),
+    /// Another session, which this process does not run.
+    Session(String),
     Image(moatvm_rootfs::Error),
     Vm(moatvm_vm::Error),
     Proxy(moatvm_proxy::Error),
@@ -60,7 +77,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io { what, source } => write!(f, "{what}: {source}"),
-            Self::Invalid(what) | Self::Workspace(what) | Self::Guest(what) => f.write_str(what),
+            Self::Invalid(what) | Self::Workspace(what) | Self::Guest(what) | Self::Session(what) => f.write_str(what),
             Self::Image(err) => err.fmt(f),
             Self::Vm(err) => err.fmt(f),
             Self::Proxy(err) => err.fmt(f),
@@ -72,7 +89,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io { source, .. } => Some(source),
-            Self::Invalid(_) | Self::Workspace(_) | Self::Guest(_) => None,
+            Self::Invalid(_) | Self::Workspace(_) | Self::Guest(_) | Self::Session(_) => None,
             Self::Image(err) => Some(err),
             Self::Vm(err) => Some(err),
             Self::Proxy(err) => Some(err),
