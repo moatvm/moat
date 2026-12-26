@@ -142,8 +142,10 @@ fn enter<T: Send>(name: &str, f: impl FnOnce() -> T + Send) -> T {
 }
 
 /// The services that [`SERVICES`] stands in for.
-const SERVICE_NAMES: [&str; 7] = [
+const SERVICE_NAMES: [&str; 9] = [
     "api.anthropic.com",
+    "api.openai.com",
+    "raw.githubusercontent.com",
     "registry.npmjs.org",
     "github.com",
     "api.github.com",

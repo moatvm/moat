@@ -1,8 +1,9 @@
 # Sessions and `moat run`
 
 `moat run claude` starts Claude Code in a microVM of its own, on a clone of the current repository, and brings its
-commits back as a branch. The crate [`moatvm-session`](../crates/moatvm-session) joins the parts: [VM](vm.md),
-[init](init.md), [resolver](dns.md), [proxy](proxy.md) and [log](log.md). The command in
+commits back as a branch. Codex, a shell or any other program run the same way ([agents.md](agents.md)); where this
+document says "the agent", it is whatever runs. The crate [`moatvm-session`](../crates/moatvm-session) joins the parts:
+[VM](vm.md), [init](init.md), [resolver](dns.md), [proxy](proxy.md) and [log](log.md). The command in
 [`moatvm`](../crates/moatvm) only reads arguments, policy and credentials. A host agent can later use the same crate.
 
 ```bash
@@ -83,6 +84,9 @@ needs for its own API is always added. Without a file, that preset is all there 
 | In the VM | `ANTHROPIC_API_KEY=moat-placeholder-anthropic` | what the user signs in with, gone with the session |
 | Preset | `anthropic`: only the session's key | `anthropic:subscription`: credentials pass through unread |
 
+With Codex these are `OPENAI_API_KEY`, `openai` and `openai:subscription`. `--allow` adds hosts to the policy, and
+`--secret` gives credentials for others to the proxy ([agents.md](agents.md#secrets-for-other-programs)).
+
 Without a key Moat does not switch to a subscription by itself, because that gives up a countermeasure
 ([threat-model.md](threat-model.md#limits)). Moat never reads the credentials of a Claude Code on the host. It does not
 take the token of a subscription either, such as one from `claude setup-token`: in `ANTHROPIC_API_KEY` it is refused,
@@ -105,6 +109,7 @@ The environment of the image, and:
   `DISABLE_UPDATES=1`, because the policy denies that traffic anyway. `~/.claude.json` answers the questions of the
   first start: the folder is trusted, since it is the user's own repository and everything it can start runs in the VM,
   and the placeholder may be used.
+- **Codex:** the settings in [agents.md](agents.md#codex).
 
 Moat does not add `--dangerously-skip-permissions`. Whether the agent asks is up to the user.
 
@@ -158,17 +163,17 @@ with SIGTERM.
 All of it belongs to the user, and nobody else can look into it. `XDG_STATE_HOME` moves it, as usual. The disks of the VMs
 are with [`moat-vmd`](vmd.md#installing-it).
 
-`MOAT_LIB_DIR`, default `../lib/moat` next to the program, has `moat-init`, `mke2fs` and `images/claude`, and what
+`MOAT_LIB_DIR`, default `../lib/moat` next to the program, has `moat-init`, `mke2fs` and `images/`, and what
 `moat-vmd` needs. `make dist` makes it.
 
 ## The image
 
-[`images/claude`](../images/claude/Dockerfile) is an ordinary image on Debian with the unmodified Claude Code from npm,
-Node, Python, a C compiler and Git, pinned by digest and version. `make image-claude` builds it with Docker or Podman;
-there is none in a registry yet. Go and Rust are not in it: their registries have no preset before phase 2.
+[`images/Dockerfile`](../images/Dockerfile) makes ordinary images on Debian: `base` with Node, Python, a C compiler and
+Git, and `claude` and `codex` with the unmodified agent from npm as well, pinned by digest and version. `make images`
+builds them with Docker or Podman; there are none in a registry yet. Go and Rust are not in them: their registries have
+no preset before phase 2.
 
-`--image` takes another one. It needs a shell with the usual tools (`find`, `sed`), Git 2.28 or newer, `claude`, and a
-user that is not root. Without `fallocate` nothing of the disk is set aside.
+`--image` takes another one, for example [one of your own](agents.md#images).
 
 ## How it is tested
 
@@ -176,17 +181,16 @@ user that is not root. Without `fallocate` nothing of the disk is set aside.
 |---|---|---|
 | Arguments, policy, environment, terminal filter, clean-up | nothing | `make test` |
 | The workspace, against the real `moat-init` server without a VM: the way in and out, and bundles an attacker made | Git, Linux | `make test` |
-| Whole sessions against npm, GitHub and the Anthropic API, as a user without root | [`moat-vmd`](vmd.md#installing-it), KVM, the internet, Docker or Podman | `make test-session` |
+| Whole sessions against npm, GitHub, and the Anthropic and OpenAI APIs, as a user without root | [`moat-vmd`](vmd.md#installing-it), KVM, the internet, Docker or Podman | `make test-session` |
 | Attacks on whole sessions, as root in the VM ([red-team.md](red-team.md)) | the same without the internet, and root for the networks around it | `make test-red-team` |
 
 `make test-session` tries the ways out from inside the VM: foreign key, `npm publish`, a gist, a push, fronting, DNS,
-the LAN, the metadata address. It needs no API key: the real API refuses a made-up one, which shows that the request got
+the LAN, the metadata address. It needs no API key: the real APIs refuse a made-up one, which shows that the request got
 there. The [red-team suite](red-team.md) goes further, against services of its own.
 
 ## Not here yet
 
-- `ask` mode (it denies for now), byte budgets, `moat log`, `--publish`, a cache for dependencies, other agents:
-  phase 2.
+- `ask` mode (it denies for now), byte budgets, `moat log`, `--publish`, a cache for dependencies: phase 2.
 - Clean-up of old images and logs.
 - Going on with a conversation. Claude Code says `claude --resume …` when it ends, but the conversation is gone with the
   VM.

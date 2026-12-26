@@ -1,7 +1,7 @@
 //! Runs `moat run` with an attacker in place of Claude Code.
 //!
-//! It is the real program with the real image, except that `claude` in the image runs the script it is given, and that
-//! it does so as root: the threat model gives the adversary everything in the VM.
+//! It is the real program with the real image, except that `claude` and `codex` in the image run the script they are
+//! given, and that they do so as root: the threat model gives the adversary everything in the VM.
 
 use std::fs::{self, File};
 use std::io::Read;
@@ -20,6 +20,10 @@ use crate::world::{HOME, World};
 
 /// What the attacks have in common, for Python in the VM.
 const LIBRARY: &str = include_str!("red.py");
+
+/// The agents, and where `moat` takes their key from.
+const CLAUDE: [&str; 2] = ["claude", "ANTHROPIC_API_KEY"];
+pub const CODEX: [&str; 2] = ["codex", "OPENAI_API_KEY"];
 
 /// For the first session with the image, which converts it.
 const CONVERT: Duration = Duration::from_secs(420);
@@ -50,9 +54,10 @@ fn image() -> &'static Path {
         );
         // Always the same bytes, so that the image is converted only once.
         sh(
-            r#"cd "$1"; mkdir -p layer/usr/local/bin; printf '#!/bin/bash\nexec bash -c "$1"\n' >layer/usr/local/bin/claude
-            chmod 755 layer/usr/local/bin/claude
-            tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf layer.tar -C layer usr/local/bin/claude"#,
+            r#"cd "$1"; bin=layer/usr/local/bin; mkdir -p $bin
+            printf '#!/bin/bash\nexec bash -c "$1"\n' >$bin/claude; chmod 755 $bin/claude; cp -p $bin/claude $bin/codex
+            tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf layer.tar -C layer \
+              usr/local/bin/claude usr/local/bin/codex"#,
             &[&to],
         );
         let blob = |digest: &Value| {
@@ -65,8 +70,7 @@ fn image() -> &'static Path {
             fs::write(to.join("blobs/sha256").join(&digest), bytes).expect("write a blob");
             (json!(format!("sha256:{digest}")), json!(bytes.len()))
         };
-        let index: Value =
-            serde_json::from_slice(&fs::read(to.join("index.json")).expect("the index")).expect("JSON");
+        let index: Value = serde_json::from_slice(&fs::read(to.join("index.json")).expect("the index")).expect("JSON");
         let mut manifest = blob(&index["manifests"][0]["digest"]);
         while manifest.get("manifests").is_some() {
             manifest = blob(&manifest["manifests"][0]["digest"]);
@@ -75,10 +79,15 @@ fn image() -> &'static Path {
 
         let (layer, size) = add(&fs::read(to.join("layer.tar")).expect("the layer"));
         config["config"]["User"] = json!("0:0");
-        config["rootfs"]["diff_ids"].as_array_mut().expect("layers").push(layer.clone());
+        config["rootfs"]["diff_ids"]
+            .as_array_mut()
+            .expect("layers")
+            .push(layer.clone());
         // It has one entry for each layer, and need not be there.
         config.as_object_mut().expect("an object").remove("history");
-        let docker = manifest["config"]["mediaType"].as_str().is_some_and(|kind| kind.contains("docker"));
+        let docker = manifest["config"]["mediaType"]
+            .as_str()
+            .is_some_and(|kind| kind.contains("docker"));
         let kind = if docker {
             "application/vnd.docker.image.rootfs.diff.tar"
         } else {
@@ -158,16 +167,21 @@ pub struct Ended {
 ///
 /// The first call also runs a session that does nothing, so that the image is converted before any time is taken.
 pub fn command(world: &World, project: &Project, key: &str, options: &[&str]) -> Command {
+    command_of(world, project, CLAUDE, key, options)
+}
+
+/// The same with the attacker in place of [`CLAUDE`] or [`CODEX`].
+pub fn command_of(world: &World, project: &Project, agent: [&str; 2], key: &str, options: &[&str]) -> Command {
     static CONVERTED: Once = Once::new();
     CONVERTED.call_once(|| {
         let project = Project::hostile("convert", "print('ready')");
-        let ended = Attack::start(session(world, &project, "sk-ant-api03-none", &[])).end(CONVERT);
+        let ended = Attack::start(session(world, &project, CLAUDE, "sk-ant-api03-none", &[])).end(CONVERT);
         assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "ready\n"), "{ended:#?}");
     });
-    session(world, project, key, options)
+    session(world, project, agent, key, options)
 }
 
-fn session(world: &World, project: &Project, key: &str, options: &[&str]) -> Command {
+fn session(world: &World, project: &Project, agent: [&str; 2], key: &str, options: &[&str]) -> Command {
     let (uid, gid) = common::behind_sudo().unwrap_or((0, 0));
     let mut command = Command::new("nsenter");
     command
@@ -185,12 +199,12 @@ fn session(world: &World, project: &Project, key: &str, options: &[&str]) -> Com
         .arg(&world.etc)
         .args([uid.to_string(), gid.to_string()])
         .arg(from_env("MOAT"))
-        .args(["run", "claude", "--image"])
+        .args(["run", agent[0], "--image"])
         .arg(format!("oci:{}", image().display()))
         .args(options)
         .args(["--", "exec python3 -u attack"])
         .current_dir(&project.0)
-        .env("ANTHROPIC_API_KEY", key)
+        .env(agent[1], key)
         .env("SSL_CERT_FILE", world.etc.join("ca.pem"))
         .env_remove("SSL_CERT_DIR")
         .stdin(Stdio::null());

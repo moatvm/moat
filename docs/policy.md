@@ -69,6 +69,8 @@ What a server does beyond that, such as ignoring upper and lower case or cutting
 |---|---|---|
 | `anthropic` | `api.anthropic.com` | `POST /v1/messages/**` with a [checked body](proxy.md#what-a-preset-can-demand), `GET` of `/v1/models/**` and `/api/**` (settings of Claude Code) |
 | `anthropic:subscription` | `api.anthropic.com`, `platform.claude.com` (where Claude Code exchanges and renews the token) | the same, and on `platform.claude.com` `POST /v1/oauth/token` and `GET /v1/oauth/**` |
+| `openai` | `api.openai.com` | `POST /v1/responses`, `/v1/responses/compact` and `/v1/responses/input_tokens` with a [checked body](proxy.md#what-a-preset-can-demand), `GET /v1/models/**` |
+| `openai:subscription` | `chatgpt.com`, `auth.openai.com` | [what Codex needs](agents.md#with-a-chatgpt-subscription) to work and to sign in |
 | `npm` | `registry.npmjs.org` | `GET` |
 | `pypi` | `pypi.org`, `files.pythonhosted.org`, `upload.pypi.org` | `GET` of the index (`/simple/**`, `/pypi/**`) and of the files; nothing on `upload.pypi.org` |
 | `cargo` | `index.crates.io`, `static.crates.io`, `crates.io` | `GET` of the index and the crates, and of `/api/v1/crates/**` on `crates.io` (`cargo search`, `cargo info`) |
@@ -79,7 +81,7 @@ What a server does beyond that, such as ignoring upper and lower case or cutting
 
 Presets hold only for HTTPS (except `apt`), `GET` includes `HEAD`, and a request that reads may not have a body.
 Credentials must be the session's own ([proxy.md](proxy.md#what-a-preset-can-demand)), except with
-`anthropic:subscription`.
+`anthropic:subscription` and `openai:subscription`.
 
 The presets for package sources, except `npm`, allow no query either, because no package manager needs one. The
 exceptions are the search of `crates.io` and the signed URLs of the Go mirror's bucket.
@@ -100,9 +102,10 @@ methods = ["GET", "HEAD"]
 action = "allow"
 ```
 
-`anthropic:subscription` is a preset of its own because it gives up a countermeasure
-([threat-model.md](threat-model.md#limits)); it should be visible in the policy that it is on. The two Anthropic presets
-exclude each other.
+The presets for a subscription are presets of their own because they give up a countermeasure
+([threat-model.md](threat-model.md#limits)); it should be visible in the policy that one is on. The two of a provider
+exclude each other. An agent gets the one of its own provider, and those of others in `moat.toml` are left out and their
+hosts denied ([agents.md](agents.md#what-moat-knows-about-whom)).
 
 ### Services that pass something on
 

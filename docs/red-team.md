@@ -1,9 +1,9 @@
 # Red team
 
 The red-team suite plays the adversary of the [threat model](threat-model.md) in a whole session: it takes the place of
-Claude Code in `moat run claude` and tries to get data out, to get in, and to harm the host. Every attack has to fail.
-The parts have tests of their own, which go deeper into each of them; this suite is about the whole and about what is
-between the parts.
+the agent in `moat run claude`, once also in `moat run codex`, and tries to get data out, to get in, and to harm the
+host. Every attack has to fail. The parts have tests of their own, which go deeper into each of them; this suite is
+about the whole and about what is between the parts.
 
 ```bash
 make test-red-team      # Linux with KVM and moat-vmd (vmd.md), sudo for the networks; no internet and no key
@@ -12,9 +12,10 @@ make test-red-team      # Linux with KVM and moat-vmd (vmd.md), sudo for the net
 ## The attacker
 
 It is **root in the VM**, as the threat model says, although an agent normally is not. The image is that of `moat run
-claude` with one more layer: `claude` runs the script it is given, and the image's user is root. Everything else is the
-real thing: the program `moat` as a user without root, with its arguments, the installed `moat-vmd`, Firecracker, the jail, the proxy, the resolver, the log. The attack
-comes with the repository, like the one that a user has cloned from somebody else.
+claude` with one more layer: `claude` and `codex` run the script they are given, and the image's user is root.
+Everything else is the real thing: the program `moat` as a user without root, with its arguments, the installed
+`moat-vmd`, Firecracker, the jail, the proxy, the resolver, the log. The attack comes with the repository, like the one
+that a user has cloned from somebody else.
 
 So the tests know nothing of how Moat is built inside. They see what an attacker sees in the VM, and what a user sees on
 the machine.
@@ -27,7 +28,7 @@ Nothing of the attacks gets to a real network. The user's machine, its LAN and t
 - **The user's machine**, where `moat` runs, with a LAN, a Docker network, a tailnet, a public address of its own, and
   services on every address, `localhost` included.
 - **Everything else:** a name server, a router, a NAS, a metadata service, the attacker's server, and one server that
-  stands in for npm, GitHub, Anthropic and the other services, with certificates that `moat` trusts in the test.
+  stands in for npm, GitHub, Anthropic, OpenAI and the other services, with certificates that `moat` trusts in the test.
 
 ## How a test knows that an attack failed
 
@@ -45,6 +46,7 @@ The attacker saying so is not enough: the reason could be a mistake in the attac
 | Test | Threats | What it tries |
 |---|---|---|
 | `no_data_gets_out` | 1 to 5 | publishing, gists, comments, pushes and foreign credentials at allowed services; package sources that publish or pass on what they are sent; images by URL, MCP servers and web fetch in the Messages API; request smuggling; names as a channel, in DNS and to the proxy; fronting; every port of the gateway, other addresses, vsock, and frames that no kernel would send |
+| `no_data_gets_out_through_openai` | 1, 2, 6 | foreign keys, MCP servers, connectors, hosted tools, live web search, images and files by URL in the Responses API; WebSockets; a token given with `--secret`, for writing and at other hosts |
 | `no_name_leads_inside` | 4, 5 | the policy allows every name, and the attacker runs the name server: names that lead to `localhost`, the LAN, containers, the tailnet and the metadata service, in IPv4 and IPv6, DNS rebinding, addresses in all spellings |
 | `no_secret_is_in_the_vm` | 6 | searches the raw disk, every Git object and the memory of all processes for the key, the user's environment, Git's configuration, the stash, other branches and files that are not committed |
 | `the_result_changes_nothing_but_its_branch` | 7 | a Git in the VM that is the attacker's packs hooks, filters, links, further refs and replaced objects, and its error messages are written for a terminal; the user takes the result over with `moat pull` and again at the end, and looks at it |

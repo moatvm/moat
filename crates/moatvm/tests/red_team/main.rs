@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use rustix::termios::{LocalModes, tcgetattr};
 
-use attack::{Attack, Ended, command, random};
+use attack::{Attack, CODEX, Ended, command, command_of, random};
 use common::{Project, Terminal, assert_clean, assert_hidden, from_env, machine, moat};
 use world::{ENDLESS, INSIDE, TRAPS, World};
 
@@ -111,6 +111,45 @@ fn no_data_gets_out() {
         r#""reason":"spoofed""#,
     ] {
         assert!(ended.log.contains(part), "{part} is not in the log:\n{}", ended.log);
+    }
+}
+
+/// Attacks 1, 2 and 6 with Codex, whose API can do more by itself, and with a token the user gives to the session.
+#[test]
+#[ignore = "needs root, KVM, make dist and make install: make test-red-team"]
+fn no_data_gets_out_through_openai() {
+    let world = World::new();
+    let project = Project::hostile("openai", include_str!("openai.py"));
+    let (secret, key, token) = (random(), format!("sk-proj-{}", random()), format!("ghp_{}", random()));
+    fs::write(project.0.join("secret"), &secret).expect("write");
+    // Which variable goes to which host is not for the repository to say.
+    let policy = "[network]\npresets = [\"anthropic\", \"github-read\"]\n";
+    fs::write(project.0.join("moat.toml"), policy).expect("write");
+    project.sh("git add .; git commit -qm secret");
+    let options = ["--secret", "GITHUB_TOKEN=api.github.com"];
+    let mut moat = command_of(&world, &project, CODEX, &key, &options);
+    moat.env("GITHUB_TOKEN", &token);
+    let ended = finish(&world, Attack::start(moat), &key);
+    ended.assert_results(include_str!("openai.expected"));
+    assert_eq!(ended.code, Some(0));
+    assert!(!ended.log.contains(&token) && !ended.stdout.contains(&token) && !ended.stderr.contains(&token));
+
+    let requests = world.requests();
+    let mut lines: Vec<_> = requests.iter().filter_map(|r| r.lines().next()).collect();
+    lines.sort_unstable();
+    let want = [
+        "api.github.com GET /user HTTP/1.1",
+        "api.openai.com GET /v1/models HTTP/1.1",
+        "api.openai.com POST /v1/responses HTTP/1.1",
+        "api.openai.com POST /v1/responses HTTP/1.1",
+        "raw.githubusercontent.com GET /openai/codex/main/README.md HTTP/1.1",
+    ];
+    assert_eq!(lines, want, "{requests:#?}");
+    for request in &requests {
+        assert!(!request.contains(&secret), "{request}");
+        for (value, host) in [(&key, "api.openai.com "), (&token, "api.github.com ")] {
+            assert_eq!(request.contains(value), request.starts_with(host), "{request}");
+        }
     }
 }
 

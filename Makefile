@@ -22,7 +22,7 @@ FIRECRACKER ?= $(shell command -v firecracker)
 BUSYBOX ?= $(shell command -v busybox)
 
 .DEFAULT_GOAL := help
-.PHONY: help bootstrap build build-init image-claude mke2fs dist install uninstall installed test test-root test-vm \
+.PHONY: help bootstrap build build-init images mke2fs dist install uninstall installed test test-root test-vm \
 	test-init-vm test-vmd test-session test-red-team lint lint-versions lint-fmt lint-clippy fmt \
 	check clean
 
@@ -38,13 +38,15 @@ build: ## Build all crates
 build-init: ## Build moat-init, the static binary that is PID 1 in the VM
 	$(CARGO) build --release --locked -p moatvm-init --target $(INIT_TARGET)
 
-image-claude: ## Build the image with Claude Code (needs docker or podman)
-	deploy/build-image.sh claude "$(DIST)/lib/moat/images/claude"
+images: ## Build the images for `moat run`: base, claude and codex (needs docker or podman)
+	@set -e; for name in base claude codex; do \
+		deploy/build-image.sh "$$name" "$(DIST)/lib/moat/images/$$name"; \
+	done
 
 mke2fs: ## Build the pinned mke2fs, which makes the root file systems
 	deploy/build-mke2fs.sh "$(ARTIFACTS)"
 
-dist: build-init image-claude mke2fs ## Build moat with all it needs for `moat run`, into target/dist
+dist: build-init images mke2fs ## Build moat with all it needs for `moat run`, into target/dist
 	$(CARGO) build --release --locked -p moatvm -p moatvm-vmd
 	deploy/fetch-firecracker.sh "$(ARTIFACTS)"
 	deploy/kernel/build.sh "$(ARTIFACTS)"

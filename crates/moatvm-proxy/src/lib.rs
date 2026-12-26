@@ -12,6 +12,7 @@ mod body;
 mod ca;
 mod guard;
 mod messages;
+mod responses;
 mod secret;
 mod upstream;
 
@@ -56,7 +57,7 @@ const HEAD_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_HEAD: usize = 64 * 1024;
 /// Path and query.
 const MAX_TARGET: usize = 8 * 1024;
-/// A body that is read before it is sent on. The Messages API takes at most 32 MB.
+/// A body that is read before it is sent on. The Messages API takes at most 32 MB, the Responses API more.
 const MAX_INSPECTED: usize = 32 * 1024 * 1024;
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(120);
 /// How many of those there can be at a time, from the first byte until the destination has taken the last one, so that
@@ -461,7 +462,8 @@ impl Proxy {
             Body::Any => body.boxed_unsync(),
             Body::None if body.is_end_stream() => empty(),
             Body::None => return Err(Refusal::denied(format!("{}; it may not have a body", grant.by))),
-            Body::AnthropicMessages => self.inspect(&headers, body).await?,
+            Body::AnthropicMessages => self.inspect(&headers, body, messages::check).await?,
+            Body::OpenAiResponses => self.inspect(&headers, body, responses::check).await?,
         };
 
         // Set from the body that is sent, so the destination cannot see another length than we do. Without it, hyper
@@ -494,13 +496,19 @@ impl Proxy {
     }
 
     /// Reads a body to the end and checks it before any of it is sent.
-    async fn inspect(&self, headers: &HeaderMap, body: Incoming) -> Result<RequestBody, Refusal> {
+    async fn inspect(
+        &self,
+        headers: &HeaderMap,
+        body: Incoming,
+        check: fn(&[u8]) -> Result<(), String>,
+    ) -> Result<RequestBody, Refusal> {
         if headers
             .get(header::CONTENT_ENCODING)
             .is_some_and(|encoding| encoding != "identity")
         {
             return Err(Refusal::denied(
-                "the body is compressed and cannot be checked (Claude Code: set CLAUDE_CODE_GZIP_REQUEST_BODIES=0)",
+                "the body is compressed and cannot be checked (Claude Code: set CLAUDE_CODE_GZIP_REQUEST_BODIES=0, \
+                 Codex: turn the feature enable_request_compression off)",
             ));
         }
         let permit = Arc::clone(&self.inspections)
@@ -517,7 +525,7 @@ impl Proxy {
             }
             Ok(Err(_)) | Err(_) => return Err(Refusal::invalid("the body did not arrive")),
         };
-        messages::check(&body).map_err(Refusal::denied)?;
+        check(&body).map_err(Refusal::denied)?;
         Ok(Checked::new(body, permit).boxed_unsync())
     }
 
