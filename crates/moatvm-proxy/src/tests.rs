@@ -1034,6 +1034,7 @@ async fn an_unknown_destination_waits_for_the_user() {
             request: Some(1),
             method: "GET".into(),
             url: "https://evil.example.com/a%20b?q=c2VjcmV0".into(),
+            hidden: 0,
             length: Some(0),
             about: About::Destination {
                 host: "evil.example.com".into(),
@@ -1271,11 +1272,8 @@ fn what_is_shown_of_a_request_is_short_and_plain() {
     let _context = runtime.as_ref().expect("runtime").enter();
     let question = shown(1, &long);
     assert_eq!(question.method, format!("{}...", "X".repeat(20)));
-    assert!(
-        question.url.ends_with("xxx... (701 more characters)"),
-        "{}",
-        question.url
-    );
+    assert_eq!(question.url.len(), "https://a.example.com".len() + 300);
+    assert_eq!(question.hidden, 701);
     let question = shown(2, &odd);
     assert_eq!(question.url, "https://a.example.com/b%C3%BC%E2%80%AE?%C2%9B31m");
 }
@@ -1431,4 +1429,34 @@ async fn an_answer_that_cannot_be_logged_allows_nothing() {
     assert_eq!(world.answer(&open[0], Answer::Policy), None);
     assert_ne!(status(&reading.await.expect("response")), "200");
     assert!(world.arrived().is_empty());
+}
+
+/// What the guest sends after a body that never came would be taken for that body.
+#[tokio::test]
+async fn an_answer_before_the_body_ends_the_connection() {
+    let world = World::new(Setup::default()).await;
+    for (request, closes) in [
+        (
+            "PUT /x HTTP/1.1\r\nHost: registry.npmjs.org\r\nExpect: 100-continue\r\nContent-Length: 50\r\n\r\n",
+            true,
+        ),
+        (
+            "PUT /x HTTP/1.1\r\nHost: registry.npmjs.org\r\nContent-Length: 0\r\n\r\n",
+            false,
+        ),
+        ("GET /is-number HTTP/1.1\r\nHost: registry.npmjs.org\r\n\r\n", false),
+    ] {
+        let mut tls = world.tls(world.tcp().await, "registry.npmjs.org").await.expect("TLS");
+        tls.write_all(request.as_bytes()).await.expect("send");
+        let mut response = String::new();
+        while !response.contains("\r\n\r\nmoat: ") && !response.contains("\r\n\r\nhello") {
+            let mut buf = [0; 1024];
+            let read = timeout(Duration::from_secs(10), tls.read(&mut buf)).await;
+            let length = read.expect("in time").expect("read");
+            assert!(length > 0, "{response}");
+            response.push_str(std::str::from_utf8(&buf[..length]).expect("UTF-8"));
+        }
+        let response = response.to_ascii_lowercase();
+        assert_eq!(response.contains("connection: close"), closes, "{request}: {response}");
+    }
 }

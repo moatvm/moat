@@ -33,11 +33,23 @@ const DRAIN_TIME: Duration = Duration::from_secs(30);
 /// Whoever is done with it before its end drops it. The rest is then read and thrown away for a while: if the connection
 /// closed while the guest still sends, the guest would see an error instead of the answer, and not get to know why its
 /// request was refused.
-pub struct FromGuest(Option<Incoming>);
+pub struct FromGuest {
+    /// `None` only when it is dropped.
+    inner: Option<Incoming>,
+    ended: Arc<AtomicBool>,
+}
 
 impl FromGuest {
-    pub fn new(body: Incoming) -> Self {
-        Self(Some(body))
+    pub fn new(inner: Incoming) -> Self {
+        Self {
+            ended: Arc::new(AtomicBool::new(inner.is_end_stream())),
+            inner: Some(inner),
+        }
+    }
+
+    /// Whether all of it has arrived, for whoever does not have the body any more.
+    pub fn ended(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.ended)
     }
 }
 
@@ -46,24 +58,30 @@ impl Body for FromGuest {
     type Error = hyper::Error;
 
     fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
-        match &mut self.0 {
-            Some(body) => Pin::new(body).poll_frame(cx),
-            None => Poll::Ready(None),
+        let polled = match &mut self.inner {
+            Some(body) => ready!(Pin::new(body).poll_frame(cx)),
+            None => None,
+        };
+        if polled.is_none() || self.is_end_stream() {
+            self.ended.store(true, Ordering::Relaxed);
         }
+        Poll::Ready(polled)
     }
 
     fn is_end_stream(&self) -> bool {
-        self.0.as_ref().is_none_or(Body::is_end_stream)
+        self.inner.as_ref().is_none_or(Body::is_end_stream)
     }
 
     fn size_hint(&self) -> SizeHint {
-        self.0.as_ref().map_or_else(|| SizeHint::with_exact(0), Body::size_hint)
+        self.inner
+            .as_ref()
+            .map_or_else(|| SizeHint::with_exact(0), Body::size_hint)
     }
 }
 
 impl Drop for FromGuest {
     fn drop(&mut self) {
-        let Some(mut body) = self.0.take().filter(|body| !body.is_end_stream()) else {
+        let Some(mut body) = self.inner.take().filter(|body| !body.is_end_stream()) else {
             return;
         };
         // Outside of a runtime there is no connection any more either.

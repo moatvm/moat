@@ -343,7 +343,17 @@ impl Proxy {
         let service = service_fn(|request: Request<Incoming>| {
             let request = request.map(FromGuest::new);
             let (proxy, session) = (Arc::clone(&self), Arc::clone(&session));
-            async move { Ok::<_, Infallible>(proxy.answer(&session, request).await) }
+            async move {
+                let ended = request.body().ended();
+                let mut response = proxy.answer(&session, request).await;
+                if !ended.load(Ordering::Relaxed) {
+                    // A guest that waits to be told to send the body will not do so any more. What it sent next on this
+                    // connection would be taken for the body.
+                    let close = HeaderValue::from_static("close");
+                    response.headers_mut().insert(header::CONNECTION, close);
+                }
+                Ok::<_, Infallible>(response)
+            }
         });
         let served = server::conn::http1::Builder::new()
             .timer(TokioTimer::new())

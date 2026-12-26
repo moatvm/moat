@@ -34,28 +34,58 @@ pub(crate) fn title(key: Key) -> String {
     }
 }
 
+/// The menu on the screen.
+pub(crate) struct Menu {
+    pub text: String,
+    /// Whether the user can say yes to the question. Not if the terminal is too small to show all of it.
+    pub takes_yes: bool,
+}
+
+/// How much of a question is shown.
+#[derive(Clone, Copy)]
+struct Room {
+    /// Characters of the URL.
+    url: usize,
+    yes: bool,
+}
+
 /// The menu, with the first of the open questions if there are any. Everything the agent has a part in is printable
 /// ASCII, see [`Question`].
 ///
-/// The agent chooses how long the URL is, and must not push the question out of the terminal with it. So the URL gets the
-/// room that everything else leaves.
-pub(crate) fn draw(session: &str, key: Key, questions: &[Question], size: WinSize) -> String {
-    let full = lay_out(session, key, questions, usize::MAX);
+/// The agent chooses how long the URL and the host are, and must not push the question out of the terminal with them. So
+/// the URL gets the room that everything else leaves, and if that is not enough, there is no yes.
+pub(crate) fn draw(session: &str, key: Key, questions: &[Question], size: WinSize) -> Menu {
     let (rows, cols) = (usize::from(size.rows), usize::from(size.cols).max(1));
-    // After the last line the cursor needs one, too.
-    let too_many = height(&full, cols).saturating_sub(rows);
+    let lay_out = |url, yes| {
+        let text = lay_out(session, key, questions, Room { url, yes });
+        // After the last line the cursor needs one, too.
+        let too_many = height(&text, cols).saturating_sub(rows);
+        (Menu { text, takes_yes: yes }, too_many)
+    };
+    let (full, too_many) = lay_out(usize::MAX, true);
     let Some(question) = questions.first().filter(|_| too_many > 0) else {
         return full;
     };
-    let target = INDENT + question.method.len() + 1 + question.url.len();
+    let before = INDENT + question.method.len() + 1;
+    let target = before + question.url.len() + cut(question.hidden).len();
     let room = target.div_ceil(cols).saturating_sub(too_many).max(1) * cols;
-    let url = room.saturating_sub(INDENT + question.method.len() + 1 + CUT.len());
-    lay_out(session, key, questions, url)
+    let longest = cut(question.url.len().saturating_add(question.hidden)).len();
+    let url = room.saturating_sub(before + longest);
+    match lay_out(url, true) {
+        (menu, 0) => menu,
+        _ => lay_out(url, false).0,
+    }
+}
+
+/// Stands for the rest of a URL.
+fn cut(hidden: usize) -> String {
+    match hidden {
+        0 => String::new(),
+        _ => format!("... ({hidden} more characters)"),
+    }
 }
 
 const INDENT: usize = 2;
-/// Stands for the rest of a URL.
-const CUT: &str = "...";
 
 /// How many lines `menu` takes in a terminal that is `cols` wide.
 fn height(menu: &str, cols: usize) -> usize {
@@ -63,10 +93,10 @@ fn height(menu: &str, cols: usize) -> usize {
     plain.split("\r\n").map(|line| line.len().div_ceil(cols).max(1)).sum()
 }
 
-fn lay_out(session: &str, key: Key, questions: &[Question], url: usize) -> String {
+fn lay_out(session: &str, key: Key, questions: &[Question], room: Room) -> String {
     let mut out = format!("\x1b[H\r\n  \x1b[1mMoat\x1b[0m  session {session}\r\n\r\n");
     if let Some(question) = questions.first() {
-        ask(&mut out, question, questions.len(), url);
+        ask(&mut out, question, questions.len(), room);
     }
     let key = key.to_string();
     for (name, what) in [
@@ -87,8 +117,7 @@ fn choice(out: &mut String, key: &str, what: &str) {
     let _ = write!(out, "  \x1b[1m{key}\x1b[0m  {what}\r\n");
 }
 
-/// At most `url` characters of the URL are shown.
-fn ask(out: &mut String, question: &Question, open: usize, url: usize) {
+fn ask(out: &mut String, question: &Question, open: usize, room: Room) {
     let (what, yes) = match &question.about {
         About::Destination { host, sends: false, .. } => (
             format!("May the agent read from \x1b[1m{host}\x1b[0m?"),
@@ -111,15 +140,9 @@ fn ask(out: &mut String, question: &Question, open: usize, url: usize) {
     } else {
         String::new()
     };
-    let _ = write!(out, "  {what}{count}\r\n\r\n  {} ", question.method);
-    match question.url.get(..url) {
-        Some(start) => {
-            let _ = write!(out, "{start}{CUT}\r\n");
-        }
-        None => {
-            let _ = write!(out, "{}\r\n", question.url);
-        }
-    }
+    let url = question.url.get(..room.url).unwrap_or(&question.url);
+    let rest = cut(question.url.len() - url.len() + question.hidden);
+    let _ = write!(out, "  {what}{count}\r\n\r\n  {} {url}{rest}\r\n", question.method);
     match question.length {
         Some(0) => {}
         Some(length) => {
@@ -139,6 +162,9 @@ fn ask(out: &mut String, question: &Question, open: usize, url: usize) {
         out.push_str("  It does not wait any more. An answer holds for the next ones\r\n");
     }
     out.push_str("\r\n");
+    if !room.yes {
+        out.push_str("  To say yes, make the terminal larger\r\n");
+    }
     for (key, what) in [
         (b'y', yes.as_str()),
         (b'o', "yes, but only this request"),
@@ -146,7 +172,7 @@ fn ask(out: &mut String, question: &Question, open: usize, url: usize) {
         (b'n', "no, not in this session"),
         (b'x', "no, and ask nothing more in this session"),
     ] {
-        if answer(question, key).is_some() {
+        if answer(question, key).is_some_and(|answer| room.yes || !answer.is_yes()) {
             choice(out, &char::from(key).to_string(), what);
         }
     }
@@ -163,6 +189,7 @@ mod tests {
             request: Some(7),
             method: "GET".to_owned(),
             url: "https://docs.rs/serde".to_owned(),
+            hidden: 0,
             length: Some(0),
             about,
         }
@@ -184,6 +211,7 @@ mod tests {
 
     fn text_on(rows: u16, questions: &[Question]) -> String {
         draw("3f9a2c", Key::default(), questions, WinSize { rows, cols: 80 })
+            .text
             .replace("\x1b[1m", "")
             .replace("\x1b[0m", "")
     }
@@ -256,7 +284,8 @@ mod tests {
         let longest = |rule| {
             let mut question = Question {
                 method: "X".repeat(23),
-                url: format!("{start}{} (99999 more characters)", "y".repeat(900)),
+                url: format!("{start}{}", "y".repeat(900)),
+                hidden: 99_000,
                 length: None,
                 ..destination(true, rule)
             };
@@ -270,12 +299,20 @@ mod tests {
             assert!(height(&menu, 80) <= rows.into(), "{menu}");
             assert!(menu.contains(&format!("send data to {host}?")), "{menu}");
             assert!(
-                menu.contains("...\r\n  with data") && menu.contains("\n  n  no"),
+                menu.contains(" more characters)\r\n  with data") && menu.contains("\n  n  no"),
                 "{menu}"
             );
         }
+        // With one row less there is no yes, instead of a yes to something that is not shown.
+        for (rows, takes_yes) in [(22, true), (21, false), (15, false)] {
+            let size = WinSize { rows, cols: 80 };
+            let menu = draw("3f9a2c", Key::default(), &[longest(None)], size);
+            assert_eq!(menu.takes_yes, takes_yes, "{rows}: {}", menu.text);
+            assert_eq!(menu.text.contains("yes, "), takes_yes, "{rows}: {}", menu.text);
+            assert!(menu.text.contains("no, and ask nothing more"), "{rows}: {}", menu.text);
+        }
         let wide = text_on(60, &[longest(None)]);
-        assert!(wide.contains("(99999 more characters)\r\n"), "{wide}");
+        assert!(wide.contains("yyy... (99000 more characters)\r\n"), "{wide}");
         let usual = text(&[destination(false, None)]);
         assert!(
             usual.contains("GET https://docs.rs/serde\r\n") && height(&usual, 80) <= 24,

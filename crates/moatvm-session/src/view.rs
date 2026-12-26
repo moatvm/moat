@@ -69,6 +69,8 @@ struct Display {
     questions: Vec<Question>,
     /// The answers so far: the session may not have taken note of the last one when it sends the next list.
     answered: Vec<(Question, Answer)>,
+    /// Whether all of the question is on the screen.
+    takes_yes: bool,
     /// Since when the menu shows the first question as it is.
     since: Instant,
     /// Since when it is the first one, whatever request it shows.
@@ -90,6 +92,7 @@ pub(crate) fn view(stream: UnixStream, key: Key) -> Result<Viewed> {
             stale: false,
             questions: Vec::new(),
             answered: Vec::new(),
+            takes_yes: false,
             since: Instant::now(),
             first_since: Instant::now(),
             rung: 0,
@@ -303,7 +306,8 @@ impl Display {
             return;
         }
         let menu = menu::draw(&self.session, key, &self.questions, terminal::size());
-        self.sink.write_plain(format!("\x1b[2J{menu}").as_bytes());
+        self.takes_yes = menu.takes_yes;
+        self.sink.write_plain(format!("\x1b[2J{}", menu.text).as_bytes());
     }
 
     fn shows_another(&mut self) {
@@ -355,11 +359,12 @@ impl Display {
     fn answer(&mut self, answer: Answer) -> Option<Question> {
         // A no is about the destination and not the request. An agent that shows another request all the time must not be
         // able to prevent it.
-        let since = match answer {
-            Answer::Deny | Answer::Never => self.first_since,
-            Answer::Once | Answer::Session | Answer::Policy => self.since,
+        let (since, is_possible) = if answer.is_yes() {
+            (self.since, self.takes_yes)
+        } else {
+            (self.first_since, true)
         };
-        if since.elapsed() < READING {
+        if !is_possible || since.elapsed() < READING {
             return None;
         }
         let question = self.questions.remove(0);

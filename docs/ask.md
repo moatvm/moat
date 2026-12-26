@@ -78,7 +78,7 @@ The agent draws the screen the user looks at, and it chooses what is asked.
 | Draw a question that looks like Moat's | An answer counts only behind the Moat key, which the agent never gets. In a drawn menu `y` is a key for the agent and allows nothing |
 | Bring up a question just when the user types | Questions do not open by themselves. In the menu, a key counts as an answer only after the question has been on the screen for half a second, also if it has just changed. Only a no counts whatever request is shown, so that the agent cannot prevent it by changing that all the time |
 | Swap the request between looking and answering | An answer names the question and the request it was shown with; `o` is good for that request only |
-| Hide what is asked | The host is shown whole. The URL is shown as it was sent, in printable ASCII, as long as there is room for it: it cannot push the question out of the terminal |
+| Hide what is asked | The host is shown whole. The URL is shown as it was sent, in printable ASCII, as long as there is room for it, with the number of characters that are missing. It cannot push the question out of the terminal, and a terminal that is too small for the question takes no yes |
 | Overwhelm the user with questions | One question per destination, 16 open at a time and 128 requests that wait; more is refused. `x` ends it. Changes reach the terminal five times a second at most |
 | Hide the hint | While a question is open, the title is Moat's; the agent's comes back afterwards. A faked hint only leads to a menu without a question |
 | Use the question itself as a channel | While it is open nothing has left: no DNS query, no connection |

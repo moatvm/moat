@@ -36,6 +36,8 @@ pub struct Question {
     pub request: Option<u64>,
     pub method: String,
     pub url: String,
+    /// How many characters of the URL come after that.
+    pub hidden: usize,
     /// The length of its body. `None` if it does not say.
     pub length: Option<u64>,
     pub about: About,
@@ -79,6 +81,15 @@ pub enum Answer {
     Never,
 }
 
+impl Answer {
+    pub fn is_yes(self) -> bool {
+        match self {
+            Self::Once | Self::Session | Self::Policy => true,
+            Self::Deny | Self::Never => false,
+        }
+    }
+}
+
 /// Where a request wants to go.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Destination {
@@ -113,6 +124,7 @@ pub(crate) struct Shown {
     id: u64,
     method: String,
     url: String,
+    hidden: usize,
     length: Option<u64>,
     /// What it counts for an upload limit.
     size: u64,
@@ -135,13 +147,11 @@ impl Shown {
                 }
             }
         }
-        if let Some(more @ 1..) = target.len().checked_sub(MAX_TARGET) {
-            let _ = write!(url, "... ({more} more characters)");
-        }
         Self {
             id,
             method,
             url,
+            hidden: target.len().saturating_sub(MAX_TARGET),
             length,
             size: 0,
         }
@@ -463,13 +473,18 @@ impl Entry {
     fn question(&self) -> Question {
         let waiting = self.waiting.first();
         let Shown {
-            method, url, length, ..
+            method,
+            url,
+            hidden,
+            length,
+            ..
         } = waiting.map_or(&self.last, |waiting| &waiting.shown).clone();
         Question {
             id: self.id,
             request: waiting.map(|waiting| waiting.shown.id),
             method,
             url,
+            hidden,
             length,
             about: match &self.subject {
                 Subject::Destination { to, sends } => About::Destination {
