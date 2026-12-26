@@ -5,10 +5,11 @@ countermeasure answers which attack. It is the reference for design and for revi
 countermeasure listed here is a security change.
 
 **Status:** in progress. Implemented so far, as libraries that no command uses yet: the [resolver](dns.md) (attack 3),
-the [proxy](proxy.md) (attacks 1, 2, 4, the proxy's part of 5, and placeholders for 6), and on Linux the VM
-([vm.md](vm.md)) with its part of the countermeasures to attacks 5, 8 and 9: no route out, the jail, and limits on CPU,
-memory, disk and bandwidth. The [phases](concept.md#phases) say when each countermeasure comes, and each phase ends
-with a test that tries to get around it.
+the [proxy](proxy.md) (attacks 1, 2, 4, the proxy's part of 5, and placeholders for 6), the host's side of the
+[guest protocol](proto.md) (attack 10), and on Linux the VM ([vm.md](vm.md)) with its part of the countermeasures to
+attacks 5, 8 and 9: no route out, the jail, and limits on CPU, memory, disk and bandwidth. The
+[phases](concept.md#phases) say when each countermeasure comes, and each phase ends with a test that tries to get around
+it.
 
 ## What Moat protects
 
@@ -56,6 +57,7 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | 7 | Change the host | files outside the project, Git hooks, `.envrc` | the workspace is a copy; the result comes back as a branch or a patch, and nothing from it runs on the host |
 | 8 | Break out of the VM | a bug in the kernel or the VMM | hardware virtualization, the Firecracker jailer or the hypervisor's sandbox, a user of its own, seccomp |
 | 9 | Use up resources | mining, a fork bomb, filling the disk | cgroup limits, a disk image of fixed size, a bandwidth and byte budget per session |
+| 10 | Attack the session process over vsock | oversized or malformed messages, replies that never come, escape sequences in an error message | the host opens every connection and offers the guest none; frames, waiting times and collected output are bounded ([proto.md](proto.md#what-the-host-may-rely-on)) |
 
 Every denial is written to the session log together with every connection and every DNS lookup, so that an attempt
 is visible afterwards.

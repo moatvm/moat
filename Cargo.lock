@@ -589,6 +589,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "moatvm-init"
+version = "0.0.0"
+dependencies = [
+ "moatvm-proto",
+ "nix",
+ "serde_json",
+]
+
+[[package]]
 name = "moatvm-log"
 version = "0.0.0"
 dependencies = [
@@ -603,6 +612,14 @@ version = "0.0.0"
 dependencies = [
  "serde",
  "toml",
+]
+
+[[package]]
+name = "moatvm-proto"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -11,17 +11,27 @@ ARTIFACTS ?= $(HOME)/.cache/moat/artifacts
 # What runs the test binaries of test-root and test-vm. Cargo itself runs as you.
 AS_ROOT ?= sudo -E
 
+# moat-init is linked statically: the image it runs in may have no C library, or another one.
+INIT_TARGET ?= x86_64-unknown-linux-musl
+# For test-init-vm; the kernel has no default.
+FIRECRACKER ?= $(shell command -v firecracker)
+BUSYBOX ?= $(shell command -v busybox)
+
 .DEFAULT_GOAL := help
-.PHONY: help bootstrap build test test-root test-vm lint lint-versions lint-fmt lint-clippy fmt check clean
+.PHONY: help bootstrap build build-init test test-root test-vm test-init-vm lint lint-versions lint-fmt lint-clippy fmt \
+	check clean
 
 help: ## List targets
-	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  %-12s %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  %-13s %s\n", $$1, $$2}'
 
 bootstrap: ## Download the crates in Cargo.lock
 	$(CARGO) fetch --locked
 
 build: ## Build all crates
 	$(CARGO) build --workspace --locked
+
+build-init: ## Build moat-init, the static binary that is PID 1 in the VM
+	$(CARGO) build --release --locked -p moatvm-init --target $(INIT_TARGET)
 
 test: ## Run all tests
 	$(CARGO) test --workspace --locked
@@ -36,6 +46,20 @@ test-vm: ## Tests with real microVMs, on Linux with KVM as root; builds the gues
 	deploy/fetch-firecracker.sh "$(ARTIFACTS)"
 	deploy/kernel/build.sh "$(ARTIFACTS)"
 	MOAT_TEST_ARTIFACTS="$(ARTIFACTS)" $(CARGO) test -p moatvm-vm --test microvm --locked -- --ignored --test-threads=1
+
+# Unprivileged: in a user and network namespace of its own the test may have a tap device. On Debian
+# mkfs.ext4 is in /usr/sbin, which is not in the PATH of a normal user.
+test-init-vm: build-init ## Test moat-init in a microVM (Linux, KVM): KERNEL=vmlinux [FIRECRACKER=] [BUSYBOX=], static
+	@test -n "$(KERNEL)" || { echo "KERNEL is not set: the path of a guest kernel (vmlinux)" >&2; exit 1; }
+	$(CARGO) build --release --locked -p moatvm-init --target $(INIT_TARGET) --example vsock_probe
+	$(CARGO) test --locked -p moatvm-init --test microvm --no-run
+	MOAT_KERNEL="$(KERNEL)" MOAT_FIRECRACKER="$(FIRECRACKER)" MOAT_BUSYBOX="$(BUSYBOX)" \
+	MOAT_INIT="$(CURDIR)/target/$(INIT_TARGET)/release/moat-init" \
+	MOAT_VSOCK_PROBE="$(CURDIR)/target/$(INIT_TARGET)/release/examples/vsock_probe" \
+	PATH="$$PATH:/usr/sbin:/sbin" \
+	unshare --user --map-root-user --net sh -ec 'ip link set lo up; \
+		ip tuntap add tap0 mode tap; ip addr add 198.18.0.1/30 dev tap0; ip link set tap0 up; \
+		$(CARGO) test --locked -p moatvm-init --test microvm -- --ignored --nocapture --test-threads=1'
 
 lint: lint-versions lint-fmt lint-clippy ## Pinned versions agree, cargo fmt --check, clippy for Linux and macOS
 
