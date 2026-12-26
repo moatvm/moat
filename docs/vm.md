@@ -113,7 +113,8 @@ of the VM's user, and connects to exactly the file it checked. Otherwise a broke
 
 All connections go from the host to the guest: `connect(port)` does Firecracker's `CONNECT` handshake and returns a
 `UnixStream`. The runtime makes no socket the guest could connect to, so code in the VM has nothing on the host to talk
-to. While the guest's init is not listening yet, `connect` fails at once; retrying is up to the caller.
+to. While the guest's init is not listening yet, `connect` fails at once; a guest that does not answer gets about a
+second. Retrying is up to the caller.
 
 The init process and its protocol are a crate of their own.
 

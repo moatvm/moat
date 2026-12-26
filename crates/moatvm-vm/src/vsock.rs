@@ -6,10 +6,12 @@
 )]
 
 use std::io::{self, Read, Write};
+use std::time::Instant;
 
 /// Asks for a connection to `port` in the guest. Firecracker answers `OK <host port>` once the guest has accepted,
-/// and closes the connection if nobody listens there.
-pub fn handshake(stream: &mut (impl Read + Write), port: u32) -> io::Result<()> {
+/// and closes the connection if nobody listens there. An answer that is not complete at `deadline` is an error; the
+/// stream's own timeouts bound each read.
+pub fn handshake(stream: &mut (impl Read + Write), port: u32, deadline: Instant) -> io::Result<()> {
     let refused = || {
         io::Error::new(
             io::ErrorKind::ConnectionRefused,
@@ -20,11 +22,16 @@ pub fn handshake(stream: &mut (impl Read + Write), port: u32) -> io::Result<()> 
     // One byte at a time: what follows the line belongs to the caller.
     let mut line = Vec::new();
     while line.len() < 32 {
+        if Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         let mut byte = [0];
         match stream.read_exact(&mut byte) {
             Err(e) if matches!(e.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset) => {
                 return Err(refused());
             }
+            // What a read timeout of a socket looks like.
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Err(io::ErrorKind::TimedOut.into()),
             other => other?,
         }
         if byte == *b"\n" {
@@ -47,6 +54,9 @@ pub fn handshake(stream: &mut (impl Read + Write), port: u32) -> io::Result<()> 
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
     use super::*;
 
     struct Peer<'a>(&'a [u8], Vec<u8>);
@@ -69,7 +79,8 @@ mod tests {
     #[test]
     fn answers() {
         let mut peer = Peer(b"OK 1073741824\nhello", Vec::new());
-        handshake(&mut peer, 1024).expect("accepted");
+        let later = Instant::now() + Duration::from_secs(60);
+        handshake(&mut peer, 1024, later).expect("accepted");
         assert_eq!(peer.1, b"CONNECT 1024\n");
         assert_eq!(
             peer.0, b"hello",
@@ -82,8 +93,19 @@ mod tests {
             (b"no\n", io::ErrorKind::InvalidData),
             (&[b'O'; 100], io::ErrorKind::InvalidData),
         ] {
-            let error = handshake(&mut Peer(answer, Vec::new()), 1).expect_err("refused");
+            let error = handshake(&mut Peer(answer, Vec::new()), 1, later).expect_err("refused");
             assert_eq!(error.kind(), kind, "{answer:?}");
         }
+        let error = handshake(&mut Peer(b"OK 1\n", Vec::new()), 1, Instant::now()).expect_err("too late");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn no_answer() {
+        let (mut stream, _peer) = UnixStream::pair().expect("a pair of sockets");
+        let limit = Duration::from_millis(20);
+        stream.set_read_timeout(Some(limit)).expect("set a timeout");
+        let error = handshake(&mut stream, 1, Instant::now() + limit).expect_err("no answer");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 }

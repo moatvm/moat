@@ -8,7 +8,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustix::fs::{FileType, Mode, OFlags};
 
@@ -25,6 +25,8 @@ pub use crate::net::Denials;
 
 /// How much of the console is kept.
 const CONSOLE: usize = 64 << 10;
+/// How long Firecracker and the guest have to accept a vsock connection.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// This machine as a place for VMs.
 #[derive(Debug)]
@@ -295,7 +297,7 @@ impl Vm {
     }
 
     /// Connects to a vsock port in the guest. Fails at once with [`io::ErrorKind::ConnectionRefused`] when nobody
-    /// listens there, which is normal while the guest boots.
+    /// listens there, which is normal while the guest boots, and after one or two seconds when there is no answer.
     pub fn connect(&self, port: u32) -> io::Result<UnixStream> {
         let path = self.resources.root.join(config::VSOCK);
         let mut stream = connect_owned(&path, self.resources.slot.uid()).map_err(|e| match e.kind() {
@@ -303,10 +305,10 @@ impl Vm {
             io::ErrorKind::NotFound => io::Error::new(io::ErrorKind::ConnectionRefused, "the VM is not up yet"),
             _ => e,
         })?;
-        let limit = Some(Duration::from_secs(5));
+        let limit = Some(CONNECT_TIMEOUT);
         stream.set_read_timeout(limit)?;
         stream.set_write_timeout(limit)?;
-        vsock::handshake(&mut stream, port)?;
+        vsock::handshake(&mut stream, port, Instant::now() + CONNECT_TIMEOUT)?;
         stream.set_read_timeout(None)?;
         stream.set_write_timeout(None)?;
         Ok(stream)
