@@ -521,8 +521,8 @@ fn a_mistake_in_the_parameters_ends_the_vm() {
         "moat.scratch=/dev/vdc",
         "moat.ip=198.18.0.2/30",
     ] {
-        // The last one is valid, but the VM has no interface.
-        let mut vm = Vm::boot(&format!("console=ttyS0 {params}"), false);
+        // The last two are valid, but the VM has no such disk and no interface.
+        let mut vm = Vm::start(&format!("console=ttyS0 {params}"), false, false);
         vm.wait_exit(Duration::from_secs(20));
         assert!(vm.console().contains("moat-init: "), "{params}\n{}", vm.console());
     }
