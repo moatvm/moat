@@ -156,17 +156,19 @@ fn the_guest_reaches_the_services_and_nothing_else() {
     let own = TcpListener::bind("0.0.0.0:0").expect("listen on this machine");
     own.set_nonblocking(true).expect("non-blocking");
     let port = own.local_addr().expect("address").port();
-    let script = format!(
-        r#"
+    // The port comes with the host name, so that the image is the same each time and stays in the cache.
+    let script = r#"
+own=$(sed "s/.*moat.hostname=port-\([0-9]*\).*/\1/" /proc/cmdline)
+echo "PORT $own"
 try proxy-direct wget -T 5 -q -O- http://198.18.0.1/
 try proxy-anywhere wget -T 5 -q -O- http://93.184.215.14/
 cat /tmp/out
 try proxy-explicit env http_proxy=http://198.18.0.1:3128 wget -T 5 -q -O- http://example.com/
 try dns sh -c 'nslookup leak.example 8.8.8.8 | grep -q NXDOMAIN'
 try ssh-host nc -w 3 198.18.0.1 22
-try host-port nc -w 3 198.18.0.1 {port}
+try host-port nc -w 3 198.18.0.1 $own
 try lan nc -w 3 192.168.1.1 22
-try docker nc -w 3 172.17.0.1 {port}
+try docker nc -w 3 172.17.0.1 $own
 try tailscale nc -w 3 100.100.100.100 53000
 try internet nc -w 3 1.1.1.1 853
 try ping-host ping -c 1 -W 2 198.18.0.1
@@ -177,9 +179,9 @@ try forged-mac wget -T 3 -q -O- http://198.18.0.1/
 for port in 22 1024 1025; do try "vsock-$port" socat -T 3 -u OPEN:/etc/hostname VSOCK-CONNECT:2:$port; done
 echo DONE
 sleep 60
-"#
-    );
-    let (_, spec) = guest("network", &script);
+"#;
+    let (_, mut spec) = guest("network", script);
+    spec.hostname = format!("port-{port}");
     let NewVm {
         vm,
         sockets,
@@ -205,6 +207,7 @@ sleep 60
     let text = console(&vm);
     dns.join().expect("the query arrived at the resolver");
     assert!(text.contains("hello from the proxy"), "{text}");
+    assert!(text.contains(&format!("PORT {port}\n")), "{text}");
     for (name, want) in [
         ("proxy-direct", "yes"),
         ("proxy-anywhere", "yes"),
