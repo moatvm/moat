@@ -491,7 +491,12 @@ fn run<D: Dial>(
         }),
         code => {
             let said = String::from_utf8_lossy(&done.stderr);
-            Err(format!("exit code {code} in the guest: {}", printable(said.trim())))
+            let what = match code {
+                // What a shell says about a command that it does not find.
+                127 => "the image lacks a program that Moat needs (docs/agents.md)".to_owned(),
+                _ => format!("exit code {code} in the guest"),
+            };
+            Err(format!("{what}: {}", printable(said.trim())))
         }
     }
 }

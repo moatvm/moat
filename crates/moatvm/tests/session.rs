@@ -346,7 +346,8 @@ fn a_shell_in_an_image_from_a_registry() {
     assert!(err.contains("1 commit on the branch moat/"), "{err}");
     let (code, out, err, log) = shell("alpine:3.22");
     assert_eq!((code, out.as_str()), (Some(125), ""), "{err}\n{log}");
-    assert!(err.contains("Git"), "{err}");
+    assert!(err.contains("the image lacks a program"), "{err}");
+    assert!(err.contains("git: not found"), "{err}");
     assert_clean();
 }
 
