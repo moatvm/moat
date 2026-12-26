@@ -425,7 +425,13 @@ fn only_the_user_gets_in_and_nonsense_does_no_harm() {
     }
     // Attached, but then something that is no control message.
     let attach = raw(r#"{"version":1,"op":"attach","size":{"rows":0,"cols":65535}}"#);
-    assert!(ask(&[attach, raw(r#"{"control":"fly"}"#)].concat()).contains("started"));
+    let mut stream = UnixStream::connect(&path).expect("connect");
+    stream.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+    stream.write_all(&attach).expect("write");
+    let started = frame::receive::<Event>(&stream).expect("an answer");
+    assert!(matches!(started, Event::Started { .. }), "{started:?}");
+    stream.write_all(&raw(r#"{"control":"fly"}"#)).expect("write");
+    let _ = stream.read_to_end(&mut Vec::new());
     setup.wait_for_state(State::Detached);
     assert!(run.wait().expect("wait").success(), "it was displaced");
 
