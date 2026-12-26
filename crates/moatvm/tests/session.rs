@@ -391,7 +391,8 @@ fn the_log_of_a_session_is_shown_and_removed() {
     );
     assert!(!show(&["ls"]).contains(name));
 
-    let mut session = project.session("sleep 1000");
+    // It runs from its start to its end, also before the agent does.
+    let mut session = project.session("exit 0");
     let running = session.log().to_owned();
     show(&["log", "prune"]);
     assert_eq!(show(&["log", name, "--json"]), log, "it is not old");
@@ -400,8 +401,7 @@ fn the_log_of_a_session_is_shown_and_removed() {
     assert!(running.exists(), "that of a session that is running stays");
     let running = show(&["log"]);
     assert!(running.trim_end().ends_with(" is still running"), "{running}");
-    terminate_after(Duration::ZERO);
-    let _ = session.run();
+    assert_eq!(session.run().expect("run").code, 0);
     session.finish().expect("finish");
     assert_clean();
 }
