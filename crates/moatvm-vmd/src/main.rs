@@ -68,6 +68,7 @@ mod linux {
                 firecracker: part("firecracker")?,
                 jailer: part("jailer")?,
                 kernel: part("vmlinux")?,
+                mke2fs: part("mke2fs")?,
             },
             places: "/run/moat/users".into(),
         };

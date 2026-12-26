@@ -250,6 +250,8 @@ fn name(host: &str) -> HostName {
 
 async fn exchange(mut stream: impl AsyncRead + AsyncWrite + Unpin, request: &str) -> String {
     stream.write_all(request.as_bytes()).await.expect("send");
+    // TLS keeps the last of it back when the socket takes no more, and reading does not send it.
+    stream.flush().await.expect("send all");
     let mut response = Vec::new();
     // A connection that is cut off is as good an end as any other.
     let _ = timeout(Duration::from_secs(10), stream.read_to_end(&mut response))

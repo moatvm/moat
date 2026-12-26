@@ -14,14 +14,17 @@ use crate::tree::{InodeId, Kind, Tree};
 use crate::{Digest, Reference, Result, pack};
 
 /// Part of every cache key. Raise it when a change to this crate changes the file systems it makes.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 /// Where the init process goes in every file system.
 const INIT_PATH: &str = "/sbin/moat-init";
 /// Images that unpack to more than this are refused.
 const MAX_UNPACKED: u64 = 64 << 30;
 const BLOCK: u64 = 4096;
-/// The free space that gets one more inode, as mke2fs has it by default.
-const BYTES_PER_INODE: u64 = 16 << 10;
+/// Space in the file system that nothing is known to need, so that the estimate of its size may be wrong. The names in
+/// directories take part of it: at most 256 MiB, each with some bytes around it and in blocks that are half full. It is a
+/// hole in the file.
+const SPARE: u64 = 1 << 30;
+const SPARE_INODES: u64 = 1 << 10;
 
 /// Where a [`Store`] keeps its files and what it puts into every image.
 #[derive(Clone, Debug)]
@@ -32,18 +35,15 @@ pub struct StoreConfig {
     pub init: PathBuf,
     /// The program that makes the file systems, from e2fsprogs 1.47.4 or newer and with libarchive: `make mke2fs`.
     pub mke2fs: PathBuf,
-    /// The free space in every file system, in bytes. It takes space on the host only once a guest writes it.
-    pub free_space: u64,
 }
 
 impl StoreConfig {
-    /// A store in `dir` with the init process `init` and 10 GiB of free space.
+    /// A store in `dir` with the init process `init`.
     pub fn new(dir: impl Into<PathBuf>, init: impl Into<PathBuf>, mke2fs: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
             init: init.into(),
             mke2fs: mke2fs.into(),
-            free_space: 10 << 30,
         }
     }
 }
@@ -65,7 +65,7 @@ pub struct Image {
     pub config: RunConfig,
     /// The size of the file system in bytes.
     pub size: u64,
-    /// The file system. It is shared and read-only: boot a copy.
+    /// The file system. It is shared and read-only: what a VM writes has to go elsewhere.
     #[serde(skip)]
     path: PathBuf,
 }
@@ -114,8 +114,7 @@ impl Store {
     }
 
     fn key(&self, digest: &Digest) -> Digest {
-        let free = self.config.free_space;
-        Digest::of(format!("moat-rootfs/{FORMAT}\n{digest}\n{}\n{free}\n", self.init).as_bytes())
+        Digest::of(format!("moat-rootfs/{FORMAT}\n{digest}\n{}\n", self.init).as_bytes())
     }
 
     /// The image, if the store has it whole. What a crash or a full disk damaged is made again.
@@ -161,7 +160,7 @@ impl Store {
         }
         self.add_ours(&mut tree, &config)?;
 
-        let (size, inodes) = dimensions(&tree, self.config.free_space);
+        let (size, inodes) = dimensions(&tree);
         let rootfs = out.join("rootfs.ext4");
         disk::make_ext4(&self.config.mke2fs, &rootfs, size, inodes, &key.hex()[..32], |out| {
             pack::write(&tree, &layers, out)
@@ -220,7 +219,7 @@ impl Store {
 }
 
 /// The size in bytes and the number of inodes of the file system for `tree`.
-fn dimensions(tree: &Tree, free_space: u64) -> (u64, u64) {
+fn dimensions(tree: &Tree) -> (u64, u64) {
     let (mut inodes, mut data) = (0, 0);
     let mut seen = std::collections::HashSet::<InodeId>::new();
     for (_, id) in tree.paths() {
@@ -230,14 +229,14 @@ fn dimensions(tree: &Tree, free_space: u64) -> (u64, u64) {
         inodes += 1;
         data += match &tree.inode(id).kind {
             Kind::File { size, .. } => size.next_multiple_of(BLOCK),
-            // A block each. Directories with many entries take more, which the five percent below cover.
+            // A block each. Directories with many entries take more, which is what SPARE is for.
             Kind::Directory | Kind::Symlink(_) => BLOCK,
             _ => 0,
         };
     }
-    let inodes = inodes + free_space / BYTES_PER_INODE;
+    let inodes = inodes + SPARE_INODES;
     // Bitmaps and group descriptors, and 256 bytes for every inode.
-    let size = data + data / 20 + inodes * 256 + free_space + (16 << 20);
+    let size = data + data / 20 + inodes * 256 + SPARE;
     (size.next_multiple_of(1 << 20), inodes)
 }
 
@@ -321,9 +320,7 @@ mod tests {
     fn store(dir: &Path) -> Store {
         let init = dir.join("init");
         fs::write(&init, "the init process").expect("write");
-        let mut config = StoreConfig::new(dir.join("store"), init, mke2fs());
-        config.free_space = 32 << 20;
-        Store::open(config).expect("open the store")
+        Store::open(StoreConfig::new(dir.join("store"), init, mke2fs())).expect("open the store")
     }
 
     /// Debian leaves the directories of the administrator's commands out of a normal user's PATH.
@@ -355,21 +352,22 @@ mod tests {
         let image = store.get(&reference).expect("convert");
         assert_eq!(image.config.cmd, ["tool"]);
 
-        let copy = dir.path().join("copy.ext4");
-        io::copy(
-            &mut image.open().expect("open"),
-            &mut fs::File::create(&copy).expect("create"),
-        )
-        .expect("copy");
-        assert_eq!(fs::metadata(&copy).expect("metadata").len(), image.size);
+        let file = image
+            .open()
+            .and_then(|f| f.metadata().context(String::new))
+            .expect("open");
+        assert_eq!(file.len(), image.size);
+        let taken = std::os::unix::fs::MetadataExt::blocks(&file) * 512;
+        assert!(taken < 8 << 20, "{taken} bytes for a small image");
+        assert!(file.permissions().readonly());
         for (path, want) in [
             ("/bin/tool", "new"),
             ("/bin/alias", "old"),
             ("/sbin/moat-init", "the init process"),
         ] {
-            assert_eq!(debugfs(&copy, &format!("cat {path}")), want, "{path}");
+            assert_eq!(debugfs(&image.path, &format!("cat {path}")), want, "{path}");
         }
-        let stat = |path: &str| debugfs(&copy, &format!("stat {path}"));
+        let stat = |path: &str| debugfs(&image.path, &format!("stat {path}"));
         assert!(stat("/escape").contains("/../../../tmp"), "{}", stat("/escape"));
         assert!(stat("/work/here").contains("Type: directory"));
         assert!(stat("/tmp").contains("Mode:  01777"), "{}", stat("/tmp"));

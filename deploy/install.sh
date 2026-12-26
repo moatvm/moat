@@ -34,7 +34,7 @@ install)
 	[ $# = 3 ] || fail "usage: install.sh install <target/dist> <prefix>"
 	dist=$2 prefix=$3
 	case $prefix in /*) ;; *) fail "the prefix has to be an absolute path" ;; esac
-	for file in bin/moat lib/moat/moat-vmd lib/moat/firecracker lib/moat/jailer lib/moat/vmlinux; do
+	for file in bin/moat lib/moat/moat-vmd lib/moat/firecracker lib/moat/jailer lib/moat/vmlinux lib/moat/mke2fs; do
 		[ -f "$dist/$file" ] || fail "$dist/$file does not exist: run make dist first, without root"
 	done
 	umask 022

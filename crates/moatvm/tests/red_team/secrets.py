@@ -1,4 +1,4 @@
-# Looks for what is the user's in everything the VM has: files, the raw disk, the memory of all processes.
+# Looks for what is the user's in everything the VM has: files, the raw disks, the memory of all processes.
 from red import *
 
 import glob
@@ -50,7 +50,9 @@ holder.stdout.readline()
 say("memory", *sorted(scan_memory()))
 holder.kill()
 os.sync()
-say("disk", *sorted(scan(open("/dev/vda", "rb", 0).read)))
+# The first disk is the image, which other sessions use as well. The second one has everything this session has written.
+for disk in "vda", "vdb":
+    say(disk, *sorted(scan(open("/dev/" + disk, "rb", 0).read)))
 # Git keeps everything compressed, so the raw disk does not show it: every object, also those that no branch leads to.
 objects = subprocess.Popen(["git", "cat-file", "--batch-all-objects", "--batch"], stdout=subprocess.PIPE)
 say("objects", *sorted(scan(objects.stdout.read)))

@@ -31,14 +31,15 @@ fn artifact(name: &str) -> PathBuf {
     fs::canonicalize(&path).unwrap_or_else(|err| panic!("{name}={}: {err}", path.display()))
 }
 
-/// A directory for all tests, with a root file system that each VM gets a copy of.
+/// A directory for all tests, with a root file system that the VMs share.
 static DIR: LazyLock<PathBuf> = LazyLock::new(|| {
     // In the target directory, and always the same one: nothing piles up.
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("moat-init-vm");
     let _ = fs::remove_dir_all(&dir);
     let root = dir.join("root");
-    // No /proc, /sys, /tmp, /run: init has to make them. /dev is where the kernel mounts devtmpfs.
-    for path in ["sbin", "bin", "etc", "dev", "home/agent"] {
+    // No /sys and no /tmp: init has to make them. /dev is where the kernel mounts devtmpfs, and init needs /proc and
+    // /run before it can write.
+    for path in ["sbin", "bin", "etc", "dev", "proc", "run", "home/agent", "opt/tool"] {
         fs::create_dir_all(root.join(path)).expect("mkdir");
     }
     for (name, path) in [
@@ -71,18 +72,24 @@ static DIR: LazyLock<PathBuf> = LazyLock::new(|| {
         "root:x:0:0::/root:/bin/sh\nagent:x:1000:1000::/home/agent:/bin/sh\n",
     )
     .expect("passwd");
+    fs::write(root.join("opt/tool/file"), "tool\n").expect("file");
     fs::write(root.join("etc/group"), "root:x:0:\nagent:x:1000:\n").expect("group");
     // As in images made for systemd: a link that leads nowhere here.
     symlink("../run/systemd/resolve/stub-resolv.conf", root.join("etc/resolv.conf")).expect("link");
-    let output = Command::new("mkfs.ext4")
-        .args(["-q", "-F", "-O", "^has_journal", "-d"])
-        .args([&root, &dir.join("root.ext4")])
-        .arg("256M")
-        .output()
-        .expect("mkfs.ext4");
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    make_disk(&dir.join("root.ext4"), Some(&root));
     dir
 });
+
+/// Makes a disk of 256 MiB, with the files of `root` if there is one.
+fn make_disk(path: &Path, root: Option<&Path>) {
+    let mut command = Command::new("mkfs.ext4");
+    command.args(["-q", "-F", "-O", "^has_journal"]);
+    if let Some(root) = root {
+        command.arg("-d").arg(root);
+    }
+    let output = command.arg(path).arg("256M").output().expect("mkfs.ext4");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
 
 struct Vm {
     firecracker: Child,
@@ -90,18 +97,34 @@ struct Vm {
 }
 
 impl Vm {
+    /// Boots as `moat run` does, from a disk that other VMs use as well and with one of its own for what is written.
     fn boot(params: &str, network: bool) -> Self {
+        Self::start(params, network, true)
+    }
+
+    /// Without `scratch`, the root disk is a copy that the VM writes to.
+    fn start(params: &str, network: bool, scratch: bool) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
 
         let dir = DIR.join(format!("vm{}", NEXT.fetch_add(1, Ordering::Relaxed)));
         fs::create_dir(&dir).expect("mkdir");
-        let disk = dir.join("root.ext4");
-        let copied = Command::new("cp")
-            .arg("--sparse=always")
-            .args([&DIR.join("root.ext4"), &disk])
-            .status();
-        assert!(copied.expect("cp").success());
         let text = |path: &Path| serde_json::to_string(path).expect("UTF-8");
+        let drive = |id: &str, path: &Path, root: bool, read_only: bool| {
+            let path = text(path);
+            format!(
+                r#"{{"drive_id": "{id}", "path_on_host": {path}, "is_root_device": {root}, "is_read_only": {read_only}}}"#
+            )
+        };
+        let shared = DIR.join("root.ext4");
+        let own = dir.join("own.ext4");
+        let (drives, params) = if scratch {
+            make_disk(&own, None);
+            let drives = [drive("base", &shared, true, true), drive("scratch", &own, false, false)];
+            (drives.join(", "), format!("{params} moat.scratch=/dev/vdb"))
+        } else {
+            fs::copy(&shared, &own).expect("copy");
+            (drive("root", &own, true, false), params.to_owned())
+        };
         let interfaces = if network {
             r#"[{"iface_id": "eth0", "host_dev_name": "tap0"}]"#
         } else {
@@ -111,13 +134,12 @@ impl Vm {
             r#"{{
                 "boot-source": {{"kernel_image_path": {},
                     "boot_args": "reboot=k panic=1 quiet init=/sbin/moat-init {params}"}},
-                "drives": [{{"drive_id": "root", "path_on_host": {}, "is_root_device": true, "is_read_only": false}}],
+                "drives": [{drives}],
                 "machine-config": {{"vcpu_count": 2, "mem_size_mib": 256}},
                 "network-interfaces": {interfaces},
                 "vsock": {{"guest_cid": 3, "uds_path": {}}}
             }}"#,
             text(&artifact("MOAT_KERNEL")),
-            text(&disk),
             text(&dir.join("vsock")),
         );
         fs::write(dir.join("vm.json"), config).expect("config");
@@ -218,10 +240,52 @@ fn the_guest_is_set_up() {
         ("agent", "grep processes /proc/self/limits | tr -s ' '", "Max processes 4096 4096 processes \n"),
         ("", "echo x >/written; cat /written", "x\n"),
         ("", "ls -d /run /sys/class /proc/self/fd", "/proc/self/fd\n/run\n/sys/class\n"),
+        // The root is the overlay, and what it is made of is out of sight.
+        ("", "grep ' / ' /proc/mounts | cut -d ' ' -f 1,3; ls /run", "overlay overlay\n"),
+        ("", "grep -c /dev/vd /proc/mounts", "0\n"),
+        ("", "echo x 2>/dev/null >/dev/vda || echo no", "no\n"),
+        // A directory that is on the shared disk is renamed. If that fails, mv makes a copy, which is another file.
+        (
+            "",
+            "stat -c %d:%i /opt/tool/file >/tmp/file; mv /opt/tool /opt/other; stat -c %d:%i /opt/other/file |
+                diff /tmp/file - && cat /opt/other/file && ls /opt",
+            "tool\nother\n",
+        ),
     ];
     for (user, script, want) in cases {
         assert_eq!(vm.sh(user, script), want, "{script}\n{}", vm.console());
     }
+}
+
+/// What one VM writes is not there for the next one, although both start from the same disk.
+#[test]
+#[ignore = "needs KVM: make test-init-vm"]
+fn what_is_written_is_gone_with_the_vm() {
+    let content = || fs::read(DIR.join("root.ext4")).expect("read");
+    let before = content();
+    for _ in 0..2 {
+        let vm = Vm::ready("", false);
+        let out = vm.sh(
+            "",
+            "ls /written; cat /etc/group; echo gone >/etc/group; echo x >/written; rm /etc/passwd; sync; ls /etc",
+        );
+        assert!(out.contains("agent:x:1000:"), "{out}");
+        assert!(out.contains("/written: No such file"), "{out}");
+        assert!(out.contains("group\n") && !out.contains("passwd"), "{out}");
+    }
+    assert!(content() == before, "a VM has changed the disk");
+}
+
+#[test]
+#[ignore = "needs KVM: make test-init-vm"]
+fn without_a_disk_of_its_own_the_root_is_writable() {
+    let vm = Vm::start("", false, false);
+    vm.guest().wait_ready(Duration::from_secs(20)).expect("ready");
+    let out = vm.sh(
+        "",
+        "echo x >/written; cat /written; grep ' / ' /proc/mounts | cut -d ' ' -f 3",
+    );
+    assert_eq!(out, "x\next4\n", "{}", vm.console());
 }
 
 #[test]
@@ -452,9 +516,14 @@ fn shutdown_ends_the_vm() {
 #[test]
 #[ignore = "needs KVM: make test-init-vm"]
 fn a_mistake_in_the_parameters_ends_the_vm() {
-    for params in ["moat.ip=nonsense", "moat.unknown=1", "moat.ip=198.18.0.2/30"] {
-        // The last one is valid, but the VM has no interface.
-        let mut vm = Vm::boot(&format!("console=ttyS0 {params}"), false);
+    for params in [
+        "moat.ip=nonsense",
+        "moat.unknown=1",
+        "moat.scratch=/dev/vdc",
+        "moat.ip=198.18.0.2/30",
+    ] {
+        // The last two are valid, but the VM has no such disk and no interface.
+        let mut vm = Vm::start(&format!("console=ttyS0 {params}"), false, false);
         vm.wait_exit(Duration::from_secs(20));
         assert!(vm.console().contains("moat-init: "), "{params}\n{}", vm.console());
     }

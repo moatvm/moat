@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use moatvm_proto::PORT;
 use nix::errno::Errno;
-use nix::mount::{MsFlags, mount};
+use nix::mount::{MsFlags, mount, umount};
 use nix::sys::reboot::{RebootMode, reboot};
 use nix::sys::resource::{Resource, setrlimit};
 use nix::sys::signal::{Signal, kill};
@@ -22,7 +22,7 @@ use nix::sys::socket::{
     AddressFamily, Backlog, SockFlag, SockType, VsockAddr, accept4, bind, getpeername, listen, socket,
 };
 use nix::time::{ClockId, clock_gettime};
-use nix::unistd::{Pid, sethostname, sync};
+use nix::unistd::{Pid, chdir, chroot, sethostname, sync};
 
 use crate::params::Params;
 use crate::processes::Processes;
@@ -53,10 +53,9 @@ pub fn run() -> ! {
 /// Everything up to the first connection. Returns only if something failed.
 fn start() -> Result<Infallible, String> {
     let started_us = since_boot_us();
+    let params = read_params()?;
+    make_root(params.scratch.as_deref())?;
     mount_all()?;
-    // The kernel mounts the root device read-only unless told otherwise.
-    mount(None::<&str>, "/", None::<&str>, MsFlags::MS_REMOUNT, None::<&str>)
-        .map_err(|err| format!("make / writable: {}", err.desc()))?;
     make_scratch_dirs().map_err(|err| format!("/run, /tmp: {err}"))?;
     if let Err(err) = fs::write("/proc/sys/vm/max_map_count", MEMORY_MAPS) {
         log!("limit of memory maps: {err}");
@@ -68,8 +67,6 @@ fn start() -> Result<Infallible, String> {
         log!("limit of processes: {}", err.desc());
     }
 
-    let cmdline = fs::read_to_string("/proc/cmdline").map_err(|err| format!("/proc/cmdline: {err}"))?;
-    let params = Params::parse(&cmdline)?;
     sethostname(&params.hostname).map_err(|err| format!("set the hostname: {}", err.desc()))?;
     net::configure(&params)?;
     write_etc(&params).map_err(|err| format!("/etc: {err}"))?;
@@ -91,6 +88,50 @@ fn start() -> Result<Infallible, String> {
         server.ready_us - started_us
     );
     server.run(|| accept_host(&listener))
+}
+
+/// Reads the kernel's command line. `/proc` is mounted only for that, because the root is not the final one yet.
+fn read_params() -> Result<Params, String> {
+    // A root that cannot be written to has the directory already, because moatvm-rootfs adds it.
+    let _ = fs::create_dir_all("/proc");
+    mount(Some("proc"), "/proc", Some("proc"), MsFlags::empty(), None::<&str>)
+        .map_err(|err| format!("mount /proc: {}", err.desc()))?;
+    let cmdline = fs::read_to_string("/proc/cmdline").map_err(|err| format!("/proc/cmdline: {err}"));
+    umount("/proc").map_err(|err| format!("unmount /proc: {}", err.desc()))?;
+    Params::parse(&cmdline?)
+}
+
+/// Makes the root file system writable. With a `scratch` disk it becomes an overlay: what is read comes from the root
+/// disk, which other VMs use as well and nobody can write to, and what is written goes to the scratch disk. The kernel
+/// has mounted `/dev` already, so the disk is there.
+fn make_root(scratch: Option<&str>) -> Result<(), String> {
+    let none = None::<&str>;
+    let Some(scratch) = scratch else {
+        // The kernel mounts the root device read-only unless told otherwise.
+        return mount(none, "/", none, MsFlags::MS_REMOUNT, none)
+            .map_err(|err| format!("make / writable: {}", err.desc()));
+    };
+    let step = |what: &'static str| move |err: Errno| format!("{what}: {}", err.desc());
+    // /run is a directory that is always there. What it is used for here is out of reach afterwards.
+    mount(Some(scratch), "/run", Some("ext4"), MsFlags::empty(), none).map_err(step("mount the scratch disk"))?;
+    for dir in ["/run/upper", "/run/work", "/run/root"] {
+        fs::create_dir(dir).map_err(|err| format!("create {dir}: {err}"))?;
+    }
+    // Without redirect_dir, a directory of the image could not be renamed.
+    let layers = "lowerdir=/,upperdir=/run/upper,workdir=/run/work,redirect_dir=on";
+    mount(
+        Some("overlay"),
+        "/run/root",
+        Some("overlay"),
+        MsFlags::empty(),
+        Some(layers),
+    )
+    .map_err(step("mount the overlay"))?;
+    // pivot_root needs a place for the old root in the new one. Moving a mount over it does not.
+    chdir("/run/root").map_err(step("enter the new root"))?;
+    mount(Some("."), "/", none, MsFlags::MS_MOVE, none).map_err(step("move the new root"))?;
+    chroot(".").map_err(step("change the root"))?;
+    chdir("/").map_err(step("enter /"))
 }
 
 /// Mounts what programs expect to find, in this order, and creates missing mount points.

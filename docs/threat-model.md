@@ -10,9 +10,9 @@ countermeasure listed here is a security change.
 countermeasures to attacks 5, 8 and 9: no route out, the jail, and limits on CPU, memory, disk and bandwidth, and the
 host's side of the [guest protocol](proto.md) and of the [terminal](run.md#terminal) (attacks 10 and 11), the
 [socket](attach.md) of a session (attack 12), a [small service](vmd.md) as the only part with root (attack 13),
-[upload limits](ask.md#upload-limits) (attacks 1 and 9), and [questions](ask.md) to the user (attack 14). The
-[phases](concept.md#phases) say when each countermeasure comes, and each phase ends with a test that tries to get around
-it.
+[upload limits](ask.md#upload-limits) (attacks 1 and 9), [questions](ask.md) to the user (attack 14), and a shared disk
+that no session can write to (attack 15). The [phases](concept.md#phases) say when each countermeasure comes, and each
+phase ends with a test that tries to get around it.
 
 ## What Moat protects
 
@@ -69,6 +69,7 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | 12 | Get at the session of another user | a program of another user on the host connects to the socket of a session, or puts one in its place | the socket is in a directory that only the user can enter, and the kernel says who connects; the session process takes [no path, command or environment](attach.md#the-socket) from there |
 | 13 | Become root on the host | somebody has taken over the session process through a bug in a parser, or a program of the user talks to the service that makes the VMs | the session process has only the user's rights; [`moat-vmd`](vmd.md#attacks) takes numbers within limits and an open file, no path, command or bytes of a guest, runs only what is root's, and is in a sandbox of systemd's |
 | 14 | Get a yes the user did not mean | a drawn copy of Moat's menu, a question that comes up while the user types, a request that is swapped before the answer, so many questions that the user gives in | an answer counts only [behind the Moat key](ask.md#against-a-hostile-agent), after all of the question has been on the screen for a moment (a terminal that is too small takes no yes), and for the request it was shown with; one question per destination, few at a time, and one key that ends them; nothing leaves before the answer, no DNS query either |
+| 15 | Leave something for the next session | root in the VM changes the agent's program on the disk that other sessions start from | that disk is [read-only](vm.md#disks) for the guest, for Firecracker and for the VM's user, and each user has copies of their own; what a session writes is on a disk that is gone with the VM |
 
 Every denial is written to the session log together with every connection and every DNS lookup, so that an attempt
 is visible afterwards.
@@ -87,6 +88,9 @@ What Moat does not protect against, by design:
 - **Programs of the user can use the user's sessions.** Whatever runs on the host with the user's rights can attach to a
   session, as it can read the user's files. The API key is not to be had there, and the memory of the session process
   is closed to them (`PR_SET_DUMPABLE`). They can of course get it where the user has it from.
+- **Sessions of one user can notice each other.** They share a CPU and the cache of the disk they start from, so one can
+  measure what another one has just read there. That tells which parts of the image are in use, and two hostile sessions
+  could pass bits to each other that way.
 - **Members of the group `moat` can use up the machine.** VMs do not count towards the limits of a user's own processes
   ([vmd.md](vmd.md#who-may-use-it)).
 - **Subscription mode gives up countermeasure 2.** With a Claude or ChatGPT subscription the user signs in inside the

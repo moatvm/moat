@@ -13,6 +13,8 @@ pub struct Params {
     pub gateway: Option<Ipv4Addr>,
     /// `moat.dns`: the name server.
     pub dns: Option<Ipv4Addr>,
+    /// `moat.scratch`: the disk for everything that is written. Without it the root disk itself is made writable.
+    pub scratch: Option<String>,
 }
 
 impl Params {
@@ -25,6 +27,7 @@ impl Params {
             address: None,
             gateway: None,
             dns: None,
+            scratch: None,
         };
         for word in cmdline.split_ascii_whitespace() {
             let Some(param) = word.strip_prefix("moat.") else {
@@ -37,6 +40,7 @@ impl Params {
                 "ip" => params.address = Some(parse_cidr(value).ok_or_else(invalid)?),
                 "gw" => params.gateway = Some(value.parse().map_err(|_| invalid())?),
                 "dns" => params.dns = Some(value.parse().map_err(|_| invalid())?),
+                "scratch" if is_disk(value) => params.scratch = Some(value.to_owned()),
                 _ => return Err(invalid()),
             }
         }
@@ -67,6 +71,10 @@ fn parse_cidr(value: &str) -> Option<(Ipv4Addr, u8)> {
     Some((address.parse().ok()?, prefix))
 }
 
+fn is_disk(value: &str) -> bool {
+    matches!(value.strip_prefix("/dev/vd").map(str::as_bytes), Some([b'a'..=b'z']))
+}
+
 /// One label of RFC 1123.
 fn is_hostname(value: &str) -> bool {
     (1..=63).contains(&value.len())
@@ -83,7 +91,7 @@ mod tests {
     fn reads_its_own_parameters_only() {
         let params = Params::parse(
             "console=ttyS0 reboot=k panic=1 init=/sbin/moat-init moat.ip=198.18.0.2/30 moat.gw=198.18.0.1 \
-             moat.dns=198.18.0.1 moat.hostname=fix-tests\n",
+             moat.dns=198.18.0.1 moat.scratch=/dev/vdb moat.hostname=fix-tests\n",
         )
         .expect("valid");
         assert_eq!(
@@ -93,6 +101,7 @@ mod tests {
                 address: Some((Ipv4Addr::new(198, 18, 0, 2), 30)),
                 gateway: Some(Ipv4Addr::new(198, 18, 0, 1)),
                 dns: Some(Ipv4Addr::new(198, 18, 0, 1)),
+                scratch: Some("/dev/vdb".to_owned()),
             }
         );
         assert_eq!(
@@ -120,6 +129,10 @@ mod tests {
             "moat.ip=198.18.0.2/30 moat.gw=",
             "moat.gw=198.18.0.1",
             "moat.dns=dns.example",
+            "moat.scratch=",
+            "moat.scratch=vdb",
+            "moat.scratch=/dev/vdb1",
+            "moat.scratch=/dev/../etc",
             "moat.hostname=",
             "moat.hostname=a.b",
             "moat.hostname=-a",

@@ -102,12 +102,18 @@ pub fn serve(connection: OwnedFd, stop: impl AsFd, config: &Config, say: &dyn Fn
                 },
                 State::None,
             ) => {
-                let made = spec(vcpus, memory_mib, session, files).and_then(|(spec, image)| {
+                // The other side has nothing to say now. So if there is something, it has gone.
+                let go_on = || match wait(connection.as_fd(), stop, Some(Instant::now()))? {
+                    Ready::TimeOut => Ok(()),
+                    Ready::Message => Err(io::Error::other("the session has ended")),
+                    Ready::Stop => Err(io::Error::other("moat-vmd is being stopped")),
+                };
+                let made = spec(vcpus, memory_mib, session, files).and_then(|(spec, image, size)| {
                     let host = Host::open(config.host.clone())?;
                     for problem in host.problems() {
                         say(&format!("left by an earlier VM: {problem}"));
                     }
-                    host.prepare(&spec, &image)
+                    host.prepare(&spec, host.base(user, &image, size, &go_on)?)
                 });
                 let NewVm { vm, sockets, denials } = match made {
                     Ok(made) => made,
@@ -168,8 +174,8 @@ pub fn serve(connection: OwnedFd, stop: impl AsFd, config: &Config, say: &dyn Fn
     Ok(())
 }
 
-/// Checks what the user wants. Returns it with the image.
-fn spec(vcpus: u64, memory_mib: u64, session: u64, files: Vec<OwnedFd>) -> Result<(VmSpec, File)> {
+/// Checks what the user wants. Returns it with the image and its size.
+fn spec(vcpus: u64, memory_mib: u64, session: u64, files: Vec<OwnedFd>) -> Result<(VmSpec, File, u64)> {
     let bad = |what: String| Err(Error::Invalid(what));
     let Ok(vcpus @ 1..=MAX_VCPUS) = u8::try_from(vcpus) else {
         return bad(format!("a VM has 1 to {MAX_VCPUS} CPUs"));
@@ -188,16 +194,17 @@ fn spec(vcpus: u64, memory_mib: u64, session: u64, files: Vec<OwnedFd>) -> Resul
         what: "look at the image".to_owned(),
         source,
     })?;
-    // It may grow after this. The VM's disk will not.
     let size = metadata.len();
     if !metadata.is_file() || !(MIN_DISK..=MAX_DISK).contains(&size) {
         return bad(format!("the image has to be a file of 1 MiB to {} GiB", MAX_DISK >> 30));
     }
-    let mut spec = VmSpec::new(size);
-    spec.vcpus = vcpus;
-    spec.memory_mib = memory_mib;
-    spec.hostname = format!("moat-{session:06x}");
-    Ok((spec, image))
+    let spec = VmSpec {
+        vcpus,
+        memory_mib,
+        hostname: format!("moat-{session:06x}"),
+        ..VmSpec::default()
+    };
+    Ok((spec, image, size))
 }
 
 /// Takes one of the user's places for a VM, until the file is closed.
@@ -299,7 +306,8 @@ mod tests {
                     dir: missing.clone(),
                     firecracker: missing.clone(),
                     jailer: missing.clone(),
-                    kernel: missing,
+                    kernel: missing.clone(),
+                    mke2fs: missing,
                 },
                 places: places.0.join("places"),
             };

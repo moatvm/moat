@@ -11,7 +11,7 @@ use rustix::net::{
 };
 
 /// Raise it when a message changes its meaning. It is the first number of every request, and stays that.
-const VERSION: u64 = 1;
+const VERSION: u64 = 2;
 /// The most files of a message: those in the answer to [`Request::Prepare`].
 pub const MAX_FILES: usize = 7;
 /// Longer texts are cut off.
