@@ -1,0 +1,27 @@
+[package]
+name = "moatvm-vm"
+description = "Runs a session's microVM in a network that ends at the policy proxy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Only the events: writing them is up to the caller.
+moatvm-log.workspace = true
+# Firecracker's configuration and nft's output are JSON.
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Safe wrappers for the system calls the standard library lacks: setns, netlink sockets, flock, poll.
+rustix = { version = "1.1", features = ["event", "fs", "net", "process", "thread"] }
+
+[dev-dependencies]
+# The tests boot a real image.
+moatvm-rootfs = { path = "../moatvm-rootfs" }
+
+[lints]
+workspace = true

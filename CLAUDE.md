@@ -38,6 +38,8 @@ the maintainer before implementing it.
 | `crates/moatvm-log` | the session log as JSON lines, shared by all parts ([docs/log.md](docs/log.md)) |
 | `crates/moatvm-dns` | the resolver ([docs/dns.md](docs/dns.md)) |
 | `crates/moatvm-proxy` | the policy proxy ([docs/proxy.md](docs/proxy.md)) |
+| `crates/moatvm-rootfs` | OCI images to ext4 root file systems ([docs/rootfs.md](docs/rootfs.md)) |
+| `crates/moatvm-vm` | the Firecracker microVM, its jail and its network ([docs/vm.md](docs/vm.md)) |
 
 ## Platforms
 
@@ -47,6 +49,7 @@ Linux first (Firecracker with the jailer, nftables), macOS later (Virtualization
 - Linux-only code goes behind `#[cfg(target_os = "linux")]`, macOS-only code behind `"macos"`, each with a
   counterpart that returns a clear error on other systems. Neither build may break because of the other.
 - `make lint` runs clippy for a Linux and a macOS target on either system, so both sides of every `cfg` are compiled.
+- Firecracker, the jailer and the guest kernel are pinned with checksums in [deploy/versions.env](deploy/versions.env).
 - Firecracker needs Linux with `/dev/kvm`. Code that is not tied to the VM (policy, proxy rules, resolver, protocol)
   must be testable without it.
 
@@ -62,6 +65,8 @@ or let rustup install it on first use. To change the Rust version, edit both fil
 | Lint, tests and build: run before you say work is done | `make check` |
 | Tests / one crate | `make test` / `cargo test -p moatvm` |
 | Lint (pinned versions agree, `cargo fmt --check`, clippy `-D warnings` for Linux and macOS) | `make lint` |
+| Firewall tests, on Linux as root | `make test-root` |
+| Tests with real microVMs, on Linux with KVM as root | `make test-vm` |
 | Format | `make fmt` |
 | The static `moat-init` / its tests in a microVM (needs KVM, [docs/init.md](docs/init.md#tests)) | `make build-init` / `make test-init-vm KERNEL=…` |
 

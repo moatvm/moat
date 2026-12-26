@@ -4,10 +4,12 @@ Moat lets a coding agent run unattended in a microVM. This document says what Mo
 countermeasure answers which attack. It is the reference for design and for review: a change that weakens a
 countermeasure listed here is a security change.
 
-**Status:** mostly design. Implemented so far, as libraries that no command uses yet: the [resolver](dns.md) (attack 3),
-the [proxy](proxy.md) (attacks 1, 2, 4, the proxy's part of 5, and placeholders for 6) and the host's side of the
-[guest protocol](proto.md) (attack 10). The [phases](concept.md#phases) say when each countermeasure comes, and each
-phase ends with a test that tries to get around it.
+**Status:** in progress. Implemented so far, as libraries that no command uses yet: the [resolver](dns.md) (attack 3),
+the [proxy](proxy.md) (attacks 1, 2, 4, the proxy's part of 5, and placeholders for 6), the host's side of the
+[guest protocol](proto.md) (attack 10), and on Linux the VM ([vm.md](vm.md)) with its part of the countermeasures to
+attacks 5, 8 and 9: no route out, the jail, and limits on CPU, memory, disk and bandwidth. The
+[phases](concept.md#phases) say when each countermeasure comes, and each phase ends with a test that tries to get around
+it.
 
 ## What Moat protects
 
@@ -38,6 +40,7 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | Boundary | What crosses it |
 |---|---|
 | VM to session process | packets on the network device, DNS queries, vsock messages (terminal, ports, files), disk images |
+| Image to host | the layers of a container image, which the host unpacks into a file system ([limits](rootfs.md)) |
 | Session process to the internet | only connections the proxy opens itself, after the policy allowed them |
 | Result to the developer's repository | commits on a branch (mode `git`) or a diff (mode `copy`) |
 
@@ -49,11 +52,11 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | 2 | Leak through the model API | a prompt to an Anthropic or OpenAI account of the attacker; an image by URL, which Anthropic fetches from the attacker's server | the proxy puts in the key; requests with another key are denied, and so are requests that make the provider's servers contact another server |
 | 3 | Leak through DNS | resolving `secret.attacker.tld` | the host's [resolver](dns.md) answers only names from the policy and forwards nothing |
 | 4 | Get around the host list | domain fronting, shared CDN addresses, forged DNS answers | the proxy resolves names itself and compares SNI, the `Host` header and the policy after terminating TLS |
-| 5 | Reach internal systems | router, NAS, metadata endpoint, tailnet, Docker networks, the host's `localhost` | no routing out of the VM; the proxy refuses private, link-local and Tailscale ranges and the networks of the host's own interfaces after resolving |
+| 5 | Reach internal systems | router, NAS, metadata endpoint, tailnet, Docker networks, the host's `localhost` | no routing out of the VM: its network namespace has no link to the host, and a firewall denies the rest; the proxy refuses private, link-local and Tailscale ranges and the networks of the host's own interfaces after resolving |
 | 6 | Steal credentials | API keys, Git tokens, SSH keys from `~` | no secrets in the VM, only placeholders; the home directory is not mounted |
 | 7 | Change the host | files outside the project, Git hooks, `.envrc` | the workspace is a copy; the result comes back as a branch or a patch, and nothing from it runs on the host |
 | 8 | Break out of the VM | a bug in the kernel or the VMM | hardware virtualization, the Firecracker jailer or the hypervisor's sandbox, a user of its own, seccomp |
-| 9 | Use up resources | mining, a fork bomb, filling the disk | cgroup limits, a disk quota, a bandwidth and byte budget per session |
+| 9 | Use up resources | mining, a fork bomb, filling the disk | cgroup limits, a disk image of fixed size, a bandwidth and byte budget per session |
 | 10 | Attack the session process over vsock | oversized or malformed messages, replies that never come, escape sequences in an error message | the host opens every connection and offers the guest none; frames, waiting times and collected output are bounded ([proto.md](proto.md#what-the-host-may-rely-on)) |
 
 Every denial is written to the session log together with every connection and every DNS lookup, so that an attempt

@@ -4,6 +4,7 @@
 //! refuses instead. So an agent that fills the disk or the log cannot act unseen. The events are in `docs/log.md`.
 
 use std::io::{self, Write};
+use std::net::Ipv4Addr;
 use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
@@ -66,6 +67,18 @@ pub enum Event<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<&'a str>,
     },
+    /// The firewall stopped a packet of the guest. Only some of many are recorded, see [`Event::Firewall`].
+    Packet {
+        reason: PacketReason,
+        /// The IP protocol number: 1 is ICMP, 6 TCP, 17 UDP.
+        protocol: u8,
+        destination: Ipv4Addr,
+        /// The destination port, for TCP and UDP.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        port: Option<u16>,
+    },
+    /// How many packets the firewall stopped in the whole session.
+    Firewall { denied: u64, spoofed: u64 },
 }
 
 /// What the proxy did with a request.
@@ -74,6 +87,16 @@ pub enum Event<'a> {
 pub enum Decision {
     Allow,
     Deny,
+}
+
+/// Why the firewall stopped a packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PacketReason {
+    /// The guest may not go there, or has too many connections.
+    Denied,
+    /// The source address is not the guest's.
+    Spoofed,
 }
 
 /// What the resolver answered.
@@ -217,6 +240,36 @@ mod tests {
             lines[1]
         );
         assert!(!text.contains('\u{1b}'), "no terminal escapes in the log");
+    }
+
+    #[test]
+    fn stopped_packets() {
+        let ping = Event::Packet {
+            reason: PacketReason::Denied,
+            protocol: 1,
+            destination: Ipv4Addr::new(192, 168, 1, 1),
+            port: None,
+        };
+        let forged = Event::Packet {
+            reason: PacketReason::Spoofed,
+            protocol: 6,
+            destination: Ipv4Addr::new(198, 18, 0, 1),
+            port: Some(443),
+        };
+        let total = Event::Firewall { denied: 3, spoofed: 1 };
+        for (event, want) in [
+            (
+                ping,
+                r#"{"event":"packet","reason":"denied","protocol":1,"destination":"192.168.1.1"}"#,
+            ),
+            (
+                forged,
+                r#"{"event":"packet","reason":"spoofed","protocol":6,"destination":"198.18.0.1","port":443}"#,
+            ),
+            (total, r#"{"event":"firewall","denied":3,"spoofed":1}"#),
+        ] {
+            assert_eq!(serde_json::to_string(&event).expect("JSON"), want);
+        }
     }
 
     #[test]

@@ -6,6 +6,10 @@ CARGO ?= cargo
 # either system. Each target must be listed in rust-toolchain.toml. Some crates compile C (aws-lc-sys), for which there
 # is no compiler for the other system. Clippy never links, so one that does nothing (true) is enough.
 LINT_TARGETS ?= x86_64-unknown-linux-gnu aarch64-apple-darwin
+# Where the pinned Firecracker and guest kernel for the tests go. The tests with microVMs also work in there.
+ARTIFACTS ?= $(HOME)/.cache/moat/artifacts
+# What runs the test binaries of test-root and test-vm. Cargo itself runs as you.
+AS_ROOT ?= sudo -E
 
 # moat-init is linked statically: the image it runs in may have no C library, or another one.
 INIT_TARGET ?= x86_64-unknown-linux-musl
@@ -14,7 +18,8 @@ FIRECRACKER ?= $(shell command -v firecracker)
 BUSYBOX ?= $(shell command -v busybox)
 
 .DEFAULT_GOAL := help
-.PHONY: help bootstrap build build-init test test-init-vm lint lint-versions lint-fmt lint-clippy fmt check clean
+.PHONY: help bootstrap build build-init test test-root test-vm test-init-vm lint lint-versions lint-fmt lint-clippy fmt \
+	check clean
 
 help: ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  %-13s %s\n", $$1, $$2}'
@@ -30,6 +35,17 @@ build-init: ## Build moat-init, the static binary that is PID 1 in the VM
 
 test: ## Run all tests
 	$(CARGO) test --workspace --locked
+
+test-root test-vm: export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER = $(AS_ROOT)
+
+test-root: ## Firewall and network tests, on Linux as root (AS_ROOT=env if you are root)
+	$(CARGO) test -p moatvm-vm --lib --locked -- --ignored
+
+# One at a time: a test looks at what a VM leaves behind, under a name that the next VM gets.
+test-vm: ## Tests with real microVMs, on Linux with KVM as root; builds the guest kernel once
+	deploy/fetch-firecracker.sh "$(ARTIFACTS)"
+	deploy/kernel/build.sh "$(ARTIFACTS)"
+	MOAT_TEST_ARTIFACTS="$(ARTIFACTS)" $(CARGO) test -p moatvm-vm --test microvm --locked -- --ignored --test-threads=1
 
 # Unprivileged: in a user and network namespace of its own the test may have a tap device. On Debian
 # mkfs.ext4 is in /usr/sbin, which is not in the PATH of a normal user.
@@ -61,6 +77,8 @@ lint-versions:
 lint-fmt:
 	$(CARGO) fmt --all --check
 
+# Some crates compile C in their build scripts, and there is no compiler for the other system. Clippy never links, so
+# for a target that is not this machine a compiler that does nothing (true) is enough.
 lint-clippy:
 	@set -e; host=$$(rustc -vV | sed -n 's/^host: //p'); for target in $(LINT_TARGETS); do \
 		echo "$(CARGO) clippy --target $$target"; \

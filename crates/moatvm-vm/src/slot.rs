@@ -1,0 +1,111 @@
+//! Numbers for running VMs. Everything a VM has on the host is named after its slot: the user, the network namespace,
+//! the cgroup and the jail.
+
+use std::fs::{self, File};
+use std::io;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+
+use rustix::fs::{FlockOperation, flock};
+
+/// Where the locks are: the same place for all programs and all directories, because users, namespaces and cgroups
+/// exist once per machine. Like those, it is empty after a reboot.
+const DIR: &str = "/run/moat/slots";
+/// Its parent, which only root may enter: whoever can open a lock file can also hold the lock.
+const PARENT: &str = "/run/moat";
+/// The most VMs at the same time.
+pub const COUNT: u32 = 1024;
+/// The user of slot 0. Above the ranges that distributions give to users and containers by default.
+const FIRST_UID: u32 = 430_000;
+
+/// Whether `uid` is a user that VMs run as.
+pub fn is_vm_user(uid: u32) -> bool {
+    (FIRST_UID..FIRST_UID + COUNT).contains(&uid)
+}
+
+fn make_dir() -> io::Result<()> {
+    fs::create_dir_all(PARENT)?;
+    fs::set_permissions(PARENT, fs::Permissions::from_mode(0o700))?;
+    fs::create_dir_all(DIR)
+}
+
+/// A number no other running VM on this machine has, until it is dropped or the process dies.
+#[derive(Debug)]
+pub struct Slot {
+    pub number: u32,
+    _lock: File,
+}
+
+impl Slot {
+    /// Takes the lowest free number.
+    pub fn claim() -> io::Result<Self> {
+        make_dir()?;
+        for number in 0..COUNT {
+            if let Some(slot) = Self::try_claim(number)? {
+                return Ok(slot);
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::QuotaExceeded,
+            format!("{COUNT} VMs are running already"),
+        ))
+    }
+
+    /// All numbers that were in use at some time and are not now.
+    pub fn unused() -> io::Result<Vec<Self>> {
+        make_dir()?;
+        let mut out = Vec::new();
+        for entry in fs::read_dir(DIR)? {
+            if let Some(number) = entry?.file_name().to_str().and_then(|n| n.parse().ok()) {
+                out.extend(Self::try_claim(number)?);
+            }
+        }
+        Ok(out)
+    }
+
+    fn try_claim(number: u32) -> io::Result<Option<Self>> {
+        // The files are never removed: a lock on a file that is gone would lock nothing.
+        let path = Path::new(DIR).join(number.to_string());
+        let mut options = File::options();
+        let lock = options
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(path)?;
+        match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => Ok(Some(Self { number, _lock: lock })),
+            Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn uid(&self) -> u32 {
+        FIRST_UID + self.number
+    }
+
+    /// The name for namespace, cgroup and jail.
+    pub fn name(&self) -> String {
+        format!("moat-{}", self.number)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs root: make test-root"]
+    fn only_root_can_hold_a_slot() {
+        // An older version, or somebody's umask, may have left it open.
+        fs::create_dir_all(DIR).expect("create");
+        fs::set_permissions(PARENT, fs::Permissions::from_mode(0o755)).expect("open the directory");
+        let slot = Slot::claim().expect("claim");
+        let mode = |path: &Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o777;
+        assert_eq!(mode(Path::new(PARENT)), 0o700);
+        let other = Slot::claim().expect("claim another");
+        assert_ne!(slot.number, other.number);
+        assert!(is_vm_user(slot.uid()) && is_vm_user(other.uid()));
+        assert!(!is_vm_user(0) && !is_vm_user(1000) && !is_vm_user(FIRST_UID + COUNT));
+    }
+}
