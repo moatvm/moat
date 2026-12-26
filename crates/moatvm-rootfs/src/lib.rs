@@ -7,6 +7,7 @@
 //! The content of an image is not trusted on the host: nothing of it is run or mounted, sizes are bounded, and no
 //! path in it can lead outside the directory it is unpacked into.
 
+mod archive;
 mod digest;
 mod error;
 mod layer;

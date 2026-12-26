@@ -15,6 +15,9 @@ use crate::error::Context;
 use crate::manifest::{self, Descriptor, MAX_MANIFEST, Manifest};
 use crate::{Digest, Error, Reference, Result};
 
+/// How long a registry may send nothing. Short in tests, which wait for it.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
+
 /// Where the blobs of one image are.
 pub enum Source {
     Registry(Registry),
@@ -169,6 +172,8 @@ impl Registry {
             .https_only(!local)
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(20)))
+            // A server that stops in the middle; a slow one may take as long as it needs.
+            .timeout_per_read(Some(IDLE_TIMEOUT))
             .timeout_recv_response(Some(Duration::from_secs(60)))
             .user_agent(concat!("moat/", env!("CARGO_PKG_VERSION")))
             .build()

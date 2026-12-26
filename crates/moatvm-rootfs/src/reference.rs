@@ -48,6 +48,8 @@ impl FromStr for Reference {
             _ => (name, "latest"),
         };
         let (registry, repository) = match name.split_once('/') {
+            // The images Docker itself maintains are below library/, also when the registry is named.
+            Some(("docker.io", rest)) if !rest.contains('/') => ("docker.io", format!("library/{rest}")),
             Some((first, rest)) if first.contains(['.', ':']) || first == "localhost" => (first, rest.to_owned()),
             Some(_) => ("docker.io", name.to_owned()),
             None => ("docker.io", format!("library/{name}")),
@@ -116,6 +118,9 @@ mod tests {
         let cases = [
             ("debian", "docker.io/library/debian:latest".to_owned()),
             ("debian:13", "docker.io/library/debian:13".to_owned()),
+            ("docker.io/debian:13", "docker.io/library/debian:13".to_owned()),
+            ("docker.io/library/debian", "docker.io/library/debian:latest".to_owned()),
+            ("docker.io/alpine/socat", "docker.io/alpine/socat:latest".to_owned()),
             ("alpine/socat", "docker.io/alpine/socat:latest".to_owned()),
             ("ghcr.io/moatvm/base:1", "ghcr.io/moatvm/base:1".to_owned()),
             ("localhost:5000/a/b/c", "localhost:5000/a/b/c:latest".to_owned()),

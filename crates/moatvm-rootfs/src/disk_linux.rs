@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 
 use rustix::fs::{AtFlags, FileType, Gid, Mode, OFlags, ResolveFlags, Timespec, Timestamps, Uid, XattrFlags, makedev};
 
+use crate::archive::Archive;
 use crate::error::Context;
 use crate::tree::{Content, InodeId, Kind, Tree};
 use crate::{Error, Result, layer};
@@ -99,16 +100,15 @@ pub fn extract(tree: &Tree, layers: &[PathBuf], dir: &Path, privileges: Privileg
 
     for (number, blob) in layers.iter().enumerate() {
         let what = || format!("unpack layer {number}");
-        let mut archive = tar::Archive::new(layer::open(blob).context(what)?);
-        for (entry_number, entry) in archive.entries().context(what)?.enumerate() {
-            let mut entry = entry.context(what)?;
-            let Some(id) = wanted.remove(&(number, entry_number)) else {
+        let mut archive = Archive::new(layer::open(blob).context(what)?);
+        while let Some(entry) = archive.next().context(what)? {
+            let Some(id) = wanted.remove(&(number, entry.number)) else {
                 continue;
             };
             let path = first[&id];
             staging
                 .create(path)
-                .and_then(|mut file| io::copy(&mut entry, &mut file))
+                .and_then(|mut file| archive.copy_content(&mut file))
                 .context(|| format!("write /{}", path.escape_ascii()))?;
         }
     }

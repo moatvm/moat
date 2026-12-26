@@ -33,10 +33,25 @@ Private registries are not supported yet: that needs credentials, and those need
 5. **Extract** into a staging directory. Every directory is made by this step, and files are opened with
    `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`, so a crafted layer cannot write outside.
 6. **`mkfs.ext4 -d`** makes the file system from the staging directory, in a sparse file.
-7. **Publish** it with a rename, so the cache never holds half an image.
+7. **Publish** it with a rename, after everything has reached the disk, so the cache never holds half an image, also
+   after a power failure. An image in the cache that is damaged anyway is made again.
 
-An image is something the user chose, but its content is still not trusted on the host: the number of entries, the size
-of the manifest and the unpacked size are bounded, and nothing in it is ever run or mounted on the host.
+An image is something the user chose, but its content is still not trusted on the host. Nothing in it is ever run or
+mounted there, and a small layer cannot take much of the host:
+
+| What | Limit |
+|---|---|
+| Unpacked size of all layers | 64 GiB |
+| Entries | 4 million |
+| Paths, symlink targets and extended attributes together | 256 MiB, and 4 KiB per path after following symlinks |
+| Extension headers (PAX, GNU long names) | 1 MiB each |
+| Manifest and configuration | a few MiB |
+| Silence of a registry in the middle of an answer | 30 seconds |
+
+**Sparse files are refused.** Their header gives any size for a few bytes of archive, and the tools that build images do
+not write them. The headers are read by a small reader of our own on top of the `tar` crate's header type, because the
+crate's reader has no limits for extension headers and splits PAX records at line breaks, which file capabilities can
+contain.
 
 The cache key covers the image digest, the init binary, the free space and a format version. A new init gives new
 file systems; the old ones stay until somebody deletes them (there is no clean-up yet).

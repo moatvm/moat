@@ -18,12 +18,16 @@ use std::path::PathBuf;
 
 use tar::EntryType;
 
+use crate::archive::{Archive, Entry};
 use crate::{Error, Result};
 
 /// Images with more entries than this are refused.
 const MAX_ENTRIES: usize = 4_000_000;
 /// Longer paths do not exist on Linux.
 const MAX_PATH: usize = 4096;
+/// The most that all paths, symlink targets and extended attributes may have together, in bytes. Directories with long
+/// names and symlinks to them would otherwise give every small entry a path of 4 KiB in memory.
+const MAX_TEXT: usize = 256 << 20;
 /// As many symlinks as Linux follows in one path.
 const MAX_SYMLINKS: usize = 40;
 /// The layer of what Moat adds itself: above all layers of the image.
@@ -96,6 +100,8 @@ struct Node {
     inode: InodeId,
     /// The layer that last declared this path.
     layer: usize,
+    /// The length of the path from the root to here.
+    path_length: usize,
 }
 
 /// A flattened image. Node 0 is the root and its own parent. Deleted nodes stay in the lists, unreachable.
@@ -103,6 +109,8 @@ struct Node {
 pub struct Tree {
     nodes: Vec<Node>,
     inodes: Vec<Inode>,
+    /// What counts towards [`MAX_TEXT`].
+    text: usize,
 }
 
 const ROOT: NodeId = 0;
@@ -116,8 +124,10 @@ impl Default for Tree {
                 children: BTreeMap::new(),
                 inode: 0,
                 layer: 0,
+                path_length: 0,
             }],
             inodes: vec![Inode::directory(0o755)],
+            text: 0,
         }
     }
 }
@@ -126,12 +136,10 @@ impl Tree {
     /// Puts layer number `layer` on top, read from its tar archive.
     pub fn apply(&mut self, layer: usize, archive: impl Read) -> Result<()> {
         let bad = |e: &dyn std::fmt::Display| Error::Image(format!("layer {layer}: {e}"));
-        let mut archive = tar::Archive::new(archive);
-        for (number, entry) in archive.entries().map_err(|e| bad(&e))?.enumerate() {
-            let mut entry = entry.map_err(|e| bad(&e))?;
-            let path = entry.path_bytes().into_owned();
-            self.apply_entry(layer, number, &path, &mut entry)
-                .map_err(|e| bad(&format!("{}: {e}", path.escape_ascii())))?;
+        let mut archive = Archive::new(archive);
+        while let Some(entry) = archive.next().map_err(|e| bad(&e))? {
+            self.apply_entry(layer, &entry)
+                .map_err(|e| bad(&format!("{}: {e}", entry.path.escape_ascii())))?;
             if self.nodes.len() > MAX_ENTRIES || self.inodes.len() > MAX_ENTRIES {
                 return Err(bad(&"the image has too many files"));
             }
@@ -139,17 +147,11 @@ impl Tree {
         Ok(())
     }
 
-    fn apply_entry<R: Read>(
-        &mut self,
-        layer: usize,
-        number: usize,
-        path: &[u8],
-        entry: &mut tar::Entry<'_, R>,
-    ) -> std::result::Result<(), String> {
-        let Some((parent, name)) = split(&clean(path)?) else {
+    fn apply_entry(&mut self, layer: usize, entry: &Entry) -> std::result::Result<(), String> {
+        let Some((parent, name)) = split(&clean(&entry.path)?) else {
             // The root itself: only its metadata counts.
-            if entry.header().entry_type().is_dir() {
-                self.inodes[0] = inode_of(entry, Kind::Directory)?;
+            if entry.kind.is_dir() {
+                self.inodes[0] = self.inode_of(entry, Kind::Directory)?;
             }
             return Ok(());
         };
@@ -168,46 +170,45 @@ impl Tree {
             return Ok(());
         }
 
-        let header = entry.header();
-        let device = |v: std::io::Result<Option<u32>>| v.ok().flatten().ok_or("invalid device number");
-        let kind = match header.entry_type() {
-            EntryType::Regular | EntryType::Continuous | EntryType::GNUSparse => Kind::File {
-                size: entry.size(),
-                content: Content::Layer { layer, entry: number },
+        let kind = match entry.kind {
+            EntryType::Regular | EntryType::Continuous => Kind::File {
+                size: entry.size,
+                content: Content::Layer {
+                    layer,
+                    entry: entry.number,
+                },
             },
             EntryType::Directory => Kind::Directory,
             EntryType::Symlink => {
-                let target = entry
-                    .link_name_bytes()
-                    .ok_or("a symlink without a target")?
-                    .into_owned();
+                let target = entry.link.clone().ok_or("a symlink without a target")?;
                 if target.is_empty() || target.len() >= MAX_PATH || target.contains(&0) {
                     return Err("invalid symlink target".to_owned());
                 }
                 Kind::Symlink(target)
             }
-            EntryType::Char => Kind::CharDevice(device(header.device_major())?, device(header.device_minor())?),
-            EntryType::Block => Kind::BlockDevice(device(header.device_major())?, device(header.device_minor())?),
+            EntryType::Char | EntryType::Block => {
+                let (major, minor) = entry.device.ok_or("a device without a number")?;
+                if entry.kind == EntryType::Char {
+                    Kind::CharDevice(major, minor)
+                } else {
+                    Kind::BlockDevice(major, minor)
+                }
+            }
             EntryType::Fifo => Kind::Fifo,
             EntryType::Link => {
-                let target = entry
-                    .link_name_bytes()
-                    .ok_or("a hard link without a target")?
-                    .into_owned();
-                let inode = self.link_target(&target)?;
+                let target = entry.link.as_ref().ok_or("a hard link without a target")?;
+                let inode = self.link_target(target)?;
                 let dir = self.make_directory(&parent, layer)?;
-                self.put(dir, name, inode, layer);
-                return Ok(());
+                return self.put(dir, name, inode, layer);
             }
             // Types that mean nothing on Linux.
             _ => return Ok(()),
         };
-        let inode = inode_of(entry, kind)?;
+        let inode = self.inode_of(entry, kind)?;
         self.inodes.push(inode);
         let inode = self.inodes.len() - 1;
         let dir = self.make_directory(&parent, layer)?;
-        self.put(dir, name, inode, layer);
-        Ok(())
+        self.put(dir, name, inode, layer)
     }
 
     fn link_target(&mut self, target: &[u8]) -> std::result::Result<InodeId, String> {
@@ -227,15 +228,21 @@ impl Tree {
     }
 
     /// Sets `dir/name` to `inode`. A directory over a directory keeps what is in it.
-    fn put(&mut self, dir: NodeId, name: Vec<u8>, inode: InodeId, layer: usize) {
+    fn put(&mut self, dir: NodeId, name: Vec<u8>, inode: InodeId, layer: usize) -> std::result::Result<(), String> {
         if let Some(&old) = self.nodes[dir].children.get(&name)
             && self.is_dir(old)
             && self.inodes[inode].kind == Kind::Directory
         {
             self.nodes[old].inode = inode;
             self.nodes[old].layer = layer;
-            return;
+            return Ok(());
         }
+        // The name in the archive can be short and lead through symlinks to a long path.
+        let path_length = self.nodes[dir].path_length + 1 + name.len();
+        if path_length >= MAX_PATH {
+            return Err("the path is too long".to_owned());
+        }
+        self.count_text(path_length)?;
         let id = self.nodes.len();
         self.nodes.push(Node {
             parent: dir,
@@ -243,8 +250,40 @@ impl Tree {
             children: BTreeMap::new(),
             inode,
             layer,
+            path_length,
         });
         self.nodes[dir].children.insert(name, id);
+        Ok(())
+    }
+
+    fn count_text(&mut self, bytes: usize) -> std::result::Result<(), String> {
+        self.text += bytes;
+        if self.text > MAX_TEXT {
+            return Err("the paths and attributes of the image take too much memory".to_owned());
+        }
+        Ok(())
+    }
+
+    fn inode_of(&mut self, entry: &Entry, kind: Kind) -> std::result::Result<Inode, String> {
+        let id = |v: u64| u32::try_from(v).map_err(|_| "invalid owner".to_owned());
+        // File capabilities, and what programs store for themselves. Not trusted.* (bookkeeping of overlayfs) and not
+        // the labels of the machine the image was built on.
+        let wanted = |name: &str| name == "security.capability" || name.starts_with("user.");
+        let xattrs: Vec<_> = entry.xattrs.iter().filter(|(n, _)| wanted(n)).cloned().collect();
+        let target = if let Kind::Symlink(target) = &kind {
+            target.len()
+        } else {
+            0
+        };
+        self.count_text(target + xattrs.iter().map(|(n, v)| n.len() + v.len()).sum::<usize>())?;
+        Ok(Inode {
+            kind,
+            mode: entry.mode & 0o7777,
+            uid: id(entry.uid)?,
+            gid: id(entry.gid)?,
+            mtime: entry.mtime,
+            xattrs,
+        })
     }
 
     /// Removes everything in `dir` that layers below `layer` put there, except directories that hold something newer.
@@ -294,7 +333,7 @@ impl Tree {
                 (None, None) => return Ok(None),
                 (None, Some(layer)) => {
                     self.inodes.push(Inode::directory(0o755));
-                    self.put(at, part.to_vec(), self.inodes.len() - 1, layer);
+                    self.put(at, part.to_vec(), self.inodes.len() - 1, layer)?;
                     self.nodes.len() - 1
                 }
             };
@@ -325,8 +364,9 @@ impl Tree {
         self.add(path, |tree, dir, name| {
             if !tree.nodes[dir].children.contains_key(&name) {
                 tree.inodes.push(Inode::directory(mode));
-                tree.put(dir, name, tree.inodes.len() - 1, ADDED);
+                tree.put(dir, name, tree.inodes.len() - 1, ADDED)?;
             }
+            Ok(())
         })
     }
 
@@ -338,16 +378,20 @@ impl Tree {
         };
         self.add(path, |tree, dir, name| {
             tree.inodes.push(Inode::root_owned(kind, mode));
-            tree.put(dir, name, tree.inodes.len() - 1, ADDED);
+            tree.put(dir, name, tree.inodes.len() - 1, ADDED)
         })
     }
 
-    fn add(&mut self, path: &str, put: impl FnOnce(&mut Self, NodeId, Vec<u8>)) -> Result<()> {
+    fn add(
+        &mut self,
+        path: &str,
+        put: impl FnOnce(&mut Self, NodeId, Vec<u8>) -> std::result::Result<(), String>,
+    ) -> Result<()> {
         let bad = |e| Error::Image(format!("{path:?}: {e}"));
         // The root is always there.
         if let Some((parent, name)) = split(&clean(path.as_bytes()).map_err(bad)?) {
             let dir = self.make_directory(&parent, ADDED).map_err(bad)?;
-            put(self, dir, name);
+            put(self, dir, name).map_err(bad)?;
         }
         Ok(())
     }
@@ -375,33 +419,6 @@ impl Tree {
     pub fn inode(&self, id: InodeId) -> &Inode {
         &self.inodes[id]
     }
-}
-
-fn inode_of<R: Read>(entry: &mut tar::Entry<'_, R>, kind: Kind) -> std::result::Result<Inode, String> {
-    let header = entry.header();
-    let id = |v: std::io::Result<u64>| v.ok().and_then(|v| u32::try_from(v).ok()).ok_or("invalid owner");
-    let mut inode = Inode {
-        kind,
-        mode: header.mode().map_err(|e| e.to_string())? & 0o7777,
-        uid: id(header.uid())?,
-        gid: id(header.gid())?,
-        mtime: header.mtime().unwrap_or(0),
-        xattrs: Vec::new(),
-    };
-    if let Some(extensions) = entry.pax_extensions().map_err(|e| e.to_string())? {
-        for extension in extensions {
-            let extension = extension.map_err(|e| e.to_string())?;
-            if let Ok(key) = extension.key()
-                && let Some(name) = key.strip_prefix("SCHILY.xattr.")
-                // File capabilities, and what programs store for themselves. Not trusted.* (bookkeeping of overlayfs)
-                // and not the labels of the machine the image was built on.
-                && (name == "security.capability" || name.starts_with("user."))
-            {
-                inode.xattrs.push((name.to_owned(), extension.value_bytes().to_vec()));
-            }
-        }
-    }
-    Ok(inode)
 }
 
 /// Makes an entry's name an absolute path without `.`, `..` and double slashes. `..` ends at the root.
@@ -439,6 +456,7 @@ fn split(path: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::archive::tests::{pax, raw};
 
     /// One entry of a layer in a test.
     #[cfg_attr(
@@ -630,6 +648,23 @@ pub mod tests {
         let whole = archive(&[File("a", "content")]);
         assert!(Tree::default().apply(0, &whole[..515]).is_err(), "a cut-off archive");
         assert!(Tree::default().apply(0, &[7; 1024][..]).is_err(), "not an archive");
+    }
+
+    /// Short names in the archive that lead through symlinks to long paths.
+    #[test]
+    fn deep_paths_are_bounded() {
+        let parts = ["d".repeat(200), "e".repeat(200)].join("/");
+        let mut archive = raw(EntryType::Directory, "l0", 0, b"");
+        for i in 1..=20 {
+            archive.extend(pax(&[("linkpath", format!("l{}/{parts}", i - 1).as_bytes())]));
+            archive.extend(raw(EntryType::Symlink, &format!("l{i}"), 0, b""));
+            archive.extend(raw(EntryType::Regular, &format!("l{i}/f"), 0, b""));
+        }
+        let mut tree = Tree::default();
+        let error = tree.apply(0, &archive[..]).expect_err("too deep").to_string();
+        assert!(error.contains("l11/f: the path is too long"), "{error}");
+        assert!(tree.paths().iter().all(|(path, _)| path.len() < MAX_PATH));
+        assert!(tree.count_text(MAX_TEXT).is_err());
     }
 
     #[test]

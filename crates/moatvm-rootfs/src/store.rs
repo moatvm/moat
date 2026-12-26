@@ -122,6 +122,7 @@ impl Store {
         Digest::of(format!("moat-rootfs/{FORMAT}\n{digest}\n{}\n{free}\n", self.init).as_bytes())
     }
 
+    /// The image, if the store has it whole. What a crash or a full disk damaged is made again.
     fn cached(&self, digest: &Digest) -> Result<Option<Image>> {
         let dir = self.config.dir.join("images").join(self.key(digest).hex());
         let info = dir.join("image.json");
@@ -130,9 +131,12 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             other => other.context(what)?,
         };
-        let mut image: Image = serde_json::from_slice(&bytes).context(what)?;
+        let Ok(mut image) = serde_json::from_slice::<Image>(&bytes) else {
+            return Ok(None);
+        };
         image.path = dir.join("rootfs.ext4");
-        Ok(Some(image))
+        let whole = fs::metadata(&image.path).is_ok_and(|m| m.len() == image.size);
+        Ok(whole.then_some(image))
     }
 
     fn convert(&self, source: &Source, digest: Digest, top: manifest::Manifest) -> Result<Image> {
@@ -174,21 +178,34 @@ impl Store {
             size,
             path: PathBuf::new(),
         };
-        let publish = || -> io::Result<PathBuf> {
+        let images = self.config.dir.join("images");
+        let dir = images.join(key.hex());
+        let write = || -> io::Result<()> {
             let mut permissions = fs::metadata(&rootfs)?.permissions();
             permissions.set_readonly(true);
             fs::set_permissions(&rootfs, permissions)?;
-            fs::write(out.join("image.json"), serde_json::to_vec_pretty(&image)?)?;
-            let dir = self.config.dir.join("images").join(key.hex());
-            match fs::rename(&out, &dir) {
-                // Another process was faster, with the same result.
-                Err(_) if dir.join("image.json").exists() => Ok(dir),
-                other => other.map(|()| dir),
+            let info = out.join("image.json");
+            fs::write(&info, serde_json::to_vec_pretty(&image)?)?;
+            // Everything has to be on the disk before the rename is, or a power failure leaves a damaged image.
+            for path in [&rootfs, &info, &out] {
+                File::open(path)?.sync_all()?;
             }
+            Ok(())
         };
-        image.path = publish()
-            .context(|| "publish the image".to_owned())?
-            .join("rootfs.ext4");
+        let what = || "publish the image".to_owned();
+        write().context(what)?;
+        if fs::rename(&out, &dir).is_err() {
+            // Another process was faster, with the same result, or there is a damaged one.
+            if let Some(image) = self.cached(&image.digest)? {
+                return Ok(image);
+            }
+            let damaged = work.path().join("damaged");
+            fs::rename(&dir, damaged)
+                .and_then(|()| fs::rename(&out, &dir))
+                .context(what)?;
+        }
+        File::open(&images).and_then(|d| d.sync_all()).context(what)?;
+        image.path = dir.join("rootfs.ext4");
         Ok(image)
     }
 
@@ -358,6 +375,34 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_image_is_made_again() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        layout(&dir.path().join("layout"));
+        let store = store(dir.path());
+        let reference = Reference::Layout(dir.path().join("layout"));
+        let path = store.get(&reference).expect("convert").path;
+        let info = path.with_file_name("image.json");
+        let whole = fs::read(&info).expect("read");
+        for (name, damage) in [
+            (
+                "empty description",
+                (|info, _| fs::write(info, "")) as fn(&Path, &Path) -> _,
+            ),
+            ("no file system", |_, rootfs| fs::remove_file(rootfs)),
+            ("short file system", |_, rootfs| {
+                fs::remove_file(rootfs)?;
+                fs::write(rootfs, "short")
+            }),
+        ] {
+            damage(&info, &path).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let image = store.get(&reference).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(image.path, path, "{name}");
+            assert_eq!(debugfs(&path, "cat /bin/tool"), "new", "{name}");
+            assert_eq!(fs::read(&info).expect("read"), whole, "{name}");
+        }
+    }
+
+    #[test]
     fn changed_blobs_are_refused() {
         for (name, change) in [
             ("one byte", (|b: &mut Vec<u8>| b[0] ^= 1) as fn(&mut Vec<u8>)),
@@ -426,6 +471,25 @@ mod tests {
                 return;
             }
         }
+    }
+
+    /// The server announces a hundred bytes, sends one and keeps the connection open.
+    #[test]
+    fn a_download_that_stops_fails() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+        let address = listener.local_addr().expect("address");
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{")
+                .expect("answer");
+            std::thread::sleep(Duration::from_secs(60));
+        });
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let started = std::time::Instant::now();
+        let result = store(dir.path()).get(&format!("{address}/some/image:1").parse().expect("reference"));
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
     }
 
     #[test]
