@@ -265,6 +265,8 @@ fn claude_code_is_left_and_shown_again() {
     let mut command = Command::new(from_env("MOAT"));
     command.args(["run", "claude"]).current_dir(&project.0);
     command.env("ANTHROPIC_API_KEY", KEY).env("TERM", "xterm-256color");
+    // One that no machine of ours has.
+    command.env("TZ", "Australia/Eucla");
     let mut first = Terminal::new(30, 100, command);
     // The end of the line below its input.
     first.wait_for("for shortcuts");
@@ -293,6 +295,15 @@ fn claude_code_is_left_and_shown_again() {
     assert!(text(&pulled).contains("not committed yet"), "{pulled:?}");
     let branch = project.sh("git for-each-ref --format='%(refname:short)' refs/heads/moat");
     assert_eq!(project.sh(&format!("git show {branch}:new")), "hello");
+    // The agent has the user's time zone, whether a program takes it from the system or, as Node, has its own.
+    let script = "date +%z; node -p 'Intl.DateTimeFormat().resolvedOptions().timeZone'";
+    let zone = moat(&["exec", "--", "sh", "-c", script]);
+    assert_eq!(text(&zone).trim(), "+0845\nAustralia/Eucla", "{zone:?}");
+    assert!(
+        project
+            .sh(&format!("git log -1 --format=%ai {branch}"))
+            .ends_with("+0845")
+    );
     assert_eq!(moat(&["attach"]).status.code(), Some(125), "without a terminal");
     // With sudo it is still the user who does it.
     let mut again = Command::new(from_env("MOAT"));

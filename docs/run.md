@@ -103,6 +103,10 @@ The environment of the image, and:
   `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CARGO_HTTP_CAINFO` and so on.
 - **Proxy:** `HTTPS_PROXY` and `HTTP_PROXY`. Connections end at the proxy without them as well, but with them a tool
   gets told why a host is denied instead of "unknown host".
+- **Time zone:** `TZ` is that of the user, so that commits and times on the screen are right. Its file from
+  `/usr/share/zoneinfo` goes into the VM, because small images have none. The agent learns from it roughly where the user
+  is, as from the commits that the user has made. `TZ=UTC moat run claude` keeps that from it. An image that sets `TZ`
+  keeps its own, and if the user's has no name, it is UTC.
 - **Claude Code:** `CLAUDE_CODE_GZIP_REQUEST_BODIES=0`, because the proxy has to read a body to check it;
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` and
   `DISABLE_UPDATES=1`, because the policy denies that traffic anyway. `~/.claude.json` answers the questions of the

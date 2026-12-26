@@ -20,6 +20,7 @@ mod session;
 mod signals;
 mod state;
 mod terminal;
+mod timezone;
 mod user;
 mod view;
 mod wire;

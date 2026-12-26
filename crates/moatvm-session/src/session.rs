@@ -27,6 +27,7 @@ use crate::pulse::{self, Pulse};
 use crate::server::{About, Server};
 use crate::signals::Signals;
 use crate::state::{self, SessionDir};
+use crate::timezone::{self, TimeZone};
 use crate::workspace::{self, GUEST_DIR, Imported, Repository};
 use crate::{Error, Result, terminal};
 
@@ -246,6 +247,15 @@ impl Session {
             .guest
             .put_file(CA_FILE, 0o644, "0:0", ca.as_bytes(), BOOT)
             .map_err(failed)?;
+        // An image that has a time zone of its own keeps it.
+        if let Some(zone) = TimeZone::of_user().filter(|_| !session.exec.env.contains_key("TZ")) {
+            let file = format!("{}/{}", timezone::DIRECTORY, zone.name);
+            // In an image where this does not work, the agent has UTC.
+            let put = session.guest.put_file(&file, 0o644, "0:0", &*zone.rules, BOOT);
+            if put.is_ok() {
+                session.exec.env.insert("TZ".to_owned(), zone.name);
+            }
+        }
         workspace::make_dir(&session.guest, &session.exec)?;
         session
             .repository
