@@ -89,7 +89,8 @@ The tests with VMs run on the maintainer's Mac with `make test-vm`, by hand. The
 
 ## Requirements
 
-Apple silicon and macOS 26 or newer. Images for `linux/arm64` only: Rosetta would need a shared directory in the VM.
+Apple silicon and macOS 26 or newer, as decided by the maintainer: older systems and Macs with Intel processors are not
+supported. Images for `linux/arm64` only: Rosetta would need a shared directory in the VM.
 
 ## Open
 
