@@ -143,7 +143,7 @@ session process from inside of a VM.
 | Pass off a changed image as one that is there already | the copy is found by the time of the file's last change, which users cannot set, and an image that changes while it is copied is refused |
 | Fill the disk with copies | four for each user, one more for each VM that still runs from an older one, and none that was not used for 30 days |
 | Get out through a socket of the VM's network | there is no interface to anywhere, and a socket cannot change its namespace |
-| Hold things up: say nothing, take no answers, give a file that never ends reading | 10 s for the first request and for taking an answer; the rest costs only the user's own 8 places. An image that takes forever to read holds up only VMs of the same user that need a new copy, and only until their sessions end |
+| Hold things up: say nothing, take no answers, give a file that never ends reading | 10 s for the first request and for taking an answer; the rest costs only the user's own 8 places. An image that takes forever to read holds up only VMs of the same user that need a new copy, as long as reading it hangs |
 | Put another program in place of Firecracker | everything that runs is root's, checked up to `/` |
 
 ## How it is tested

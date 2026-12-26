@@ -110,7 +110,7 @@ fn wait(path: &Path, go_on: &dyn Fn() -> io::Result<()>) -> io::Result<File> {
     }
 }
 
-/// Removes what nobody has used for a long time, for all users.
+/// Removes what nobody has used for a long time and what a crash has left half done, for all users.
 pub fn remove_old(bases: &Path) -> io::Result<()> {
     let users = match fs::read_dir(bases) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -118,6 +118,12 @@ pub fn remove_old(bases: &Path) -> io::Result<()> {
     };
     for user in users {
         let dir = user?.path();
+        // While somebody makes a copy, the one that is not finished is theirs.
+        match open_lock(&dir.join(COPYING))?.try_lock() {
+            Ok(()) => remove_unfinished(&dir)?,
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
         let lock = open(&dir)?;
         match lock.try_lock() {
             Ok(()) => {}
@@ -171,16 +177,20 @@ fn copies(dir: &Path) -> io::Result<Vec<(SystemTime, PathBuf)>> {
 /// Leaves room for one more copy. VMs that run have links to theirs and keep them.
 fn make_room(dir: &Path) -> io::Result<()> {
     let _lock = lock(dir)?;
-    // Of somebody who was killed. Nobody else works on one now.
-    match fs::remove_file(dir.join(UNFINISHED)) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
+    remove_unfinished(dir)?;
     let copies = copies(dir)?;
     for (_, path) in copies.iter().take((copies.len() + 1).saturating_sub(MAX)) {
         fs::remove_file(path)?;
     }
     Ok(())
+}
+
+/// Removes the copy that somebody was making who was killed. Only for whoever has the lock [`COPYING`].
+fn remove_unfinished(dir: &Path) -> io::Result<()> {
+    match fs::remove_file(dir.join(UNFINISHED)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Makes `to`, a copy of `image` that nobody can write to.
@@ -358,6 +368,11 @@ mod tests {
         remove_old(&dir.bases()).expect("remove");
         assert_eq!(dir.count(), 1);
         assert_eq!(read(&get(&dir.bases(), 1, &new).expect("still there")), "new");
+        // Of somebody who was killed while they made a copy.
+        let unfinished = dir.bases().join("1").join(UNFINISHED);
+        fs::write(&unfinished, "half").expect("write");
+        remove_old(&dir.bases()).expect("remove");
+        assert!(!unfinished.exists());
     }
 
     /// Several VMs start at once, and the image is new for all of them.
@@ -409,6 +424,7 @@ mod tests {
             hanging.recv().expect("it copies");
             drop(get(&dir.bases(), 1, &known).expect("it is there already"));
             remove_old(&dir.bases()).expect("clean up");
+            assert!(dir.bases().join("1").join(UNFINISHED).exists(), "somebody works on it");
             let asked = Cell::new(0);
             let patience = || {
                 asked.set(asked.get() + 1);
