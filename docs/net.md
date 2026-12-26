@@ -6,7 +6,7 @@
 | | Where connections and messages come from |
 |---|---|
 | Linux | sockets in the network namespace of the VM ([vm.md](vm.md#network)) |
-| macOS | a network stack in the session process ([stack.md](stack.md)), not implemented yet |
+| macOS | a network stack in a process of its own, which hands connections over as descriptors ([stack.md](stack.md)). Not implemented yet |
 
 The crate has two traits, and implements them for the sockets of tokio:
 
@@ -20,5 +20,5 @@ Whoever can connect to the proxy can send requests with the user's credentials, 
 nobody but the guest reaches the sockets, as they are in its namespace.
 
 **So a service of a session never listens on an address of the host, `127.0.0.1` included.** Every program on the
-machine could connect there, also one of another user. This is why the interface is not just a socket: on macOS there
-are no namespaces, and the connections have to stay in the memory of the session process.
+machine could connect there, also one of another user. This is why the interface is not just a socket: macOS has no
+namespaces, and connections arrive there without an address that anybody else could connect to.

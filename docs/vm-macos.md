@@ -29,7 +29,7 @@ this repository, on 2026-12-26:
 |---|---|
 | Kernel | `VZLinuxBootLoader` with the pinned kernel as an arm64 `Image` |
 | Disks | virtio-blk on the session's copy of the image, an APFS clone |
-| Network | virtio-net on a datagram socket, whose other end is the [stack](stack.md) |
+| Network | virtio-net on a datagram socket, whose other end is the [network process](stack.md#a-process-of-its-own) |
 | vsock | the host connects, and registers no listener. So nothing in the VM can reach the host |
 | Entropy | virtio-rng |
 | Console | virtio-console, only for tests, the last 64 KiB |
@@ -51,6 +51,7 @@ live on one serial dispatch queue, nothing else touches them, and a connection l
 | CPU, memory | cgroup | the number of processors and the size of the memory of the VM |
 | Disk | a file of fixed size, a rate limit | a file of fixed size |
 | Rights of the session process | root | the user's |
+| What parses the guest's packets | the kernel | a [process without rights](stack.md#a-process-of-its-own) |
 
 The second layer is Apple's and not ours: we can neither narrow it nor test it. The threat model gets a column for
 macOS together with the backend.

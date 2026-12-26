@@ -1,8 +1,9 @@
 //! How the proxy and the resolver get what the guest sends, without knowing what kind of network the VM has.
 //!
-//! On Linux these are sockets in the network namespace of the VM. On macOS there is no such namespace, and connections
-//! come out of a network stack in the session process. They must not take the way over a socket on the host's loopback
-//! there: every program on the machine could connect to it, and the proxy would put in the user's credentials for it.
+//! On Linux these are sockets in the network namespace of the VM. On macOS there is no such namespace, and
+//! connections come out of a network stack in another process. They must not take the way over a socket on the
+//! host's loopback there: every program on the machine could connect to it, and the proxy would put in the user's
+//! credentials for it.
 //! The design is in `docs/net.md`.
 //!
 //! Whatever comes out of these traits was written by the guest and counts as hostile.
