@@ -166,7 +166,8 @@ directory's, because namespaces, cgroups and user ids are too. Only root can ent
 file can also hold its lock.
 
 If what is left under a number cannot be removed, for example a process that does not end, new VMs take the next
-number, and `Host::problems` says what is wrong.
+number, and `Host::problems` says what is wrong. Ending the VM reports the error and does not wait for it to go away;
+the watchdog goes on trying to empty and remove the cgroup, also after the session.
 
 | What | Name |
 |---|---|

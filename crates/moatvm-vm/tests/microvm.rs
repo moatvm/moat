@@ -439,13 +439,13 @@ sleep 60
 fn the_most_disks() {
     let (_, mut spec) = guest(
         "most-disks",
-        "for d in /dev/vd[b-z]; do echo \"DISK $(head -c 8 $d)\"; done\ntry network wget -T 5 -q -O- http://198.18.0.1/\n\
+        "for d in /dev/vd[b-z]; do echo \"DISK $(head -n 1 $d)\"; done\ntry network wget -T 5 -q -O- http://198.18.0.1/\n\
          echo DONE\nsleep 60\n",
     );
     let dir = artifacts().join("vms");
     for i in 0..MAX_DISKS {
         let path = dir.join(format!("most-{}-{i}.img", std::process::id()));
-        let mut content = format!("number {i}").into_bytes();
+        let mut content = format!("number {i}\n").into_bytes();
         content.resize(1 << 20, 0);
         fs::write(&path, content).expect("write a disk");
         spec.disks.push(Disk { path, read_only: false });
@@ -504,8 +504,13 @@ fn a_broken_slot_is_skipped() {
     let second = prepare("not-broken");
     assert_ne!(second.name(), broken);
     second.kill().expect("kill");
+    // The first VM's watchdog is still trying.
     fs::remove_dir(cgroup.join("stuck")).expect("remove");
-    fs::remove_dir(&cgroup).expect("remove");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while cgroup.exists() {
+        assert!(Instant::now() < deadline, "nobody removes the cgroup");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Starts another process that runs a VM. Returns it when it has said `line`, with what follows on that line.

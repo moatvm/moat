@@ -29,6 +29,8 @@ pub use crate::net::Denials;
 const CONSOLE: usize = 64 << 10;
 /// How long Firecracker and the guest have to accept a vsock connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long the end of a VM waits for its watchdog.
+const WATCHDOG_TIMEOUT: Duration = Duration::from_secs(2);
 /// How many slots with leftovers that cannot be removed a new VM skips.
 const MAX_BROKEN_SLOTS: usize = 16;
 
@@ -462,9 +464,15 @@ impl Watchdog {
 }
 
 impl Drop for Watchdog {
+    /// Normally the cgroup is gone by now and the watchdog ends at once. If the cgroup cannot be removed, the watchdog
+    /// goes on trying without this process: the caller has the error, and must not wait for something that may never
+    /// happen.
     fn drop(&mut self) {
         drop(self.process.stdin.take());
-        let _ = self.process.wait();
+        let deadline = Instant::now() + WATCHDOG_TIMEOUT;
+        while matches!(self.process.try_wait(), Ok(None)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
@@ -613,6 +621,27 @@ mod tests {
         });
         assert!(fs::read_to_string(&kill).expect("read").lines().count() > 1);
         assert!(!dir.join("cgroup").exists());
+        fs::remove_dir_all(&dir).expect("remove");
+    }
+
+    #[test]
+    fn a_cgroup_that_stays_does_not_block_the_session() {
+        let dir = std::env::temp_dir().join(format!("moat-stays-{}", std::process::id()));
+        let (cgroup, process) = (dir.join("cgroup"), dir.join("cgroup/process"));
+        fs::create_dir_all(&process).expect("create");
+        let (kill, home) = (dir.join("cgroup.kill"), dir.join("cgroup.procs"));
+        let watchdog = Watchdog::start(&kill, &cgroup, &home).expect("start");
+        let start = Instant::now();
+        drop(watchdog);
+        assert!(start.elapsed() < WATCHDOG_TIMEOUT * 3, "{:?}", start.elapsed());
+        assert!(cgroup.exists());
+
+        fs::remove_dir(&process).expect("remove");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while cgroup.exists() {
+            assert!(Instant::now() < deadline, "the watchdog has given up");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         fs::remove_dir_all(&dir).expect("remove");
     }
 }
