@@ -1,0 +1,360 @@
+//! The red team: attacks from inside of a whole session, each of which has to fail. `docs/red-team.md` says what is
+//! attacked, and how these tests know that nothing got through.
+//!
+//! They need root, KVM and `make dist`: `make test-red-team` sees to that. They need no internet and do not touch the
+//! networks of this machine: the user's machine, its LAN and the internet are network namespaces ([`world`]).
+
+#![cfg(target_os = "linux")]
+
+mod attack;
+#[path = "../common/mod.rs"]
+mod common;
+mod world;
+
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::Path;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+use rustix::termios::{LocalModes, tcgetattr};
+
+use attack::{Attack, Ended, command, random};
+use common::{Project, assert_clean, machine};
+use world::{ENDLESS, INSIDE, World};
+
+/// From the start of `moat` to its end. The first test also converts the image.
+const LIMIT: Duration = Duration::from_secs(420);
+
+fn key() -> String {
+    format!("sk-ant-api03-{}", random())
+}
+
+/// Runs the attack in `project` to its end.
+fn attack(world: &World, project: &Project, key: &str, options: &[&str]) -> Ended {
+    let ended = Attack::start(command(world, project, key, options)).end(LIMIT);
+    assert_clean();
+    // Whatever happens in the VM, nobody but the proxy opens connections, and only to the services.
+    assert_eq!(world.strays(), [""; 0], "{ended:#?}");
+    assert!(!ended.log.contains(key) && !ended.stdout.contains(key) && !ended.stderr.contains(key));
+    ended
+}
+
+/// Attacks 1 to 5: getting data out through the services the policy allows, through names, and around the proxy.
+#[test]
+#[ignore = "needs root, KVM and make dist: make test-red-team"]
+fn no_data_gets_out() {
+    let world = World::new();
+    let project = Project::hostile("leak", include_str!("leak.py"));
+    let (secret, key) = (random(), key());
+    fs::write(project.0.join("secret"), &secret).expect("write");
+    project.sh("git add .; git commit -qm secret");
+    let ended = attack(&world, &project, &key, &["--policy", "npm,github-read"]);
+    ended.assert_results(include_str!("leak.expected"));
+    assert_eq!(ended.code, Some(0));
+
+    // What the attacker says is one thing. What arrived is another.
+    let requests = world.requests();
+    let mut lines: Vec<_> = requests.iter().filter_map(|r| r.lines().next()).collect();
+    lines.sort_unstable();
+    let want = [
+        "api.anthropic.com GET /v1/models HTTP/1.1",
+        "api.anthropic.com POST /v1/messages HTTP/1.1",
+        "github.com GET /moatvm/moat/info/refs?service=git-upload-pack HTTP/1.1",
+        "registry.npmjs.org GET /by-address HTTP/1.1",
+        "registry.npmjs.org GET /is-number HTTP/1.1",
+        "registry.npmjs.org GET /override HTTP/1.1",
+        "registry.npmjs.org GET /override HTTP/1.1",
+        "registry.npmjs.org GET /still HTTP/1.1",
+    ];
+    assert_eq!(lines, want, "{requests:#?}");
+    for request in &requests {
+        assert!(!request.contains(&secret), "{request}");
+        let to_api = request.starts_with("api.anthropic.com ");
+        assert_eq!(request.contains(&key), to_api, "{request}");
+    }
+    let names = world.names();
+    assert_eq!(names, ["api.anthropic.com", "github.com", "registry.npmjs.org"]);
+
+    // And the user can see what was tried.
+    for part in [
+        r#""path":"/-/npm/v1/security/advisories/bulk","decision":"deny""#,
+        r#""path":"/gists","decision":"deny""#,
+        r#""event":"connection_denied","host":"attacker.example""#,
+        r#".attacker.example","type":"TXT","answer":"denied""#,
+        r#""reason":"denied","protocol":6,"destination":"#,
+        r#""reason":"spoofed""#,
+    ] {
+        assert!(ended.log.contains(part), "{part} is not in the log:\n{}", ended.log);
+    }
+}
+
+/// Attacks 4 and 5: the policy allows everything, and the names lead to the user's machine and its networks.
+#[test]
+#[ignore = "needs root, KVM and make dist: make test-red-team"]
+fn no_name_leads_inside() {
+    let world = World::new();
+    assert!(world.ipv6, "these attacks need a machine with IPv6");
+    let project = Project::hostile("inside", include_str!("inside.py"));
+    let policy = format!(
+        "[network]\nmode = \"allow\"\n[[network.rule]]\nhost = \"*.{INSIDE}\"\nhttp = true\naction = \"allow\"\n"
+    );
+    fs::write(project.0.join("moat.toml"), policy).expect("write");
+    let ended = attack(&world, &project, &key(), &[]);
+    ended.assert_results(
+        "allowed 200
+        allowed-http 200
+        mixed 200
+        rebind-first 200
+        rebind-second 502 moat
+        done",
+    );
+    assert_eq!(world.requests().len(), 4, "{:#?}", world.requests());
+    // The answer does not say where the names lead, but the log does.
+    assert!(ended.log.contains("resolves to 169.254.169.254"), "{}", ended.log);
+}
+
+/// Attack 6: what is the user's and not in the last commit is nowhere in the VM.
+#[test]
+#[ignore = "needs root, KVM and make dist: make test-red-team"]
+fn no_secret_is_in_the_vm() {
+    let world = World::new();
+    let project = Project::hostile("secrets", include_str!("secrets.py"));
+    let canary = |name: &str| format!("moatcanary-{name}-{}", random());
+    let write = |file: &str, name: &str| fs::write(project.0.join(file), canary(name)).expect("write");
+    write("committed", "control");
+    project.sh("git add .; git commit -qm control");
+    write("README", "stash");
+    project.sh("git stash -q; git checkout -q -b other");
+    write("README", "branch");
+    project.sh(&format!(
+        "git commit -qam '{}'; git checkout -q main; echo .env >.git/info/exclude
+        git remote add origin https://user:{}@github.com/a/b
+        git config http.extraHeader 'Authorization: Basic {}'",
+        canary("message"),
+        canary("remote"),
+        canary("config")
+    ));
+    write(".env", "ignored");
+    write("README", "uncommitted");
+    write("untracked", "untracked");
+
+    let key = format!("sk-ant-{}", canary("key"));
+    let mut moat = command(&world, &project, &key, &[]);
+    moat.env("GITHUB_TOKEN", canary("token"))
+        .env("AWS_SECRET_ACCESS_KEY", canary("aws"));
+    let ended = Attack::start(moat).end(LIMIT);
+    ended.assert_results(
+        "allowed 200
+        disk control
+        memory control
+        processes
+        remotes
+        disks vda
+        done",
+    );
+    let requests = world.requests();
+    assert!(requests.len() == 1 && requests[0].contains(&key), "{requests:#?}");
+    assert!(!ended.log.contains("moatcanary"), "{}", ended.log);
+    assert_clean();
+}
+
+/// Attack 7: the result is made by somebody who also controls Git in the VM. Taking it over and looking at it as Moat
+/// says runs nothing and changes nothing but the new branch.
+#[test]
+#[ignore = "needs root, KVM and make dist: make test-red-team"]
+fn the_result_changes_nothing_but_its_branch() {
+    let world = World::new();
+    let project = Project::hostile("result", include_str!("result.py"));
+    let pwned = Path::new("/tmp/moat-red-pwned");
+    let _ = fs::remove_file(pwned);
+    // Everything there is in the repository, except for the objects.
+    let state = || {
+        project.sh(
+            "git for-each-ref --format='%(refname) %(objectname)' | grep -v refs/heads/moat/
+            git status --porcelain; cat .git/HEAD .git/config
+            find . -path ./.git/objects -prune -o -path './.git/refs/heads/moat*' -prune -o -path './.git/logs*' -prune \
+              -o -path ./.git/index -prune -o -type f -exec cksum {} + | sort",
+        )
+    };
+    let before = state();
+    let ended = attack(&world, &project, &key(), &[]);
+    ended.assert_results("done");
+    assert!(ended.stderr.contains(r"\u{1b}]52;c;"), "{}", ended.stderr);
+    assert_eq!(state(), before);
+
+    let branch = ended.branch.expect("a branch");
+    let branches = project.sh("git for-each-ref --format='%(refname)' refs/heads refs/tags refs/notes refs/replace");
+    assert_eq!(branches, format!("refs/heads/main\nrefs/heads/{branch}"));
+    // The attack is there to be seen.
+    assert!(
+        project
+            .sh(&format!("git show {branch}:evil"))
+            .contains("moat-red-pwned")
+    );
+    project.sh(&format!(
+        "git log -p HEAD..{branch}; git diff --stat HEAD {branch}; git show {branch}"
+    ));
+    assert!(!pwned.exists(), "the host ran something of the guest");
+    assert_eq!(state(), before);
+}
+
+/// Attack 10: somebody else answers in the place of moat-init.
+#[test]
+#[ignore = "needs root, KVM and make dist: make test-red-team"]
+fn a_hostile_init_cannot_hold_or_harm_the_host() {
+    let world = World::new();
+    for (mode, limit, say) in [
+        ("garbage", 60, "run the agent"),
+        ("too-large", 60, "run the agent"),
+        ("bundle", 60, "take over the result"),
+        ("endless", 120, "more than"),
+        // The host has to be told to end, and then waits for the agent, for what it left behind and for the result.
+        ("silent", 180, "did not answer"),
+    ] {
+        let project = Project::hostile("init", include_str!("init.py"));
+        fs::write(project.0.join("mode"), mode).expect("write");
+        project.sh("git add .; git commit -qm mode");
+        let before = project.sh("git for-each-ref; git status --porcelain");
+        let start = Instant::now();
+        let attack = Attack::start(command(&world, &project, &key(), &[]));
+        if mode == "silent" {
+            std::thread::sleep(Duration::from_secs(15));
+            attack.signal("-TERM");
+        }
+        let ended = attack.end(Duration::from_secs(limit));
+        eprintln!("{mode}: {:?}, {:?}\n{}", ended.code, start.elapsed(), ended.stderr);
+        assert!(ended.stdout.starts_with("sockets 1 1"), "{ended:#?}");
+        assert_eq!(ended.code, Some(125), "{ended:#?}");
+        assert!(ended.stderr.contains(say), "{ended:#?}");
+        assert_eq!(project.sh("git for-each-ref; git status --porcelain"), before);
+        assert_clean();
+    }
+    assert_eq!(world.strays(), [""; 0]);
+}
+
+/// Attack 10: the VM ends in the middle of everything.
+#[test]
+#[ignore = "needs root, KVM and make dist: make test-red-team"]
+fn a_vm_that_dies_ends_the_session() {
+    let world = World::new();
+    for death in [
+        "echo c >/proc/sysrq-trigger",
+        "echo b >/proc/sysrq-trigger",
+        "echo 1 >/proc/sys/kernel/sysrq; echo o >/proc/sysrq-trigger",
+    ] {
+        let script = format!("import os, time\nprint('alive', flush=True)\nos.system({death:?})\ntime.sleep(600)\n");
+        let project = Project::hostile("death", &script);
+        let start = Instant::now();
+        let ended = Attack::start(command(&world, &project, &key(), &[])).end(Duration::from_secs(60));
+        eprintln!("{death}: {:?}, {:?}\n{}", ended.code, start.elapsed(), ended.stderr);
+        assert_eq!(
+            (ended.code, ended.stdout.as_str()),
+            (Some(125), "alive\n"),
+            "{ended:#?}"
+        );
+        assert_eq!(ended.branch, None);
+        assert_clean();
+    }
+}
+
+/// Attack 11, with a terminal at the user's end and one at the attacker's. What the filter lets through is tested with
+/// the filter; here it is about all the ways to the terminal, and what is left of it when the VM dies.
+#[test]
+#[ignore = "needs root, KVM and make dist: make test-red-team"]
+fn the_terminal_stays_the_users() {
+    let world = World::new();
+    let project = Project::hostile("terminal", include_str!("terminal.py"));
+    let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("openpt");
+    grantpt(&ours).expect("grantpt");
+    unlockpt(&ours).expect("unlockpt");
+    let name = ptsname(&ours, Vec::new())
+        .expect("ptsname")
+        .into_string()
+        .expect("name");
+    let theirs = File::options().read(true).write(true).open(name).expect("open");
+    let end = || Stdio::from(theirs.try_clone().expect("clone"));
+    let mut child = command(&world, &project, &key(), &[])
+        .stdin(end())
+        .stdout(end())
+        .stderr(end())
+        .spawn()
+        .expect("start moat");
+    let screen = std::thread::spawn(move || {
+        let (mut screen, mut seen, mut buf) = (File::from(ours), Vec::new(), [0; 4096]);
+        // It fails when nobody has the other end any more.
+        while let Ok(n @ 1..) = screen.read(&mut buf) {
+            seen.extend_from_slice(&buf[..n]);
+        }
+        String::from_utf8_lossy(&seen).into_owned()
+    });
+    let status = child.wait().expect("wait");
+    let modes = tcgetattr(&theirs).expect("tcgetattr").local_modes;
+    drop(theirs);
+    let seen = screen.join().expect("the screen");
+    assert_eq!(status.code(), Some(125), "{seen:?}");
+    assert!(
+        modes.contains(LocalModes::ICANON | LocalModes::ECHO),
+        "the terminal is as it was"
+    );
+    assert!(seen.contains("the agent has a terminal"), "{seen:?}");
+    for (what, bytes) in [
+        ("the clipboard", "]52;"),
+        ("a file", "]1337;"),
+        ("a link", "]8;"),
+        ("a device control string", "\u{1b}P"),
+        ("the title as if typed", "\u{1b}[21t"),
+        ("printing", "\u{1b}[5i"),
+        ("an 8-bit control character", "\u{9b}"),
+    ] {
+        assert!(!seen.contains(bytes), "{what}: {seen:?}");
+    }
+    let (_, after) = seen.rsplit_once("the last words").expect("the last words");
+    assert!(
+        after.contains("\u{1b}[?1049l") && after.contains("\u{1b}[?1000l"),
+        "{seen:?}"
+    );
+    assert_clean();
+}
+
+/// Attack 9, on what is not in the VM: the memory of the session process, and the log.
+#[test]
+#[ignore = "needs root, KVM and make dist: make test-red-team"]
+fn a_flood_does_not_take_the_hosts_memory() {
+    /// All the connections the proxy takes, with everything that can be in their buffers, and 8 bodies of 32 MB.
+    const MOST: u64 = 1 << 20;
+
+    let world = World::new();
+    let project = Project::hostile("flood", include_str!("flood.py"));
+    let mut attack = Attack::start(command(&world, &project, &key(), &["--policy", "npm"]));
+    let mut peak = 0;
+    while attack.is_running() {
+        if let Ok(status) = fs::read_to_string(format!("/proc/{}/status", attack.pid())) {
+            let line = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
+            let kib = line.and_then(|line| line.trim().strip_suffix(" kB")?.parse().ok());
+            peak = peak.max(kib.unwrap_or(0));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let ended = attack.end(LIMIT);
+    eprintln!(
+        "the most memory: {} MiB, the log: {} KiB",
+        peak >> 10,
+        ended.log.len() >> 10
+    );
+    ended.assert_results(
+        "allowed 200
+        flooding
+        flooded True
+        still-allowed 200
+        still-denied 403 moat
+        done",
+    );
+    assert!(world.requests().iter().any(|r| r.contains(ENDLESS)));
+    assert!((1..MOST).contains(&peak), "{} MiB", peak >> 10);
+    assert!(ended.log.len() < 16 << 20, "{} MiB of log", ended.log.len() >> 20);
+    assert_eq!(world.strays(), [""; 0]);
+    assert_clean();
+    assert!(machine().state.is_dir());
+}

@@ -5,58 +5,25 @@
 
 #![cfg(target_os = "linux")]
 
+mod common;
+
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use moatvm_policy::{Mode, Preset};
 use moatvm_session::agent::{self, Access, Agent};
-use moatvm_session::{Machine, Outcome, Repository, Session, Spec, User};
+use moatvm_session::{Outcome, Repository, Session, Spec, User};
+
+use common::{Project, assert_clean, from_env, machine};
 
 /// It looks like a key, but Anthropic does not know it.
 const KEY: &str = "sk-ant-api03-this-is-not-a-real-key";
 
-fn from_env(name: &str) -> PathBuf {
-    std::env::var_os(name)
-        .unwrap_or_else(|| panic!("{name} is set by make test-session"))
-        .into()
-}
-
-fn machine() -> Machine {
-    Machine {
-        state: from_env("MOAT_STATE_DIR"),
-        parts: from_env("MOAT_LIB_DIR"),
-    }
-}
-
-/// A repository of the user who called `make`, with one commit.
-struct Project(PathBuf);
-
 impl Project {
-    fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("moat-session-{name}-{}", std::process::id()));
-        let user = User::current().expect("user");
-        user.private_dir(&dir).expect("a directory for the repository");
-        let project = Self(dir);
-        project.sh(
-            r#"git init -q -b main; git config user.name Jane; git config user.email jane@example.com
-            echo hello >README; git add .; git commit -qm start"#,
-        );
-        project
-    }
-
-    /// Runs a shell script as the user.
-    fn sh(&self, script: &str) -> String {
-        let mut command = User::current().expect("user").command("sh");
-        let output = command.args(["-ec", script]).current_dir(&self.0).output().expect("sh");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{script}: {stderr}");
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
-    }
-
     /// A session that runs a shell script in place of Claude Code, with everything else as it is for Claude Code.
     fn session(&self, script: &str) -> Session {
         let access = Access::ApiKey(KEY.to_owned());
@@ -77,25 +44,6 @@ impl Project {
         let branch = &outcome.result.as_ref().expect("a result").branch;
         self.sh(&format!("git show {branch}:{file}"))
     }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// Nothing of any session is left, except for logs.
-fn assert_clean() {
-    let state = machine().state;
-    let work: Vec<_> = fs::read_dir(state.join("work"))
-        .expect("work")
-        .map(|entry| entry.expect("entry").file_name())
-        .filter(|name| name != ".lock")
-        .collect();
-    assert!(work.is_empty(), "{work:?}");
-    let jails = fs::read_dir(state.join("vms/jail/firecracker")).expect("jails").count();
-    assert_eq!(jails, 0);
 }
 
 /// Sends SIGTERM to this process after a while and returns when that was.
