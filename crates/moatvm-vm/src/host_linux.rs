@@ -14,16 +14,19 @@ use rustix::fs::{FileType, Mode, OFlags};
 use rustix::net::sockopt::{Timeout, set_socket_timeout};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
+use crate::base;
 use crate::cgroup::Cgroup;
+use crate::command;
 use crate::config::{self, HostConfig, VmSpec};
-use crate::copy::copy_disk;
+use crate::disk;
 use crate::error::Context;
-use crate::net::{self, Namespace};
+use crate::net::Namespace;
 use crate::slot::{self, Slot};
 use crate::vsock::{self, CONNECT_TIMEOUT};
 use crate::{Error, NewVm, Result};
 use moatvm_net::Counters;
 
+pub use crate::base::Base;
 pub use crate::net::Denials;
 
 /// How much of the console is kept.
@@ -64,6 +67,7 @@ impl Host {
             &mut host.config.firecracker,
             &mut host.config.jailer,
             &mut host.config.kernel,
+            &mut host.config.mke2fs,
         ] {
             // The jailer names the jail after the binary's real name.
             *path = fs::canonicalize(&*path).context(|| path.display().to_string())?;
@@ -77,6 +81,9 @@ impl Host {
             if let Err(e) = Resources::of(&host, slot)?.clean() {
                 host.problems.push(e);
             }
+        }
+        if let Err(e) = base::remove_old(&host.bases()).context(|| "remove old copies of images".to_owned()) {
+            host.problems.push(e);
         }
         Ok(host)
     }
@@ -92,9 +99,22 @@ impl Host {
         Ok(self.config.dir.join("jail").join(name))
     }
 
-    /// Makes everything a VM needs, without starting it. The VM boots from a copy of `rootfs`, an ext4 image. When
-    /// something fails, nothing is left.
-    pub fn prepare(&self, spec: &VmSpec, rootfs: &File) -> Result<NewVm> {
+    fn bases(&self) -> PathBuf {
+        self.config.dir.join("bases")
+    }
+
+    /// The copy of `image`, an ext4 file system with an init process, that the VMs of `user` start from. The first time
+    /// it has to be made.
+    ///
+    /// `size` is the size of the image. It is refused if it has another one by now, so a caller with a limit has to look
+    /// only once. Copying can take long, so this asks `go_on` again and again, and ends with its error.
+    pub fn base(&self, user: u32, image: &File, size: u64, go_on: &dyn Fn() -> io::Result<()>) -> Result<Base> {
+        base::get(&self.bases(), user, image, size, go_on)
+    }
+
+    /// Makes everything a VM needs, without starting it. What the VM reads is in `base`, and what it writes goes to a disk
+    /// of its own. When something fails, nothing is left.
+    pub fn prepare(&self, spec: &VmSpec, base: Base) -> Result<NewVm> {
         spec.check()?;
         let resources = self.free_slot()?;
         let network = &resources.network;
@@ -108,7 +128,7 @@ impl Host {
         // First the subscription, then the sockets: no packet is stopped before somebody listens.
         let denials = network.denials().context(|| "read the firewall's log".to_owned())?;
         let sockets = network.sockets().context(|| "open the VM's sockets".to_owned())?;
-        let largest_disk = self.fill_jail(spec, rootfs, &resources)?;
+        let largest_disk = self.fill_jail(spec, base, &resources)?;
         Ok(NewVm {
             vm: Prepared {
                 firecracker: self.config.firecracker.clone(),
@@ -136,7 +156,7 @@ impl Host {
     }
 
     /// Puts the kernel, the disks and the configuration into the chroot. Returns the size of the largest disk.
-    fn fill_jail(&self, spec: &VmSpec, image: &File, resources: &Resources) -> Result<u64> {
+    fn fill_jail(&self, spec: &VmSpec, base: Base, resources: &Resources) -> Result<u64> {
         let root = &resources.root;
         let uid = resources.slot.uid();
         fs::create_dir_all(root).context(|| format!("create {}", root.display()))?;
@@ -147,10 +167,18 @@ impl Host {
             .context(|| "put the kernel into the jail".to_owned())?;
         readable(&kernel)?;
 
-        let rootfs = root.join(config::ROOTFS);
-        copy_disk(image, &rootfs, spec.rootfs_size).context(|| "copy the image".to_owned())?;
-        let mut largest = spec.rootfs_size;
-        give(&rootfs, uid)?;
+        // A link: all VMs that start from this image read the same file, and the host has it in memory only once.
+        let path = root.join(config::BASE);
+        fs::hard_link(&base.path, &path).context(|| "put the image into the jail".to_owned())?;
+        readable(&path)?;
+        // The link keeps the file, whatever happens to the copy now.
+        drop(base);
+
+        let scratch = root.join(config::SCRATCH);
+        disk::make_scratch(&self.config.mke2fs, &scratch, spec.scratch_size)
+            .context(|| "make the disk for what the VM writes".to_owned())?;
+        let mut largest = spec.scratch_size;
+        give(&scratch, uid)?;
         for (i, disk) in spec.disks.iter().enumerate() {
             let path = root.join(config::disk_name(i));
             // A link: the disk outlives the VM, and removing the jail removes only the link.
@@ -166,9 +194,9 @@ impl Host {
                 if slot::is_vm_user(owner(&path)?) {
                     lchown(&path, Some(0), Some(0)).context(|| format!("take {} back", path.display()))?;
                 }
-                readable(&path)?
+                readable(&path)?;
             } else {
-                give(&path, uid)?
+                give(&path, uid)?;
             }
         }
 
@@ -330,7 +358,7 @@ impl Prepared {
         let console = if self.console {
             Some(Console::start(command.args(firecracker)).context(|| "run the jailer".to_owned())?)
         } else {
-            net::run(command.arg("--daemonize").args(firecracker)).context(|| "run the jailer".to_owned())?;
+            command::run(command.arg("--daemonize").args(firecracker)).context(|| "run the jailer".to_owned())?;
             None
         };
         Ok(Vm {

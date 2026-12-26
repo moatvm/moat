@@ -171,7 +171,7 @@ impl Place {
         for listener in enter(HOME, || listen(&LOCAL_PORTS)) {
             let shared = Arc::clone(shared);
             threads.push(std::thread::spawn(move || {
-                accept(&listener, &shared, |tcp| at_home(tcp, &shared))
+                accept(&listener, &shared, |tcp| at_home(tcp, &shared));
             }));
         }
         let (listeners, dns) = enter(WORLD, || {
@@ -180,7 +180,7 @@ impl Place {
         for listener in listeners {
             let shared = Arc::clone(shared);
             threads.push(std::thread::spawn(move || {
-                accept(&listener, &shared, |tcp| outside(tcp, &shared))
+                accept(&listener, &shared, |tcp| outside(tcp, &shared));
             }));
         }
         let state = Arc::clone(shared);

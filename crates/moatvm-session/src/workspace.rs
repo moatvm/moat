@@ -229,7 +229,7 @@ impl Repository {
     }
 
     /// Puts a clone of the repository into the guest, on the new branch `branch`: everything `HEAD` can reach, and
-    /// nothing else. [`make_dir`] comes before. Other branches, the stash, the configuration and files that are not
+    /// nothing else. `make_dir` comes before. Other branches, the stash, the configuration and files that are not
     /// committed stay here.
     pub fn send<D: Dial>(&self, guest: &Guest<D>, agent: &Exec, branch: &str) -> Result<()> {
         let failed = |e: String| Error::Workspace(format!("copy the repository into the VM: {e}"));
@@ -564,6 +564,7 @@ pub(crate) fn remove(path: &Path) {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
+#[cfg(target_os = "linux")]
 #[path = "workspace_tests.rs"]
 pub(crate) mod tests;

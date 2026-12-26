@@ -7,7 +7,7 @@ image, so an image of your own is a Dockerfile.
 let lib = Path::new("/usr/lib/moat");
 let store = Store::open(StoreConfig::new("/var/lib/moat/images", lib.join("moat-init"), lib.join("mke2fs")))?;
 let image = store.get(&"docker.io/library/debian:13".parse()?)?;   // converted once, then cached
-let file = image.open()?;                                            // for reading; moat-vmd makes the VM's copy
+let file = image.open()?;                                            // for reading, passed on to moat-vmd
 // image.config: entrypoint, command, environment, user, for the init process
 ```
 
@@ -67,20 +67,19 @@ contain.
 Of the extended attributes only file capabilities are kept, because mke2fs takes no others from an archive.
 `/lost+found` has to be a directory if the image has it.
 
-The cache key covers the image digest, the init binary, the free space and a format version. A new init gives new
+The cache key covers the image digest, the init binary and a format version. A new init gives new
 file systems; the old ones stay until somebody deletes them (there is no clean-up yet).
 
-## Copies and size
+## Use and size
 
-Every session gets its own copy, which it may change and which is gone with it. On Btrfs, XFS and APFS the copy shares
-its blocks with the original and costs nothing; elsewhere only the parts that hold data are copied.
+No VM writes to this file system. All of a user's VMs read the same one, and what a VM writes goes to a
+[disk of its own](vm.md#disks).
 
-The file system has the image's files plus free space for the agent, 10 GiB by default. The file is sparse: free
-space costs disk on the host only once the guest writes it, and the guest can never use more than that.
+So the file system is as large as the image's files, plus 1 GiB, because the size is estimated before mke2fs knows how it
+arranges them. The file is sparse, and that part takes no space on the host. There is no journal, as nothing is ever
+written.
 
-The file system has no journal. It lives as long as the session, and after a crash nobody needs it.
-
-**Never mount a file system on the host that a guest has written to.** A crafted ext4 image is an attack on the host's
+**Never mount a file system on the host that a guest has written to**, such as a VM's own disk. A crafted ext4 image is an attack on the host's
 kernel. What comes out of a VM comes out over vsock.
 
 ## Requirements

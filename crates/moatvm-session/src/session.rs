@@ -210,7 +210,7 @@ impl Session {
             denials,
             notice,
             files,
-        } = source.prepare(dir.number(), &image.open()?, image.size)?;
+        } = source.prepare(dir.number(), &image.open()?)?;
         if let Some(files) = files {
             signals.also_remove(files);
         }

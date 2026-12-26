@@ -3,7 +3,7 @@
 //! The Ethernet frames of the VM arrive on a socket. A filter drops what is not allowed, and a TCP/IP stack ends the
 //! guest's connections and passes them on to the proxy and the resolver. All of that parses what an attacker has
 //! written, so it runs in a process of its own ([`run`]), away from the credentials. The session process has the other
-//! end of the [`channel`] and believes nothing that comes from there. See `docs/stack.md`.
+//! end of the channel and believes nothing that comes from there. See `docs/stack.md`.
 
 mod channel;
 mod filter;

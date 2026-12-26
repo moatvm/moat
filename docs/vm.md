@@ -10,8 +10,9 @@ up resources) and is what the others build on: a proxy only decides about traffi
 ## Using it
 
 ```rust
-let host = Host::open(HostConfig { dir, firecracker, jailer, kernel })?;  // checks the host, cleans up after crashes
-let NewVm { vm, sockets, denials } = host.prepare(&VmSpec::new(size), &image)?;  // jail, network, cgroup; nothing runs yet
+let host = Host::open(HostConfig { dir, firecracker, jailer, kernel, mke2fs })?;  // checks the host, cleans up after crashes
+let base = host.base(user, &image)?;                                      // the image's copy, made on its first use
+let NewVm { vm, sockets, denials } = host.prepare(&VmSpec::default(), base)?;  // jail, network, cgroup; nothing runs yet
 // start the resolver and the proxy on `sockets`, log `denials` ...
 let vm = vm.boot()?;                                                      // the jailer starts Firecracker
 let stream = vm.connect(1024)?;                                           // vsock, to a port in the guest
@@ -23,6 +24,40 @@ Only [`moat-vmd`](vmd.md) uses this crate directly, because it needs root. A ses
 
 The services listen before the guest exists, so the guest never finds a port open that is not ours. The crate is
 blocking and has no async runtime; the sockets are non-blocking, so tokio takes them with `from_std`.
+
+## Disks
+
+A VM starts from two disks, and nothing is copied for it:
+
+| Device | File | |
+|---|---|---|
+| `/dev/vda` | the image's file system, one file for all VMs of a user | read-only |
+| `/dev/vdb` | a new, empty file system of 10 GiB (`VmSpec::scratch_size`), sparse | gone with the VM |
+
+[`moat-init`](init.md#boot) puts the second one over the first as an overlay. So the agent sees one file system and can
+change everything in it, as in a container.
+
+**The shared file.** `Host::base` makes a copy of the image that belongs to root and that nobody can write to, in
+`<dir>/bases/<user>/`, and every VM's jail gets a hard link to it. The copy takes a moment (0.6 s for 1 GB on ext4) and is
+made once per image. Its name is what the kernel says about the image's file: device, inode, size and the time of its
+last change, which nobody can set. So a changed image is another one, and the caller has no name to say that could be wrong.
+
+Four things keep one VM from changing what another one reads: Firecracker opens the file for reading, tells the guest that
+the device is read-only and refuses its writes; and the file has mode 0444 and is not the VM's user's, for the case that
+Firecracker has been taken over. Users do not share copies, because who makes the image decides what is in it.
+
+A user has at most four copies, of which the one that was not used for the longest time goes first, and a copy that no VM
+has started from for 30 days is removed when the next VM starts. A VM that runs keeps its file by the link, so together
+with those there can be more than four on the disk. One copy at a time is made for each user; VMs whose image is there
+already do not wait for it.
+
+On macOS every VM has a [clone](vm-macos.md#the-vm) of its own instead.
+
+**The disk for what is written** is made by `mke2fs` in 13 ms and takes 4 MB until the guest writes to it. It has no
+journal: after a crash nobody needs it.
+
+**Why no snapshot.** Starting from a saved VM would be faster by 0.05 to 0.1 s
+([numbers](concept.md#images)), but every VM would continue with the clock and the memory of the same moment.
 
 ## Network
 
@@ -97,14 +132,14 @@ bug in Firecracker would give an attacker is bounded by:
 | Layer | What |
 |---|---|
 | User | a uid and gid of its own per running VM, `430000 + slot`, without a name or a home |
-| Files | a chroot with the kernel (read-only), the VM's disks and its configuration, on a mount namespace of its own |
+| Files | a chroot with the kernel and the shared disk (both root's and read-only), the VM's own disks and its configuration, on a mount namespace of its own |
 | Processes | a PID namespace of its own |
 | Network | the namespace above: Firecracker itself cannot reach more than the guest can |
 | System calls | Firecracker's default seccomp filters |
 | Resources | a cgroup with limits, and no file larger than the largest disk of the VM |
 
 Firecracker gets its configuration as a file and has no API socket (`--no-api`): nothing on the host needs to change a
-running VM yet. Snapshots (phase 2) will need it.
+running VM.
 
 **The chroot belongs to the VM's user**, as Firecracker has to create its vsock socket there. So the host treats
 everything in it as written by the attacker: it opens the socket without following links, checks that it is a socket
@@ -128,7 +163,7 @@ The init process and its protocol are a crate of their own.
 | CPU | `cpu.max`: the VM's vCPUs, default 2 |
 | Memory | guest memory (default 4 GiB) plus room for Firecracker and the page cache of its disks, no swap |
 | Processes | 128 threads of the VMM |
-| Disk space | the size of the disk image (see [rootfs.md](rootfs.md)) |
+| Disk space | the size of the disk for what is written, 10 GiB by default |
 | Disk and network throughput | token buckets in Firecracker: 400 MB/s and 20,000 operations/s per disk, 125 MB/s per direction |
 | Connections | the firewall's limits above |
 
@@ -140,9 +175,9 @@ boot.
 
 The guest's kernel command line says only what is not a secret:
 
-`init=/sbin/moat-init moat.ip=198.18.0.2/30 moat.gw=198.18.0.1 moat.dns=198.18.0.1 moat.hostname=<name>`
+`ro init=/sbin/moat-init moat.scratch=/dev/vdb moat.ip=198.18.0.2/30 moat.gw=198.18.0.1 moat.dns=198.18.0.1 moat.hostname=<name>`
 
-Commands, environment and the session's CA go over vsock. Additional disks are `/dev/vdb`, `/dev/vdc` and so on, in
+Commands, environment and the session's CA go over vsock. Additional disks are `/dev/vdc`, `/dev/vdd` and so on, in
 the order the caller gives them. There can be at most eight: every device takes an interrupt line, and without PCI
 Firecracker has only a few.
 
@@ -179,9 +214,8 @@ the watchdog goes on trying to empty and remove the cgroup, also after the sessi
 | Cgroup | `/sys/fs/cgroup/moat/moat-<n>` |
 | Chroot | `<dir>/jail/firecracker/moat-<n>/root` |
 
-`<dir>` is `HostConfig::dir`. The root file system is a copy of the image that is made in the chroot and goes away with the
-VM. It shares its blocks with the image where the file system can do that (Btrfs, XFS); otherwise only the parts that hold
-data are copied. Additional disks are linked there and stay, so they have to be on the file system of `<dir>`. A writable
+`<dir>` is `HostConfig::dir`. The disk for what is written is made in the chroot and goes away with the VM. Additional disks
+are linked there and stay, so they have to be on the file system of `<dir>`. A writable
 disk belongs to the VM's
 user afterwards. If it is read-only for a later VM, it goes back to root first, because that VM can have the same user.
 
@@ -215,5 +249,5 @@ addresses, the host's own addresses, IPv6, forged sources, other protocols) and 
 
 ## Not here yet
 
-- Snapshots and copy-on-write starts (phase 2).
+- Snapshots, if a start ever has to be faster than booting ([concept](concept.md#images)).
 - A limit on the memory of all VMs together. `moat-vmd` limits those of each user.

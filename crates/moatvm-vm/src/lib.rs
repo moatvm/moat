@@ -1,19 +1,24 @@
 //! Runs a session's microVM in a network that ends at the policy proxy and the resolver.
 //!
-//! [`Host::prepare`] makes the jail and the network of a VM and hands out the sockets the guest will reach. Once
-//! something serves them, [`Prepared::boot`] starts Firecracker. Dropping the [`Vm`] kills it and removes everything.
-//! See `docs/vm.md`.
+//! [`Host::prepare`] makes everything a VM needs and hands out the sockets the guest will reach. Once something serves
+//! them, [`Prepared::boot`] starts the VM. Dropping the [`Vm`] kills it and removes everything. On Linux that is a jail
+//! for Firecracker with a network of its own, and `Host::base` keeps the image that VMs start from (`docs/vm.md`). On
+//! macOS it is Virtualization.framework and a process for the network (`docs/vm-macos.md`).
 //!
 //! What comes out of the VM, and out of Firecracker's own directory, counts as written by an attacker.
 
-mod config;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-mod copy;
+mod command;
+mod config;
 mod denial;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod disk;
 mod error;
 mod firewall;
 mod vsock;
 
+#[cfg(target_os = "linux")]
+mod base;
 #[cfg(target_os = "linux")]
 mod cgroup;
 #[cfg(target_os = "linux")]
@@ -36,6 +41,8 @@ use std::net::Ipv4Addr;
 
 pub use config::{Disk, HostConfig, MAX_DISKS, VmSpec};
 pub use error::Error;
+#[cfg(not(target_os = "macos"))]
+pub use host::Base;
 #[cfg(target_os = "macos")]
 pub use host::Sockets;
 pub use host::{Denials, Host, Prepared, Vm};
@@ -53,7 +60,7 @@ pub const GUEST_ADDRESS: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 2);
 /// The prefix length of the network of a VM.
 pub const PREFIX_LENGTH: u8 = 30;
 
-/// The argument with which [`HostConfig::network_process`] is started on macOS. It then has to call [`network_process`].
+/// The argument with which `HostConfig::network_process` is started on macOS. It then has to call [`network_process`].
 pub const NETWORK_PROCESS: &str = "network-process";
 
 /// What the process for the network of a VM does, on macOS. Elsewhere there is none. An error means that it could not

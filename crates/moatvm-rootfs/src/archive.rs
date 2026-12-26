@@ -6,6 +6,7 @@
 //! Sparse files are refused. The tools that make images do not write them, and their size in the header says nothing
 //! about the size of the archive: a layer of a few bytes could fill the disk.
 
+use std::borrow::Cow;
 use std::io::{self, Read, Write};
 
 use tar::{EntryType, Header};
@@ -129,7 +130,7 @@ impl<R: Read> Archive<R> {
             path: extensions.path.unwrap_or_else(|| header.path_bytes().into_owned()),
             link: extensions
                 .link
-                .or_else(|| header.link_name_bytes().map(|l| l.into_owned())),
+                .or_else(|| header.link_name_bytes().map(Cow::into_owned)),
             size,
             mode: header.mode()?,
             uid: extensions.uid.map_or_else(|| header.uid(), Ok)?,

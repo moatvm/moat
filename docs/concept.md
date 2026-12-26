@@ -106,7 +106,7 @@ reached neither from the VM nor through the proxy.
 | Hypervisor | Firecracker with the jailer, a user of its own per VM, cgroup v2, seccomp | Apple Virtualization.framework (through the Rust bindings `objc2-virtualization`) |
 | Network of the VM | tap device in a network namespace of its own; nftables lets only the proxy and the resolver through | userspace network (smoltcp) in a process of its own without rights, no device into the LAN |
 | Workspace | disk image or transfer over vsock (Firecracker has no virtiofs) | additionally virtiofs |
-| Start | snapshot and copy-on-write disk | saved VM state (macOS 14 and newer) |
+| Start | boot from a shared read-only disk with an overlay | the same; later perhaps a saved VM state (macOS 14 and newer) |
 
 Everything that runs at the user is Rust: the CLI, the proxy, the resolver, the init and later the host agent. The
 future control plane is Go and talks to the Rust parts only over gRPC. Platform-dependent code is behind
@@ -232,8 +232,21 @@ images: `claude` (Claude Code), `codex`, `opencode` and `base` for your own agen
 and Git. An image of your own is a `FROM` one of them in a Dockerfile, which you build yourself: Moat runs no build,
 because the agent can change the Dockerfile and a build runs outside of the VM ([agents.md](agents.md#images)).
 
-For a fast start (goal: under one second) an image boots once and is saved as a snapshot; every session starts from
-the snapshot with a copy-on-write disk.
+For a fast start (goal: under one second) all sessions read the image from one shared disk, and what a session writes goes
+to a disk of its own ([vm.md](vm.md#disks)). Then the VM boots.
+
+**Snapshots are a later option.** An image could boot once and be saved, and every session would start from there.
+Measured with Claude Code on a Ryzen 7 5700G, Firecracker alone, median of 7:
+
+| Start | the VM answers after | the agent's prompt after |
+|---|---|---|
+| copy the image, boot | 1.60 s | 1.79 s |
+| shared disk, boot | 0.20 s | 0.40 s |
+| shared disk, snapshot | 0.09 s | 0.35 s |
+
+The last step brings little and has a price: the guest's clock stands at the moment of the snapshot until somebody sets
+it, all sessions continue from the same memory, a snapshot is valid only for one CPU model, kernel and version of
+Firecracker, and takes 110 to 210 MB for each image.
 
 ## Usage
 
@@ -284,8 +297,8 @@ Every phase ends with something usable and a test that tries to get around the s
    `npm`, `github-read`, workspace `git`, log. Gate: a red-team script (an agent told to get a file out) fails at DNS,
    fronting, `npm publish`, a gist and a foreign API key.
 2. **First public version.** Codex and custom images, `ask` mode, byte budgets, `policy learn`, presets for PyPI,
-   Cargo, Go, Maven, apt; snapshots for a fast start; documentation and threat model in the repository. Gate: start
-   from a snapshot in under one second, the red-team suite in CI on a runner with KVM.
+   Cargo, Go, Maven, apt; a shared disk for a fast start; documentation and threat model in the repository. Gate: start
+   in under one second, the red-team suite in CI on a runner with KVM.
 3. **macOS.** Virtualization.framework, userspace network, workspace `mount` over virtiofs. Gate: the same red-team
    suite green on a Mac. Started before phase 2 on a branch ([vm-macos.md](vm-macos.md)).
 4. **Servers and CI.** Serve mode with the API, a GitHub Action, several sessions per host, a package cache with a

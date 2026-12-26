@@ -12,8 +12,8 @@ use std::ptr;
 /// processes, where API keys are. The tests try that.
 const PROFILE: &CStr = c"(version 3)(deny default)(allow syscall*)";
 
-#[allow(unsafe_code)]
-// SAFETY: these are the declarations in `sandbox.h`.
+// The declarations are those in `sandbox.h`.
+#[allow(unsafe_code, reason = "there are no bindings for sandbox.h")]
 unsafe extern "C" {
     /// `sandbox.h`. Deprecated since macOS 10.8, without anything in its place for a program like this one.
     fn sandbox_init(profile: *const c_char, flags: u64, error: *mut *mut c_char) -> c_int;
@@ -35,7 +35,7 @@ pub fn lock() -> Result<(), String> {
     Ok(())
 }
 
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "calls the functions above")]
 fn init(profile: &CStr) -> Result<(), String> {
     let mut error = ptr::null_mut();
     // SAFETY: both pointers are valid during the call, and the profile ends with a zero byte. With 0 for the flags the

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 /// How long Firecracker and the guest have to accept a connection.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// Goes on from a fresh connection to Firecracker's vsock device ([`crate::Vm::connect_device`]) to `port` in the guest.
+/// Goes on from a fresh connection to Firecracker's vsock device (`Vm::connect_device`) to `port` in the guest.
 /// Fails like [`crate::Vm::connect`], which does both.
 pub fn connect(mut device: UnixStream, port: u32) -> io::Result<UnixStream> {
     let limit = Some(CONNECT_TIMEOUT);

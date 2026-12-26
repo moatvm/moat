@@ -3,6 +3,8 @@
 //! The guests are those of `microvm.rs`: an Alpine image with socat, whose first process is a shell script that writes its
 //! results to the console. The backend starts this program again as the network process, so there is no test harness.
 
+#![allow(clippy::expect_used, clippy::panic, reason = "a test fails by panicking")]
+
 #[cfg(not(target_os = "macos"))]
 fn main() {}
 
@@ -48,6 +50,13 @@ mod macos {
     /// The script's start: what moat-init does with the kernel's command line.
     const SETUP: &str = r#"#!/bin/sh
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+if [ "$1" != again ]; then
+  mount -t devtmpfs dev /dev 2>/dev/null
+  mount -t ext4 /dev/vdb /run
+  mkdir /run/upper /run/work /run/root
+  mount -t overlay -o lowerdir=/,upperdir=/run/upper,workdir=/run/work,redirect_dir=on overlay /run/root
+  exec chroot /run/root "$0" again
+fi
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs dev /dev 2>/dev/null
@@ -111,6 +120,7 @@ try() { name=$1; shift; if "$@" >/tmp/out 2>&1; then echo "RESULT $name yes"; el
             dir: vms().join("running"),
             network_process: std::env::current_exe().expect("this program"),
             kernel: artifacts().join(format!("vmlinux-{version}-{build}-aarch64")),
+            mke2fs: artifacts().join("mke2fs"),
         })
         .expect("this machine can run microVMs")
     }
@@ -121,15 +131,17 @@ try() { name=$1; shift; if "$@" >/tmp/out 2>&1; then echo "RESULT $name yes"; el
         fs::create_dir_all(&dir).expect("create the directory");
         let init = dir.join(format!("{name}.init"));
         fs::write(&init, format!("{SETUP}{script}")).expect("write the script");
-        let mut config = StoreConfig::new(dir.join("images"), &init, artifacts().join("mke2fs"));
-        config.free_space = 64 << 20;
+        let config = StoreConfig::new(dir.join("images"), &init, artifacts().join("mke2fs"));
         let image = Store::open(config)
             .and_then(|store| store.get(&IMAGE.parse()?))
             .expect("convert the image");
-        let mut spec = VmSpec::new(image.size);
-        spec.vcpus = 1;
-        spec.memory_mib = 256;
-        spec.console = true;
+        let spec = VmSpec {
+            scratch_size: 64 << 20,
+            vcpus: 1,
+            memory_mib: 256,
+            console: true,
+            ..VmSpec::default()
+        };
         (image, spec)
     }
 
@@ -443,11 +455,16 @@ sleep 60
             r#"
 echo "CPUS $(grep -c ^processor /proc/cpuinfo)"
 echo "MEMORY $(awk '/MemTotal/ { print int($2 / 1024) }' /proc/meminfo)"
-echo "SIZE $(cat /sys/block/vdb/size)"
-try write-writable sh -c 'echo changed | dd of=/dev/vdb conv=notrunc && sync'
-try write-readonly sh -c 'echo changed | dd of=/dev/vdc conv=notrunc && sync'
-try past-the-end sh -c 'dd if=/dev/zero of=/dev/vdb bs=1M seek=8 count=1'
-echo "READ $(dd if=/dev/vdc bs=8 count=1 2>/dev/null)"
+echo "SCRATCH $(cat /sys/block/vdb/size)"
+echo "SIZE $(cat /sys/block/vdc/size)"
+blockdev --setrw /dev/vda
+try write-base sh -c 'dd if=/dev/urandom of=/dev/vda bs=4096 count=1 conv=notrunc,fsync'
+try write-root sh -c 'echo changed >/etc/changed'
+try fill sh -c 'dd if=/dev/zero of=/full bs=1M count=100; rm /full; false'
+try write-writable sh -c 'echo changed | dd of=/dev/vdc conv=notrunc && sync'
+try write-readonly sh -c 'echo changed | dd of=/dev/vdd conv=notrunc && sync'
+try past-the-end sh -c 'dd if=/dev/zero of=/dev/vdc bs=1M seek=8 count=1'
+echo "READ $(dd if=/dev/vdd bs=8 count=1 2>/dev/null)"
 echo DONE
 sleep 60
 "#,
@@ -462,18 +479,29 @@ sleep 60
             vm,
             sockets: _sockets,
             denials: _denials,
-        } = prepare(&(image, spec));
+        } = prepare(&(image.clone(), spec));
+        let base = vm.dir().join("base.ext4");
         let vm = vm.boot().expect("boot");
         wait_for(&vm, "DONE");
+        let same = Command::new("/usr/bin/cmp")
+            .arg("-s")
+            .arg(&base)
+            .arg("-")
+            .stdin(image.open().expect("open the image"))
+            .status();
+        assert!(same.expect("run cmp").success(), "the guest has changed the image");
         let text = console(&vm);
         assert_eq!(wait_for(&vm, "CPUS "), "3");
         let memory: u32 = wait_for(&vm, "MEMORY ").parse().expect("a number");
         assert!((400..=512).contains(&memory), "{memory} MiB");
+        assert_eq!(wait_for(&vm, "SCRATCH "), "131072");
         assert_eq!(wait_for(&vm, "SIZE "), "16384");
         assert_eq!(wait_for(&vm, "READ "), "original");
         assert_results(
             &text,
             &[
+                ("write-base", "no"),
+                ("write-root", "yes"),
                 ("write-writable", "yes"),
                 ("write-readonly", "no"),
                 ("past-the-end", "no"),
@@ -503,7 +531,7 @@ sleep 60
             denials: _denials,
         } = prepare(&(image, spec));
         let vm = vm.boot().expect("boot");
-        assert_eq!(wait_for(&vm, "DISKS "), (MAX_DISKS + 1).to_string());
+        assert_eq!(wait_for(&vm, "DISKS "), (MAX_DISKS + 2).to_string());
     }
 
     /// The other half of the next test.
@@ -573,7 +601,7 @@ sleep 60
         let files = vms().join("running").join(vm.name());
         // Another session starts meanwhile.
         let other = host();
-        assert!(files.join("rootfs.ext4").exists() && other.problems().is_empty());
+        assert!(files.join("scratch.ext4").exists() && other.problems().is_empty());
         let mode = std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&files).expect("metadata").permissions());
         assert_eq!(mode & 0o777, 0o700, "others can look at the disk");
         drop(vm);

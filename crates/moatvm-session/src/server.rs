@@ -172,7 +172,7 @@ impl Server {
         Self::new(false, WinSize { rows: 24, cols: 80 }, Vec::new())
     }
 
-    /// For a session process of its own, which [`crate::start`] has started: takes the connection to the terminal from
+    /// For a session process of its own, which [`crate::client::start`] has started: takes the connection to the terminal from
     /// standard input. Also returns what the session shall do.
     pub fn background<T: Serialize + DeserializeOwned>() -> Result<(Self, T)> {
         let failed = |e| Error::io("start the session process", e);
@@ -810,6 +810,7 @@ fn is_user(_: &UnixStream, _: u32) -> bool {
     false
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
+#[cfg(target_os = "linux")]
 #[path = "server_tests.rs"]
 mod tests;

@@ -23,10 +23,19 @@ impl Host {
     }
 
     /// See the Linux version.
-    pub fn prepare(&self, _: &VmSpec, _: &File) -> Result<NewVm> {
+    pub fn base(&self, _: u32, _: &File, _: u64, _: &dyn Fn() -> io::Result<()>) -> Result<Base> {
+        match *self {}
+    }
+
+    /// See the Linux version.
+    pub fn prepare(&self, _: &VmSpec, _: Base) -> Result<NewVm> {
         match *self {}
     }
 }
+
+/// A copy of an image that VMs share.
+#[derive(Debug)]
+pub enum Base {}
 
 /// A VM that has everything but a running hypervisor.
 #[derive(Debug)]

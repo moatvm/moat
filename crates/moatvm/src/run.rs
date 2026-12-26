@@ -306,7 +306,7 @@ fn machine(user: &User) -> Result<Machine, Error> {
         Some(dir) => dir,
         None => {
             let prefix = program.parent().and_then(|dir| dir.parent());
-            prefix.map(|dir| dir.join("lib/moat")).unwrap_or_default()
+            prefix.map_or_default(|dir| dir.join("lib/moat"))
         }
     };
     if !parts.is_dir() {

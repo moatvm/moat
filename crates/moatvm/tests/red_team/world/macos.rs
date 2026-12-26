@@ -80,7 +80,7 @@ impl Place {
             let port = listener.local_addr().expect("address").port();
             let shared = Arc::clone(shared);
             threads.push(std::thread::spawn(move || {
-                accept(&listener, &shared, |_| Some(encrypted))
+                accept(&listener, &shared, |_| Some(encrypted));
             }));
             port
         };

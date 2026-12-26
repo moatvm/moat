@@ -16,11 +16,14 @@ networks (vmnet) lead out of the VM. Images are ordinary OCI images all the same
 | Device | What |
 |---|---|
 | Kernel | `VZLinuxBootLoader` with the pinned kernel as an arm64 `Image` |
-| Disks | virtio-blk on the session's copy of the image, an APFS clone |
+| Disks | virtio-blk, [the same two](vm.md#disks) as on Linux: the image, which the guest can only read, and an empty one for what it writes |
 | Network | virtio-net on a datagram socket, whose other end is the [network process](stack.md#a-process-of-its-own) |
 | vsock | the host connects, and registers no listener. So nothing in the VM can reach the host |
 | Entropy | virtio-rng |
 | Console | virtio-console, only for tests, the last 64 KiB |
+
+**The image** is an APFS clone for each VM, which takes no space and no time, so there are no copies to share and to look
+after. Virtualization.framework opens it for reading and tells the guest that the device is read-only.
 
 No other device: no shared directories, no graphics, no audio, no USB, no memory balloon.
 

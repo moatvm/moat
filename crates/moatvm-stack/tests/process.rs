@@ -4,6 +4,8 @@
 //! In its sandbox it tries what somebody would who has taken it over. Everything is tried without the sandbox as well:
 //! an attempt that never works would show nothing.
 
+#![allow(clippy::expect_used, clippy::panic, reason = "a test fails by panicking")]
+
 #[cfg(not(target_os = "macos"))]
 fn main() {}
 
@@ -135,7 +137,7 @@ mod macos {
     }
 
     /// `ps -E` without the program: finds the planted secret in the environment of a process.
-    #[allow(unsafe_code)]
+    #[allow(unsafe_code, reason = "calls sysctl, for which there is no safe binding")]
     fn environment_of(process: i32) -> io::Result<()> {
         let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, process];
         let mut buffer = vec![0_u8; 1 << 20];

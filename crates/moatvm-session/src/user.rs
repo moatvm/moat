@@ -66,7 +66,8 @@ impl User {
         &self.home
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
+    #[cfg(target_os = "linux")]
     pub(crate) fn with_home(self, home: &Path) -> Self {
         Self { home: home.to_owned() }
     }

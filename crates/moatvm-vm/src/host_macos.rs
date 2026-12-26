@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use moatvm_net::{Counters, Denial, Services};
 use moatvm_stack::{Config, Connections, NetworkProcess, Outside, Queries, frame_sockets};
 
-use crate::config::{GUEST_MAC, HOST_MAC, HostConfig, ROOTFS, VmSpec};
-use crate::copy::copy_disk;
+use crate::config::{BASE, GUEST_MAC, HOST_MAC, HostConfig, SCRATCH, VmSpec};
+use crate::disk::{copy_blocks, make_scratch};
 use crate::error::Context;
 use crate::vz::{Hardware, Machine};
 use crate::{Error, GUEST_ADDRESS, HOST_ADDRESS, NETWORK_PROCESS, NewVm, PREFIX_LENGTH, Result};
@@ -55,7 +55,7 @@ impl Host {
         if !Machine::is_supported() {
             return missing("this Mac cannot run VMs. A Mac that is a VM itself usually cannot");
         }
-        for file in [&config.kernel, &config.network_process] {
+        for file in [&config.kernel, &config.network_process, &config.mke2fs] {
             File::open(file).context(|| format!("open {}", file.display()))?;
         }
         let what = || format!("create {}", config.dir.display());
@@ -83,14 +83,20 @@ impl Host {
         &self.problems
     }
 
-    /// Makes everything a VM needs, and starts the process for its network, but not the VM. It boots from a copy of
-    /// `rootfs`, an ext4 image. When something fails, nothing is left.
-    pub fn prepare(&self, spec: &VmSpec, rootfs: &File) -> Result<NewVm> {
+    /// Makes everything a VM needs, and starts the process for its network, but not the VM. What the VM reads is in
+    /// `image`, an ext4 file system with an init process, and what it writes goes to a disk of its own. When something
+    /// fails, nothing is left.
+    pub fn prepare(&self, spec: &VmSpec, image: &File) -> Result<NewVm> {
         spec.check()?;
         let files = Files::create(&self.config.dir)?;
-        let root = files.dir.join(ROOTFS);
-        // Nobody else can enter the directory.
-        copy_disk(rootfs, &root, spec.rootfs_size).context(|| "copy the image".to_owned())?;
+        let (base, scratch) = (files.dir.join(BASE), files.dir.join(SCRATCH));
+        // A clone, which costs nothing, so there is no need to share one. Nobody else can enter the directory.
+        image
+            .metadata()
+            .and_then(|metadata| copy_blocks(image, &base, metadata.len(), &|| Ok(())))
+            .context(|| "copy the image".to_owned())?;
+        make_scratch(&self.config.mke2fs, &scratch, spec.scratch_size)
+            .context(|| "make the disk for what the VM writes".to_owned())?;
 
         let what = || "start the VM's network".to_owned();
         let (vm_end, stack_end) = frame_sockets().context(what)?;
@@ -110,7 +116,8 @@ impl Host {
             vm: Prepared {
                 kernel: self.config.kernel.clone(),
                 spec: spec.clone(),
-                root,
+                base,
+                scratch,
                 frames: vm_end,
                 process,
                 counters: Arc::clone(&counters),
@@ -221,7 +228,8 @@ fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Prepared {
     kernel: PathBuf,
     spec: VmSpec,
-    root: PathBuf,
+    base: PathBuf,
+    scratch: PathBuf,
     frames: UnixDatagram,
     process: NetworkProcess,
     counters: Arc<Mutex<Counters>>,
@@ -254,7 +262,8 @@ impl Prepared {
             command_line: self.spec.boot_args_macos(),
             cpus: self.spec.vcpus,
             memory: u64::from(self.spec.memory_mib) << 20,
-            root: self.root,
+            base: self.base,
+            scratch: self.scratch,
             disks: self
                 .spec
                 .disks

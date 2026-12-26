@@ -4,6 +4,7 @@
 //! What it refuses before it does anything is tested without all of that, in `server.rs`. These tests know the messages
 //! from `docs/vmd.md` and send them on their own, because an attacker would.
 
+#![allow(clippy::expect_used, clippy::panic, reason = "a test fails by panicking")]
 #![cfg(target_os = "linux")]
 
 use std::fs::{self, File};
@@ -27,7 +28,7 @@ const SMALL: Size = Size {
     vcpus: 1,
     memory_mib: 128,
 };
-const PREPARE: [u64; 5] = [1, 1, 1, 128, 0];
+const PREPARE: [u64; 5] = [2, 1, 1, 128, 0];
 
 /// Enough for a VM that is never booted.
 fn image() -> File {
@@ -154,7 +155,7 @@ fn noise_does_no_harm() {
         let Ok(socket) = dial() else { continue };
         connections += 1;
         for _ in 0..1 + byte() % 5 {
-            let mut words = [1, byte() as u64 % 7, byte() as u64 % 10, 128, 0];
+            let mut words = [2, byte() as u64 % 7, byte() as u64 % 10, 128, 0];
             words[byte() % 5] ^= if byte() % 4 == 0 { 1 << (byte() % 64) } else { 0 };
             let mut message = bytes(&words);
             message.resize([40, 40, 40, 0, 1, 39, 41, 5000][byte() % 8], 0xff);
@@ -177,8 +178,8 @@ fn a_connection_is_one_vm() {
     let image = image();
     for (what, then) in [
         ("another VM", PREPARE),
-        ("a connection before it runs", [1, 3, 0, 0, 0]),
-        ("another version", [2, 2, 0, 0, 0]),
+        ("a connection before it runs", [2, 3, 0, 0, 0]),
+        ("another version", [1, 2, 0, 0, 0]),
     ] {
         let socket = dial().expect("connect");
         send(&socket, &bytes(&PREPARE), &image, 1).expect("send");

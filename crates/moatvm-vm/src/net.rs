@@ -1,11 +1,11 @@
 //! A VM's network namespace: its tap device, its firewall and the sockets in it.
 
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io;
 use std::net::{TcpListener, UdpSocket};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
 use moatvm_net::{Counters, Denial};
@@ -13,6 +13,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::net::{AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, netlink};
 use rustix::thread::LinkNameSpaceType;
 
+use crate::command::{run, run_with_input};
 use crate::config::{GUEST_MAC, TAP};
 use crate::denial;
 use crate::firewall;
@@ -167,35 +168,6 @@ pub fn tool(name: &str) -> Command {
     let mut command = Command::new(name);
     command.env("PATH", path);
     command
-}
-
-/// Runs a command and returns its output. If it fails, the error has what it wrote to stderr.
-pub fn run(command: &mut Command) -> io::Result<Vec<u8>> {
-    run_with_input(command, b"")
-}
-
-fn run_with_input(command: &mut Command, input: &[u8]) -> io::Result<Vec<u8>> {
-    let name = command.get_program().to_string_lossy().into_owned();
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| io::Error::new(e.kind(), format!("{name}: {e}")))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        // A command that ends early says why on stderr.
-        let _ = stdin.write_all(input);
-    }
-    let output = child.wait_with_output()?;
-    if !output.status.success() {
-        let message: String = String::from_utf8_lossy(&output.stderr)
-            .trim()
-            .chars()
-            .take(500)
-            .collect();
-        return Err(io::Error::other(format!("{name}: {}: {message}", output.status)));
-    }
-    Ok(output.stdout)
 }
 
 /// The packets the firewall stops, while they come in. At most 20 per second; the counters

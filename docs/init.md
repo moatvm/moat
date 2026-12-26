@@ -33,14 +33,18 @@ Two things it does keep up, because they cost nothing and make life harder for c
 
 ## Boot
 
-1. Mount `/proc`, `/sys`, `/dev`, `/dev/pts` and `/dev/shm`, and make `/` writable. `/run` and `/tmp` are created if
-   the image has none; they are on the root disk, which is gone with the session.
-2. Raise the limits for open files (65,536 soft, 1,048,576 hard) and memory maps (1,048,576): the kernel's own are too
+1. Read the parameters below, and make `/` writable. The root disk is [shared with other VMs](vm.md#disks) and read-only,
+   so what is written goes to the disk `moat.scratch`: an overlay of both becomes the new root. The overlay is put
+   together under `/run`, where nothing of it is left to be seen afterwards. A directory of the image can be renamed (`redirect_dir`), which
+   containers usually cannot do.
+2. Mount `/proc`, `/sys`, `/dev`, `/dev/pts` and `/dev/shm`. `/run` and `/tmp` are created if the image has none; they are
+   in the overlay, which is gone with the session.
+3. Raise the limits for open files (65,536 soft, 1,048,576 hard) and memory maps (1,048,576): the kernel's own are too
    low for builds and file watchers. Lower the one for processes and threads to 4,096 per user. Root is exempt, so
    `moat-init` can still end an agent that has started a fork bomb.
-3. Read the parameters below, set the hostname, bring up `lo` and `eth0`, write `/etc/hostname`, `/etc/hosts` and
+4. Set the hostname, bring up `lo` and `eth0`, write `/etc/hostname`, `/etc/hosts` and
    `/etc/resolv.conf`.
-4. Listen on vsock port 1024. The host notices with `hello`, which also says how long this took.
+5. Listen on vsock port 1024. The host notices with `hello`, which also says how long this took.
 
 If a step fails, `moat-init` says so on the console and ends the VM. A guest that is set up only in part would lead to
 errors that are harder to find.
@@ -51,6 +55,7 @@ errors that are harder to find.
 | `moat.gw=198.18.0.1` | default route | none |
 | `moat.dns=198.18.0.1` | name server | the image's `/etc/resolv.conf` |
 | `moat.hostname=fix-tests` | hostname, one label | `moat` |
+| `moat.scratch=/dev/vdb` | disk with an empty ext4 for everything that is written | none: the root disk itself is made writable |
 
 An unknown or invalid `moat.*` parameter ends the boot: host and guest come from the same build. The parameters are
 the same for every VM except for the hostname, and nothing on the command line is secret. Everything else comes over

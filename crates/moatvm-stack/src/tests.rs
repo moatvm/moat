@@ -115,7 +115,7 @@ impl Guest {
         let mut interface = Interface::new(setup, &mut card, smoltcp::time::Instant::ZERO);
         interface.update_ip_addrs(|a| {
             a.push(IpCidr::new(IpAddress::Ipv4(CONFIG.guest), CONFIG.prefix_length))
-                .expect("room")
+                .expect("room");
         });
         interface
             .routes_mut()

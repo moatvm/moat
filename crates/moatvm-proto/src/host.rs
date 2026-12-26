@@ -309,7 +309,10 @@ impl Output {
     /// Waits for the next event. After [`Event::Exit`] or an error there is no other.
     ///
     /// It has to be called for [`Stdin`] to go on, because it also receives how much input the program has taken.
-    #[allow(clippy::should_implement_trait)] // An iterator would hide that it ends with Exit or an error.
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "an iterator would hide that it ends with Exit or an error"
+    )]
     pub fn next(&mut self) -> Result<Event, Error> {
         let event = self.receive();
         if !matches!(event, Ok(Event::Stdout(_) | Event::Stderr(_))) {

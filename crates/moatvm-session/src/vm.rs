@@ -47,9 +47,9 @@ impl<'a> Source<'a> {
         Ok(Self(machine))
     }
 
-    /// Makes everything a VM needs, without starting it. It boots from a copy of `image` with `size` bytes, and
-    /// `session` is a number for its host name.
-    pub fn prepare(&self, session: u32, image: &File, _size: u64) -> Result<NewVm> {
+    /// Makes everything a VM needs, without starting it. It boots from `image`, and `session` is a number for its host
+    /// name.
+    pub fn prepare(&self, session: u32, image: &File) -> Result<NewVm> {
         let size = system::Size {
             vcpus: VCPUS,
             memory_mib: MEMORY_MIB,
@@ -82,6 +82,7 @@ impl Source {
             dir: machine.state.join("vms"),
             network_process: machine.program.clone(),
             kernel: machine.parts.join("vmlinux"),
+            mke2fs: machine.parts.join("mke2fs"),
         })?;
         for problem in host.problems() {
             progress(&format!("left by an earlier session: {problem}"));
@@ -89,13 +90,15 @@ impl Source {
         Ok(Self(host))
     }
 
-    /// Makes everything a VM needs, without starting it. It boots from a copy of `image` with `size` bytes, and
-    /// `session` is a number for its host name.
-    pub fn prepare(&self, session: u32, image: &File, size: u64) -> Result<NewVm> {
-        let mut spec = VmSpec::new(size);
-        spec.vcpus = VCPUS;
-        spec.memory_mib = MEMORY_MIB;
-        spec.hostname = format!("moat-{session:06x}");
+    /// Makes everything a VM needs, without starting it. It boots from `image`, and `session` is a number for its host
+    /// name.
+    pub fn prepare(&self, session: u32, image: &File) -> Result<NewVm> {
+        let spec = VmSpec {
+            vcpus: VCPUS,
+            memory_mib: MEMORY_MIB,
+            hostname: format!("moat-{session:06x}"),
+            ..VmSpec::default()
+        };
         let system::NewVm { vm, sockets, denials } = self.0.prepare(&spec, image)?;
         Ok(NewVm {
             files: Some(vm.dir().to_owned()),

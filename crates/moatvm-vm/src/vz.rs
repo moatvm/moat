@@ -7,7 +7,7 @@
 //!   whose methods all go through [`Machine::on_queue`], and it is also released there.
 //! - Everything else is used by one thread, which makes the configuration and drops it again.
 
-#![allow(unsafe_code)]
+#![allow(unsafe_code, reason = "Apple's framework has only bindings that are unsafe to call")]
 
 use std::io;
 use std::os::fd::{BorrowedFd, IntoRawFd, OwnedFd};
@@ -39,7 +39,10 @@ pub struct Hardware {
     pub command_line: String,
     pub cpus: u8,
     pub memory: u64,
-    pub root: PathBuf,
+    /// The disk with the root file system, which the guest can only read.
+    pub base: PathBuf,
+    /// The disk for what the guest writes. Nobody reads it after the VM.
+    pub scratch: PathBuf,
     /// More disks, and whether the guest may only read them.
     pub disks: Vec<(PathBuf, bool)>,
     /// A connected datagram socket for Ethernet frames.
@@ -254,7 +257,10 @@ fn disk(path: &Path, read_only: bool, flushes: bool) -> io::Result<Retained<VZSt
 
 /// The devices are these and no others: no shared directories, no graphics, no audio, no USB, no memory balloon.
 fn configure(hardware: Hardware) -> io::Result<Retained<VZVirtualMachineConfiguration>> {
-    let mut disks = vec![disk(&hardware.root, false, false)?];
+    let mut disks = vec![
+        disk(&hardware.base, true, false)?,
+        disk(&hardware.scratch, false, false)?,
+    ];
     for (path, read_only) in &hardware.disks {
         disks.push(disk(path, *read_only, true)?);
     }

@@ -69,7 +69,8 @@ or let rustup install it on first use. To change the Rust version, edit both fil
 | All targets | `make help` |
 | Lint, tests and build: run before you say work is done | `make check` |
 | Tests / one crate | `make test` / `cargo test -p moatvm` |
-| Lint (pinned versions agree, `cargo fmt --check`, clippy `-D warnings` for Linux and macOS) | `make lint` |
+| Lint (pinned versions agree, `cargo fmt --check`, clippy and rustdoc `-D warnings` for Linux and macOS, licenses and sources of the dependencies; [docs/ci.md](docs/ci.md#lint)) | `make lint` |
+| Known vulnerabilities in the dependencies (needs the network) | `make advisories` |
 | Firewall tests, on Linux as root | `make test-root` |
 | Tests with real microVMs, on Linux with KVM as root, or on macOS on Apple silicon | `make test-vm` |
 | The pinned `mke2fs` for the tests of `moatvm-rootfs` (`make test` runs it) | `make mke2fs` |
@@ -84,9 +85,10 @@ or let rustup install it on first use. To change the Rust version, edit both fil
 | Format | `make fmt` |
 | The static `moat-init` / its tests in a microVM (needs KVM, [docs/init.md](docs/init.md#tests)) | `make build-init` / `make test-init-vm KERNEL=…` |
 
-CI (`.github/workflows/ci.yml`) runs `make check` on pushes to `main` and on pull requests, on our own runner on the
-maintainer's server ([docs/ci.md](docs/ci.md)); `signoff.yml` checks there that all commits of a pull request are signed
-off. Jobs there are not isolated from each other: what one leaves in the runner's home, the next one finds.
+CI (`.github/workflows/ci.yml`) runs `make check` and `make advisories` on pushes to `main` and on pull requests, on our
+own runner on the maintainer's server ([docs/ci.md](docs/ci.md)); `signoff.yml` checks there that all commits of a pull
+request are signed off. Jobs there are not isolated from each other: what one leaves in the runner's home, the next one
+finds.
 
 Portability:
 
@@ -97,10 +99,11 @@ Portability:
 
 ## Rust conventions
 
-- `unsafe_code` is denied for the workspace. An exception needs `#[allow(unsafe_code)]` on the smallest item, a
-  `// SAFETY:` comment and review.
+- `unsafe_code` is denied for the workspace. An exception needs `#[allow(unsafe_code, reason = "…")]` on the smallest
+  item, a `// SAFETY:` comment and review.
 - Library crates return their own error types. No `unwrap()` or `expect()` on a path that handles input from the
-  guest or the network; they are fine in tests and at startup, where failing fast is correct.
+  guest or the network; they are fine in tests and at startup, where failing fast is correct. Clippy refuses them
+  everywhere outside of tests: an exception needs `#[allow(clippy::expect_used, reason = "…")]` on the smallest item.
 - Unit tests in a `#[cfg(test)] mod tests` at the bottom of the file, table-driven where there are several cases.
   Keep decisions (does this request match the policy?) in plain functions and types, so they are testable without a
   VM or a socket.

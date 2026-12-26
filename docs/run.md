@@ -24,8 +24,9 @@ rights of the user ([vm-macos.md](vm-macos.md)). It refuses to run with `sudo`.
 
 1. **Before anything runs:** the repository, the policy and the credentials are checked.
 2. **The image** becomes a file system ([rootfs.md](rootfs.md)), once per image.
-3. **The network:** `moat-vmd` copies the image and makes the VM's namespace and firewall. Then the resolver and the proxy
-   start on its sockets. Everything the guest can reach is there before the guest is.
+3. **The network:** `moat-vmd` makes the VM's disk, namespace and firewall, and the first time also
+   [its copy of the image](vm.md#disks). On macOS the session process makes [all of that](vm-macos.md). Then the resolver and the proxy start on its sockets.
+   Everything the guest can reach is there before the guest is.
 4. **The VM boots.** Over vsock it gets the certificate of the session's certificate authority, the
    [workspace](#workspace) and the first settings of the agent.
 5. **The agent runs** as the user of the image, on the user's [terminal](#terminal). From there the user can

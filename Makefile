@@ -6,6 +6,10 @@ CARGO ?= cargo
 # either system. Each target must be listed in rust-toolchain.toml. Some crates compile C (aws-lc-sys), for which there
 # is no compiler for the other system. Clippy never links, so one that does nothing (true) is enough.
 LINT_TARGETS ?= x86_64-unknown-linux-gnu aarch64-apple-darwin
+# Checks the crates in Cargo.lock (deny.toml). Built from crates.io on first use, each version into its own directory.
+CARGO_DENY_VERSION = 0.22.3
+TOOLS ?= $(HOME)/.cache/moat/tools
+CARGO_DENY = $(TOOLS)/cargo-deny-$(CARGO_DENY_VERSION)/bin/cargo-deny
 # Where the pinned Firecracker, guest kernel and mke2fs go. The tests with microVMs also work in there.
 ARTIFACTS ?= $(HOME)/.cache/moat/artifacts
 # What runs the test binaries of test-root, test-vm and test-red-team. Cargo itself runs as you.
@@ -26,8 +30,8 @@ BUSYBOX ?= $(shell command -v busybox)
 
 .DEFAULT_GOAL := help
 .PHONY: help bootstrap build build-init images mke2fs dist install uninstall installed test test-root test-vm \
-	test-init-vm test-vmd test-session test-red-team test-sleep lint lint-versions lint-fmt lint-clippy fmt \
-	check signoff clean
+	test-init-vm test-vmd test-session test-red-team test-sleep lint lint-versions lint-fmt lint-clippy \
+	lint-docs lint-deps advisories fmt check signoff clean
 
 help: ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  %-13s %s\n", $$1, $$2}'
@@ -146,7 +150,7 @@ test-init-vm: build-init ## Test moat-init in a microVM (Linux, KVM): KERNEL=vml
 		ip tuntap add tap0 mode tap; ip addr add 198.18.0.1/30 dev tap0; ip link set tap0 up; \
 		$(CARGO) test --locked -p moatvm-init --test microvm -- --ignored --nocapture --test-threads=1'
 
-lint: lint-versions lint-fmt lint-clippy ## Pinned versions agree, cargo fmt --check, clippy for Linux and macOS
+lint: lint-versions lint-fmt lint-clippy lint-docs lint-deps ## Rust versions, format, clippy, doc comments, dependencies
 
 # The Rust version is written down three times: rust-toolchain.toml (what rustup uses), mise.toml (what mise
 # installs) and rust-version in Cargo.toml (its minor version).
@@ -162,16 +166,38 @@ lint-versions:
 lint-fmt:
 	$(CARGO) fmt --all --check
 
-# Some crates compile C in their build scripts, and there is no compiler for the other system. Clippy never links, so
-# for a target that is not this machine a compiler that does nothing (true) is enough.
+# Begins a loop over LINT_TARGETS. Some crates compile C in their build scripts, and there is no compiler for the other
+# system. Clippy and rustdoc never link, so for a target that is not this machine a compiler that does nothing (true) is
+# enough.
+FOR_LINT_TARGETS = set -e; host=$$(rustc -vV | sed -n 's/^host: //p'); for target in $(LINT_TARGETS); do \
+	if [ "$$target" != "$$host" ]; then \
+		name=$$(echo "$$target" | tr - _); export "CC_$$name=true" "AR_$$name=true"; \
+	fi
+
+# Which lints: Cargo.toml, and clippy.toml for tests.
 lint-clippy:
-	@set -e; host=$$(rustc -vV | sed -n 's/^host: //p'); for target in $(LINT_TARGETS); do \
+	@$(FOR_LINT_TARGETS); \
 		echo "$(CARGO) clippy --target $$target"; \
-		if [ "$$target" != "$$host" ]; then \
-			name=$$(echo "$$target" | tr - _); export "CC_$$name=true" "AR_$$name=true"; \
-		fi; \
 		$(CARGO) clippy --workspace --all-targets --locked --target $$target -- -D warnings; \
 	done
+
+# Finds broken links in doc comments, also in those of private items.
+lint-docs:
+	@export RUSTDOCFLAGS="-D warnings"; $(FOR_LINT_TARGETS); \
+		echo "$(CARGO) doc --target $$target"; \
+		$(CARGO) doc --workspace --no-deps --document-private-items --locked --target $$target; \
+	done
+
+# Not into ~/.cargo/bin, where you may have another version.
+$(CARGO_DENY):
+	$(CARGO) install --locked --version $(CARGO_DENY_VERSION) --root "$(TOOLS)/cargo-deny-$(CARGO_DENY_VERSION)" cargo-deny
+
+lint-deps: $(CARGO_DENY)
+	"$(CARGO_DENY)" --locked check bans licenses sources
+
+# Not part of lint: it needs the network, and what it finds changes without a change here.
+advisories: $(CARGO_DENY) ## Look for known vulnerabilities in the crates of Cargo.lock (needs the network)
+	"$(CARGO_DENY)" --locked check advisories
 
 fmt: ## Format the code
 	$(CARGO) fmt --all

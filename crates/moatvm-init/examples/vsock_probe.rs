@@ -2,6 +2,8 @@
 //!
 //! Prints one line per attempt: the context id, the port and what came of it.
 
+#![allow(clippy::expect_used, clippy::panic, reason = "a test fails by panicking")]
+
 #[cfg(target_os = "linux")]
 fn main() {
     use std::io::Read;

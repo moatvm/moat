@@ -4,6 +4,7 @@
 //! Claude Code runs in a terminal meanwhile. Next to it, a program in the VM makes requests all the time, and says what
 //! comes of them over a connection that stays open. What came out is written to a file, whether it is good or bad.
 
+#![allow(clippy::expect_used, clippy::panic, reason = "a test fails by panicking")]
 #![cfg(target_os = "macos")]
 
 mod common;
