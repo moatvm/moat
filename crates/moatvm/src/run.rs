@@ -145,9 +145,18 @@ fn presets(names: &[String]) -> Result<Vec<Preset>, Error> {
         .collect()
 }
 
+/// How the tokens of a subscription begin, for example those of `claude setup-token`.
+const SUBSCRIPTION_TOKEN: &str = "sk-ant-oat";
+
 fn access(subscription: bool, key: Option<String>) -> Result<Access, Error> {
     match key.filter(|key| !key.is_empty()) {
         _ if subscription => Ok(Access::Subscription),
+        // The proxy would hold it and put it in, and Moat never handles these.
+        Some(key) if key.trim_start().starts_with(SUBSCRIPTION_TOKEN) => Err(Error::Invalid(
+            "ANTHROPIC_API_KEY holds the token of a Claude subscription, not an API key, and Moat does not take \
+             those. Sign in to your subscription inside the VM with --subscription"
+                .to_owned(),
+        )),
         Some(key) => Ok(Access::ApiKey(key)),
         None => Err(Error::Invalid(
             "ANTHROPIC_API_KEY is not set. With sudo it has to be passed on: \
@@ -174,6 +183,14 @@ mod tests {
                 err.contains("--preserve-env") && err.contains("--subscription"),
                 "{err}"
             );
+        }
+    }
+
+    #[test]
+    fn the_token_of_a_subscription_is_refused() {
+        for token in ["sk-ant-oat01-secret", " sk-ant-oat01-secret"] {
+            let err = access(false, Some(token.to_owned())).expect_err("a token").to_string();
+            assert!(err.contains("--subscription") && !err.contains("secret"), "{err}");
         }
     }
 

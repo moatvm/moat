@@ -69,7 +69,9 @@ needs for its own API is always added. Without a file, that preset is all there 
 | Preset | `anthropic`: only the session's key | `anthropic:subscription`: credentials pass through unread |
 
 Without a key Moat does not switch to a subscription by itself, because that gives up a countermeasure
-([threat-model.md](threat-model.md#limits)). Moat never reads the credentials of a Claude Code on the host.
+([threat-model.md](threat-model.md#limits)). Moat never reads the credentials of a Claude Code on the host. It does not
+take the token of a subscription either, such as one from `claude setup-token`: in `ANTHROPIC_API_KEY` it is refused,
+because the proxy would have to hold it. The user signs in inside the VM instead, in every session.
 
 ## The agent's environment
 
