@@ -17,5 +17,8 @@ pub use message::{Exec, Exit, Reply, Request, WinSize};
 /// The version of the protocol. Host and guest must have the same one.
 pub const VERSION: u32 = 1;
 
+/// How many bytes of a program's input may be under way before the guest allows more with a `Credit` frame.
+pub const INPUT_WINDOW: u32 = 256 << 10;
+
 /// The vsock port `moat-init` listens on in the guest.
 pub const PORT: u32 = 1024;

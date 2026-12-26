@@ -9,12 +9,14 @@ use std::os::unix::fs::{OpenOptionsExt, fchown};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use moatvm_proto::frame::{self, Kind, MAX_DATA};
-use moatvm_proto::{Error, Reply, WinSize};
+use moatvm_proto::{Error, INPUT_WINDOW, Reply, WinSize};
 use nix::errno::Errno;
 use nix::fcntl::{self, FcntlArg, OFlag};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -23,15 +25,12 @@ use nix::unistd::Uid;
 
 use crate::processes::{Processes, Started};
 use crate::resolve::Program;
-use crate::sys;
+use crate::{log, sys};
 
 /// After the program has ended its output goes on until it is quiet for this long…
 const QUIET: Duration = Duration::from_millis(100);
 /// …but no longer than this, if something it left behind keeps writing.
 const DRAIN: Duration = Duration::from_secs(2);
-
-/// Tells poll to look for a connection closed by the host. On vsock POLLHUP comes only after everything was read.
-const HOST_GONE: PollFlags = PollFlags::from_bits_retain(nix::libc::POLLRDHUP);
 
 /// The init's ends of a program's streams.
 struct Streams {
@@ -53,17 +52,19 @@ pub fn serve(stream: &UnixStream, processes: &Processes, program: &Program, tty:
         return Err(err);
     }
     let Streams { stdin, outputs } = streams;
-    // Standard output and standard error share the connection; a frame is written in one piece.
     let writer = Mutex::new(stream);
+    let queued = AtomicUsize::new(0);
+    let (writer, ended, queued) = (&writer, &ended, &queued);
     thread::scope(|scope| {
-        scope.spawn(|| {
-            feed(stream, stdin, tty.is_some());
+        let (input, queue) = mpsc::channel();
+        scope.spawn(move || {
+            receive(stream, input, queued, tty.is_some());
             // Either the host is gone, or the program has ended and this does nothing.
             processes.kill(id);
         });
+        scope.spawn(move || feed(stdin, &queue, queued, writer, ended));
         let exit = thread::scope(|pumps| {
             for (kind, from) in outputs {
-                let (writer, ended) = (&writer, &ended);
                 pumps.spawn(move || pump(from, kind, writer, ended));
             }
             let exit = started.exited.recv();
@@ -71,13 +72,18 @@ pub fn serve(stream: &UnixStream, processes: &Processes, program: &Program, tty:
             exit
         });
         let sent = match exit {
-            Ok(exit) => frame::send(stream, &exit),
+            Ok(exit) => send(writer, |stream| frame::send(stream, &exit)),
             Err(_) => Err(Error::Closed),
         };
-        // Ends feed, which waits for the host.
+        // Ends receive, which waits for the host.
         let _ = stream.shutdown(Shutdown::Both);
         sent
     })
+}
+
+/// Writes one frame. Several threads share the connection.
+fn send(writer: &Mutex<&UnixStream>, write: impl FnOnce(&UnixStream) -> Result<(), Error>) -> Result<(), Error> {
+    write(*writer.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 fn start(processes: &Processes, program: &Program, tty: Option<WinSize>) -> Result<(Started, Streams), String> {
@@ -159,34 +165,63 @@ fn open_tty(path: &CString) -> io::Result<File> {
         .open(path.to_string_lossy().as_ref())
 }
 
-/// Passes what the host sends to the program, until the host is gone or the connection was shut down.
-fn feed(stream: &UnixStream, stdin: File, is_terminal: bool) {
-    // Without it a program that does not read would block the write, and nobody would notice that the host is gone.
-    if set_nonblocking(&stdin).is_err() {
-        return;
-    }
-    let mut stdin = Some(stdin);
+/// Queues what the host sends, until the host is gone or the connection was shut down.
+///
+/// It never waits for the program. If it did, the connection's buffer could fill up, and then Firecracker does not look
+/// at the host's end any more and does not tell the guest that the host has closed it. The host's window bounds the
+/// queue; `queued` counts its bytes.
+fn receive(stream: &UnixStream, input: Sender<Vec<u8>>, queued: &AtomicUsize, is_terminal: bool) {
+    // Dropping the sender ends the input.
+    let mut input = Some(input);
     while let Ok(Some(frame)) = frame::read(stream) {
         match frame.kind {
             Kind::Data => {
-                if let Some(to) = &stdin {
-                    match write_all(to, &frame.payload, stream) {
-                        Ok(true) => {}
-                        Ok(false) => return,
-                        // The program closed its input. What else comes for it is dropped.
-                        Err(_) => stdin = None,
-                    }
+                let len = frame.payload.len();
+                if queued.fetch_add(len, Ordering::Relaxed) + len > INPUT_WINDOW as usize {
+                    log!("the host sent more input than allowed");
+                    return;
+                }
+                if let Some(input) = &input {
+                    // Fails when the program has ended.
+                    let _ = input.send(frame.payload);
                 }
             }
             Kind::Eof if is_terminal => {}
-            Kind::Eof => stdin = None,
+            Kind::Eof => input = None,
             _ => return,
         }
     }
 }
 
-/// Writes to a non-blocking file. Returns `false` if the connection ended while the program did not read.
-fn write_all(mut to: &File, mut bytes: &[u8], stream: &UnixStream) -> io::Result<bool> {
+/// Passes the queue on to the program and allows the host to send as much again.
+fn feed(
+    stdin: File,
+    queue: &Receiver<Vec<u8>>,
+    queued: &AtomicUsize,
+    writer: &Mutex<&UnixStream>,
+    ended: &PipeReader,
+) -> Result<(), Error> {
+    // Something the program left behind may hold its input open without reading. Do not wait for that.
+    set_nonblocking(&stdin)?;
+    let mut stdin = Some(stdin);
+    for bytes in queue {
+        if let Some(to) = &stdin {
+            match write_all(to, &bytes, ended) {
+                Ok(true) => {}
+                Ok(false) => return Ok(()),
+                // The program closed its input. What else comes for it is dropped.
+                Err(_) => stdin = None,
+            }
+        }
+        queued.fetch_sub(bytes.len(), Ordering::Relaxed);
+        // One frame holds at most 64 KiB, and none is empty.
+        send(writer, |stream| frame::send_credit(stream, bytes.len() as u32))?;
+    }
+    Ok(())
+}
+
+/// Writes to a non-blocking file. Returns `false` if the program ended without reading everything.
+fn write_all(mut to: &File, mut bytes: &[u8], ended: &PipeReader) -> io::Result<bool> {
     while !bytes.is_empty() {
         match to.write(bytes) {
             Ok(n) => bytes = &bytes[n..],
@@ -194,11 +229,10 @@ fn write_all(mut to: &File, mut bytes: &[u8], stream: &UnixStream) -> io::Result
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
                 let mut fds = [
                     PollFd::new(to.as_fd(), PollFlags::POLLOUT),
-                    PollFd::new(stream.as_fd(), HOST_GONE),
+                    PollFd::new(ended.as_fd(), PollFlags::POLLIN),
                 ];
                 wait(&mut fds, PollTimeout::NONE)?;
-                // None: nix does not know the flag.
-                if fds[1].any() != Some(false) {
+                if fds[1].any() == Some(true) {
                     return Ok(false);
                 }
             }
@@ -219,8 +253,7 @@ fn pump(mut from: File, kind: Kind, writer: &Mutex<&UnixStream>, ended: &PipeRea
         match from.read(&mut buf) {
             Ok(0) => return,
             Ok(n) => {
-                let writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
-                if frame::write(*writer, kind, &buf[..n]).is_err() {
+                if send(writer, |stream| frame::write(stream, kind, &buf[..n])).is_err() {
                     return;
                 }
                 if deadline.is_some_and(|deadline| Instant::now() >= deadline) {

@@ -26,9 +26,9 @@ guest never opens a connection, and the host has no listener for it. So
   stays, and the host connects as if the VM had just booted (phase 2).
 
 **One connection carries one operation.** The host sends a `Request`, the guest answers with a `Reply`, and what
-follows depends on the operation. Then the connection ends. There is no multiplexing: each stream has the flow control
-of its own vsock connection, so a program that does not read its input holds up neither its own signals nor anybody
-else's output.
+follows depends on the operation. Then the connection ends. There is no multiplexing: each stream has a
+connection of its own, so a program that does not read its input holds up neither its own signals nor anybody else's
+output.
 
 | Operation | After the request | For |
 |---|---|---|
@@ -58,6 +58,7 @@ Every frame is a type byte, a big-endian `u32` length and the payload.
 | `Stderr` (4) | guest to host | raw bytes, never empty | 64 KiB |
 | `Eof` (5) | both | empty: this direction is done | 0 |
 | `Exit` (6) | guest to host | JSON `{"code":143,"signal":15}`; code is 128 + signal when a signal ended it | 1 KiB |
+| `Credit` (7) | guest to host | big-endian `u32`, not 0: so many more bytes of input may come | 4 |
 
 The end of a direction is a frame and not a half-closed socket, because Firecracker's vsock device closes the whole
 connection when the host's side of it is closed for writing.
@@ -77,6 +78,11 @@ error; with one, everything is `Data`. The host's `Data` is standard input and i
 **If the connection ends, the process gets SIGKILL**, together with its process group. Nobody could read its output or
 learn how it ended. Reattaching (`moat attach`) goes to the session process on the host, which keeps the connection.
 
+**Input has a window.** At most 256 KiB of it may be on their way to the program; when the program has taken some, the
+guest allows as much again with `Credit`. So `moat-init` can always read from the connection, however long the program
+does not read its input, and that is necessary: once a connection's buffer in the guest is full, Firecracker stops
+looking at the host's end of it and does not notice that the host has closed it. The program would run on.
+
 If the host does not read, output backs up and the program blocks while writing. Nothing is dropped.
 
 ## What the host may rely on
@@ -92,6 +98,7 @@ whatever they like. The host side therefore treats every byte as an attack:
   because the program behind them is.
 - A message in `error` is text from the attacker. `Error` shows it with control characters escaped, so it cannot
   drive the user's terminal, and at most 1 KiB of it.
+- `Credit` never raises the window above its size, however much the guest claims to have taken.
 - An exit code says what the guest claims, not what happened.
 
 **The output of `exec` is passed on as it is.** With a terminal it has to be: Claude Code draws with escape sequences.

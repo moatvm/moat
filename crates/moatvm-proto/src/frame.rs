@@ -28,6 +28,8 @@ pub enum Kind {
     Eof = 5,
     /// Guest to host, JSON [`Exit`]: how a program ended.
     Exit = 6,
+    /// Guest to host, a big-endian `u32` over 0: so many more bytes of input the host may send to a program.
+    Credit = 7,
 }
 
 impl Kind {
@@ -39,6 +41,7 @@ impl Kind {
             Self::Stderr,
             Self::Eof,
             Self::Exit,
+            Self::Credit,
         ]
         .into_iter()
         .find(|kind| *kind as u8 == byte)
@@ -52,6 +55,7 @@ impl Kind {
             Self::Data | Self::Stderr => MAX_DATA,
             Self::Eof => 0,
             Self::Exit => 1 << 10,
+            Self::Credit => 4,
         }
     }
 
@@ -112,6 +116,19 @@ pub fn read(mut r: impl Read) -> Result<Option<Frame>, Error> {
         _ => err.into(),
     })?;
     Ok(Some(Frame { kind, payload }))
+}
+
+/// Allows the host to send `bytes` more of input, which is not 0.
+pub fn send_credit(w: impl Write, bytes: u32) -> Result<(), Error> {
+    write(w, Kind::Credit, &bytes.to_be_bytes())
+}
+
+/// Decodes a [`Kind::Credit`] frame.
+pub fn decode_credit(frame: &Frame) -> Result<u32, Error> {
+    match <[u8; 4]>::try_from(&frame.payload[..]).map(u32::from_be_bytes) {
+        Ok(bytes) if bytes > 0 && frame.kind == Kind::Credit => Ok(bytes),
+        _ => Err(Error::Malformed(Kind::Credit)),
+    }
 }
 
 /// A control message and the type of frame it travels in.
@@ -182,7 +199,7 @@ mod tests {
             ("cut header", vec![3, 0, 0], "the guest closed the connection"),
             ("cut payload", raw(3, 5, b"he"), "the guest closed the connection"),
             ("type 0", raw(0, 0, b""), "unknown frame type 0"),
-            ("unknown type", raw(7, 0, b""), "unknown frame type 7"),
+            ("unknown type", raw(8, 0, b""), "unknown frame type 8"),
             ("huge length", raw(3, u32::MAX, b""), "Data frame of 4294967295 bytes is too large"),
             ("one over the limit", raw(2, (64 << 10) + 1, b""), "Reply frame of 65537 bytes is too large"),
             ("Eof with a payload", raw(5, 1, b"x"), "Eof frame of 1 bytes is too large"),
@@ -206,6 +223,7 @@ mod tests {
                         assert!(decode::<Reply>(&frame).is_err());
                         assert!(decode::<Exit>(&frame).is_err());
                         assert!(decode::<Request>(&frame).is_err());
+                        let _ = decode_credit(&frame);
                     }
                 }
             }

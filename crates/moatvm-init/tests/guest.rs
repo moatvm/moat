@@ -255,8 +255,10 @@ fn a_program_may_close_its_input() {
         mut output, mut stdin, ..
     } = guest().exec(&sh("exec <&-; echo closed; sleep 0.3")).expect("exec");
     read_until(&mut output, "closed");
-    let _ = stdin.write_all(&[0; 500_000]);
+    // More than the window: the guest has to take it although nobody reads it.
+    let writer = thread::spawn(move || stdin.write_all(&[0; 1_000_000]));
     assert_eq!(finish(&mut output).1, OK);
+    writer.join().expect("no panic").expect("write");
 }
 
 /// Starts a program that never reads and fills its input until writing blocks.

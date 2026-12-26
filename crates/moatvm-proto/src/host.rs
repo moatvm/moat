@@ -5,11 +5,12 @@
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::frame::{self, Kind, MAX_DATA};
-use crate::{Error, Exec, Exit, PORT, Reply, Request, VERSION, WinSize, tunnel};
+use crate::{Error, Exec, Exit, INPUT_WINDOW, PORT, Reply, Request, VERSION, WinSize, tunnel};
 
 /// How long the guest may take to answer a request.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -198,13 +199,15 @@ impl<D: Dial> Guest<D> {
         match self.request(&Request::Exec(exec.clone()), until)? {
             (stream, Reply::Started { process }) => {
                 no_deadline(&stream)?;
+                let credit = Arc::new(Credit::default());
                 Ok(Process {
                     id: process,
                     output: Output {
                         stream: stream.try_clone()?,
                         until: None,
+                        credit: Arc::clone(&credit),
                     },
-                    stdin: Stdin { stream },
+                    stdin: Stdin { stream, credit },
                 })
             }
             (_, reply) => Err(refusal(reply)),
@@ -272,41 +275,102 @@ pub enum Event {
 pub struct Output {
     stream: UnixStream,
     until: Option<Instant>,
+    credit: Arc<Credit>,
 }
 
 impl Output {
     /// Waits for the next event. After [`Event::Exit`] or an error there is no other.
+    ///
+    /// It has to be called for [`Stdin`] to go on, because it also receives how much input the program has taken.
     #[allow(clippy::should_implement_trait)] // An iterator would hide that it ends with Exit or an error.
     pub fn next(&mut self) -> Result<Event, Error> {
-        let frame = match self.until {
-            Some(until) => frame::read(Timed {
-                stream: &self.stream,
-                until,
-            }),
-            None => frame::read(&self.stream),
-        }?
-        .ok_or(Error::Closed)?;
-        match frame.kind {
-            Kind::Data => Ok(Event::Stdout(frame.payload)),
-            Kind::Stderr => Ok(Event::Stderr(frame.payload)),
-            Kind::Exit => Ok(Event::Exit(frame::decode(&frame)?)),
-            kind => Err(Error::Unexpected(kind)),
+        let event = self.receive();
+        if !matches!(event, Ok(Event::Stdout(_) | Event::Stderr(_))) {
+            self.credit.close();
+        }
+        event
+    }
+
+    fn receive(&self) -> Result<Event, Error> {
+        loop {
+            let frame = match self.until {
+                Some(until) => frame::read(Timed {
+                    stream: &self.stream,
+                    until,
+                }),
+                None => frame::read(&self.stream),
+            }?
+            .ok_or(Error::Closed)?;
+            match frame.kind {
+                Kind::Data => return Ok(Event::Stdout(frame.payload)),
+                Kind::Stderr => return Ok(Event::Stderr(frame.payload)),
+                Kind::Exit => return Ok(Event::Exit(frame::decode(&frame)?)),
+                Kind::Credit => self.credit.add(frame::decode_credit(&frame)?),
+                kind => return Err(Error::Unexpected(kind)),
+            }
         }
     }
 }
 
 impl Drop for Output {
     fn drop(&mut self) {
+        self.credit.close();
         let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
+
+/// How much input may be sent. [`Output`] receives it, [`Stdin`] spends it.
+#[derive(Debug)]
+struct Credit {
+    /// `None` when the program can take no more, because it or the connection has ended.
+    bytes: Mutex<Option<u32>>,
+    changed: Condvar,
+}
+
+impl Default for Credit {
+    fn default() -> Self {
+        Self {
+            bytes: Mutex::new(Some(INPUT_WINDOW)),
+            changed: Condvar::new(),
+        }
+    }
+}
+
+impl Credit {
+    fn add(&self, more: u32) {
+        let mut bytes = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        // The guest cannot have taken more than was sent. If it says so, it does not get more either.
+        *bytes = bytes.map(|bytes| bytes.saturating_add(more).min(INPUT_WINDOW));
+        self.changed.notify_all();
+    }
+
+    fn close(&self) {
+        *self.bytes.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.changed.notify_all();
+    }
+
+    /// Takes up to `most` bytes, and waits while there are none.
+    fn take(&self, most: usize) -> io::Result<usize> {
+        let bytes = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut bytes = self
+            .changed
+            .wait_while(bytes, |bytes| *bytes == Some(0))
+            .unwrap_or_else(PoisonError::into_inner);
+        let left = bytes.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+        let taken = u32::try_from(most).unwrap_or(u32::MAX).min(*left);
+        *left -= taken;
+        Ok(taken as usize)
     }
 }
 
 /// The standard input of a program, or the keys pressed at its terminal.
 ///
-/// A write blocks while the program does not read. Dropping it leaves the input open.
+/// A write blocks while the program does not read. That it has read comes in with [`Output::next`], so another thread
+/// has to call that meanwhile. Dropping it leaves the input open.
 #[derive(Debug)]
 pub struct Stdin {
     stream: UnixStream,
+    credit: Arc<Credit>,
 }
 
 impl Stdin {
@@ -322,10 +386,10 @@ impl Stdin {
 
 impl Write for Stdin {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let n = buf.len().min(MAX_DATA);
-        if n == 0 {
+        if buf.is_empty() {
             return Ok(0);
         }
+        let n = self.credit.take(buf.len().min(MAX_DATA))?;
         match frame::write(&self.stream, Kind::Data, &buf[..n]) {
             Ok(()) => Ok(n),
             Err(Error::Io(err)) => Err(err),
@@ -509,6 +573,44 @@ mod tests {
         let guest = says(vec![OK, (Kind::Data, b"part")]);
         let err = guest.get_file("/f", io::sink(), SHORT).expect_err("no Eof");
         assert!(matches!(err, Error::Closed), "{err}");
+    }
+
+    #[test]
+    fn input_waits_for_credit() {
+        const WINDOW: usize = INPUT_WINDOW as usize;
+        // The guest allows 5 bytes more, then claims to have taken far more than it got, and ends after 200 ms.
+        let guest = hostile(|stream| {
+            let _ = frame::write(&mut *stream, STARTED.0, STARTED.1);
+            let mut from = stream.try_clone().expect("clone");
+            thread::spawn(move || io::copy(&mut from, &mut io::sink()));
+            for bytes in [5, u32::MAX, u32::MAX] {
+                thread::sleep(Duration::from_millis(100));
+                let _ = frame::send_credit(&mut *stream, bytes);
+                let _ = frame::write(&mut *stream, Kind::Data, b"x");
+            }
+            thread::sleep(Duration::from_millis(200));
+            let _ = stream.shutdown(Shutdown::Both);
+        });
+        let Process {
+            mut output, mut stdin, ..
+        } = guest.exec(&Exec::default()).expect("exec");
+        let reader = thread::spawn(move || while output.next().is_ok() {});
+        let mut sent = Vec::new();
+        let err = loop {
+            match stdin.write(&[0; 2 * WINDOW]) {
+                Ok(n) => sent.push(n),
+                Err(err) => break err,
+            }
+        };
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(sent[..5], [MAX_DATA, MAX_DATA, MAX_DATA, MAX_DATA, 5]);
+        assert!(sent.iter().sum::<usize>() <= 3 * WINDOW + 5, "{sent:?}");
+        reader.join().expect("reader");
+
+        for payload in [&[0, 0, 0, 0][..], &[1], &[]] {
+            let result = says(vec![STARTED, (Kind::Credit, payload)]).run(&Exec::default(), SHORT);
+            assert!(matches!(result, Err(Error::Malformed(Kind::Credit))), "{result:?}");
+        }
     }
 
     #[test]
