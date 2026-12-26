@@ -132,8 +132,8 @@ policy proxy on the host. It is the only way out and the only place where policy
    and expires with the session. It checks that SNI and `Host` agree (against domain fronting), applies the L7 rules
    and opens its own, fully verified TLS connection to the destination. For hosts with certificate pinning there is a
    pass-through mode that checks only at the SNI level; it can then apply no path rules and inject no keys.
-5. **Budgets.** Per session and destination a limit for uploaded bytes (for example 10 MB to registries that should
-   only be read). Whoever wants to push out large amounts stands out, also over allowed channels.
+5. **Budgets.** If the policy sets one, a limit per session for uploaded bytes (for example 10 MB to registries that
+   should only be read). Whoever wants to push out large amounts then stands out, also over allowed channels.
 
 ### Policy
 
@@ -143,7 +143,7 @@ that the project maintains. The presets are the real value, because they know wh
 | Preset | Allowed | Forbidden |
 |---|---|---|
 | `npm` | `GET`/`HEAD` on registry.npmjs.org (metadata, tarballs) | `PUT` (publish), `DELETE`, login; `/-/npm/v1/security/audits` only on request |
-| `pypi` | `GET` on pypi.org/simple and files.pythonhosted.org | the upload API (`upload.pypi.org`) |
+| `pypi` | `GET` on pypi.org (the index) and files.pythonhosted.org | the upload API (`upload.pypi.org`) |
 | `cargo`, `go`, `maven`, `apt`, `apk` | the read endpoints of the registry or mirror | everything that writes |
 | `github-read` | `git clone`/`fetch` (git-upload-pack), downloading releases and raw files | git-receive-pack, API writes, gists |
 | `github-push:<owner>/<repo>` | push into exactly this repository, with a token the proxy puts in | push into any other repository |

@@ -1,10 +1,11 @@
 //! Reading a policy from `moat.toml`.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::Deserialize;
 
-use crate::{Action, HostPattern, Mode, PathPattern, Policy, Preset, Rule};
+use crate::{Action, HostPattern, Limit, Mode, PathPattern, Policy, Preset, Rule, Uploads};
 
 /// Why a policy could not be read.
 #[derive(Debug)]
@@ -21,6 +22,10 @@ pub enum Error {
     Methods(String),
     /// A `path` that is not a path pattern.
     Path(String),
+    /// An `upload` that is not a size.
+    Upload(String),
+    /// A rule cannot be added to this file: see [`crate::with_rule`].
+    NotAppended,
 }
 
 impl fmt::Display for Error {
@@ -46,6 +51,11 @@ impl fmt::Display for Error {
                 f,
                 "policy: {path:?} is not a path pattern (a path with * for one segment and /** at the end)"
             ),
+            Self::Upload(size) => write!(
+                f,
+                "policy: {size:?} is not a size such as 500 kB, 10 MB or 2 GB, or none"
+            ),
+            Self::NotAppended => f.write_str("policy: the file has its rules in a form that nothing can be added to"),
         }
     }
 }
@@ -99,6 +109,9 @@ struct Network {
     presets: Vec<String>,
     #[serde(default)]
     rule: Vec<RuleTable>,
+    /// Limits by the name of a preset, or `default`.
+    #[serde(default)]
+    upload: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -110,6 +123,7 @@ struct RuleTable {
     #[serde(default)]
     http: bool,
     action: ActionName,
+    upload: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -134,13 +148,25 @@ impl Policy {
     /// Everything in the file must be understood: a policy with a typo is an error, not a policy that means something
     /// else.
     pub fn from_toml(text: &str, default_mode: Mode) -> Result<Self, Error> {
-        let Network { mode, presets, rule } = toml::from_str::<File>(text).map_err(Error::Syntax)?.network;
-        let presets: Vec<_> = presets
-            .into_iter()
-            .map(|name| Preset::parse(&name).ok_or(Error::Preset(name)))
-            .collect::<Result<_, _>>()?;
+        let Network {
+            mode,
+            presets,
+            rule,
+            upload,
+        } = toml::from_str::<File>(text).map_err(Error::Syntax)?.network;
+        let preset = |name: String| Preset::parse(&name).ok_or(Error::Preset(name));
+        let presets: Vec<_> = presets.into_iter().map(preset).collect::<Result<_, _>>()?;
         if let Some((one, other)) = Preset::conflict(&presets) {
             return Err(Error::Both(one, other));
+        }
+        let mut uploads = Uploads::default();
+        for (name, size) in upload {
+            let limit = parse_limit(size)?;
+            if name == "default" {
+                uploads.default = limit;
+            } else {
+                uploads.presets.push((preset(name)?, limit));
+            }
         }
         Ok(Self {
             mode: match mode {
@@ -151,8 +177,13 @@ impl Policy {
             },
             rules: rule.into_iter().map(parse_rule).collect::<Result<_, _>>()?,
             presets,
+            uploads,
         })
     }
+}
+
+fn parse_limit(size: String) -> Result<Limit, Error> {
+    Limit::parse(&size).ok_or(Error::Upload(size))
 }
 
 fn parse_rule(rule: RuleTable) -> Result<Rule, Error> {
@@ -178,6 +209,7 @@ fn parse_rule(rule: RuleTable) -> Result<Rule, Error> {
             ActionName::Deny => Action::Deny,
             ActionName::Ask => Action::Ask,
         },
+        upload: rule.upload.map(parse_limit).transpose()?,
     })
 }
 
@@ -213,6 +245,7 @@ mod tests {
                 path: PathPattern::parse("/v1/**"),
                 http: false,
                 action: Action::Ask,
+                upload: None,
             }]
         );
     }
@@ -271,6 +304,13 @@ mod tests {
                 rule("host = \"a.example\"\nmethods = [\"GET\", \"DELTE\"]\naction = \"deny\""),
                 "at least one of GET, HEAD, ",
             ),
+            (
+                rule("host = \"a.example\"\naction = \"allow\"\nupload = \"10\""),
+                "\"10\" is not a size",
+            ),
+            ("[network.upload]\nnmp = \"1 MB\"".into(), "unknown preset \"nmp\""),
+            ("[network.upload]\nnpm = 10".into(), "policy: "),
+            ("[network.upload]\ndefault = \"much\"".into(), "\"much\" is not a size"),
             ("[Network]\nmode = \"deny\"".into(), "unknown field `Network`"),
             ("[netwrok]\nmode = \"deny\"".into(), "unknown field `netwrok`"),
             ("mode = \"deny\"".into(), "unknown field `mode`"),

@@ -9,6 +9,7 @@ pub mod agent;
 pub mod client;
 mod filter;
 mod keys;
+mod menu;
 mod modes;
 mod outbox;
 #[cfg(all(test, target_os = "linux"))]

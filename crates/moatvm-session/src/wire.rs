@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use moatvm_proto::frame::{self, Kind, Message};
 use moatvm_proto::{Exec, WinSize};
+use moatvm_proxy::{Answer, Question};
 use rustix::net::{
     RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags,
     recvmsg, sendmsg,
@@ -19,7 +20,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// Changes with every change of the messages. A session that runs keeps the version it was started with.
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 3;
 
 /// The first message of a connection. The version is read before the rest, which another version may not understand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +61,12 @@ pub(crate) enum Control {
     Redraw,
     /// As [`Op::Stop`].
     Stop,
+    /// What the user says to a [`Question`], with the request that was shown with it.
+    Answer {
+        question: u64,
+        request: Option<u64>,
+        answer: Answer,
+    },
 }
 
 /// From the session.
@@ -78,6 +85,10 @@ pub(crate) enum Event {
     },
     /// The next `Data` shows the whole screen again.
     Redraw,
+    /// All questions that are open now.
+    Questions {
+        open: Vec<Question>,
+    },
     /// The terminal belongs to the agent no longer, but the agent goes on.
     Detached {
         why: String,
@@ -95,6 +106,8 @@ pub struct Info {
     pub name: String,
     pub agent: String,
     pub state: State,
+    /// How many questions wait for the user.
+    pub questions: usize,
     /// How long it has been running.
     pub seconds: u64,
     pub repository: PathBuf,
@@ -219,13 +232,13 @@ mod tests {
     fn encoding_is_stable() {
         let size = WinSize { rows: 24, cols: 80 };
         for (op, json) in [
-            (Op::Info, r#"{"version":2,"op":"info"}"#),
+            (Op::Info, r#"{"version":3,"op":"info"}"#),
             (
                 Op::Attach { size },
-                r#"{"version":2,"op":"attach","size":{"rows":24,"cols":80}}"#,
+                r#"{"version":3,"op":"attach","size":{"rows":24,"cols":80}}"#,
             ),
-            (Op::Dial, r#"{"version":2,"op":"dial"}"#),
-            (Op::Stop, r#"{"version":2,"op":"stop"}"#),
+            (Op::Dial, r#"{"version":3,"op":"dial"}"#),
+            (Op::Stop, r#"{"version":3,"op":"stop"}"#),
         ] {
             let open = Open { version: VERSION, op };
             assert_eq!(serde_json::to_string(&open).expect("encode"), json);

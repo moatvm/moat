@@ -20,7 +20,7 @@ pub(crate) struct Modes {
     /// How keys with modifiers are sent (xterm's `modifyOtherKeys`).
     other_keys: u16,
     cursor: u16,
-    title: String,
+    pub title: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -101,7 +101,7 @@ impl Modes {
         }
     }
 
-    pub fn title(&mut self, title: &str) {
+    pub fn set_title(&mut self, title: &str) {
         title.clone_into(&mut self.title);
     }
 

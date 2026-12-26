@@ -103,7 +103,10 @@ The environment of the image, and:
 
 - **Trust:** the session's certificate authority replaces `/etc/ssl/certs/ca-certificates.crt`. It is the only one
   the VM needs, since every connection ends at the proxy. Tools that bring their own list are pointed at the file:
-  `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CARGO_HTTP_CAINFO` and so on.
+  `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CARGO_HTTP_CAINFO` and so on. Java knows no such variable, so its
+  `keytool` adds the certificate to the list of every Java in the image. The certificate is also in
+  `/usr/local/share/ca-certificates`, with a link in `/etc/ssl/certs`, where `update-ca-certificates` and the Java of
+  Debian and Ubuntu find it when they are installed or updated during the session.
 - **Proxy:** `HTTPS_PROXY` and `HTTP_PROXY`. Connections end at the proxy without them as well, but with them a tool
   gets told why a host is denied instead of "unknown host".
 - **Time zone:** `TZ` is that of the user, so that commits and times on the screen are right. Its file from
@@ -197,7 +200,7 @@ there. The [red-team suite](red-team.md) goes further, against services of its o
 
 ## Not here yet
 
-- `ask` mode (it denies for now), byte budgets, `moat log`, `--publish`, a cache for dependencies: phase 2.
+- `moat log`, `--publish`, a cache for dependencies: phase 2.
 - Clean-up of old images and logs.
 - Going on with a conversation. Claude Code says `claude --resume …` when it ends, but the conversation is gone with the
   VM.

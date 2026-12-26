@@ -180,7 +180,7 @@ fn session(args: RunArgs, values: Values, server: &Arc<Server>) -> Result<u8, Er
         None => None,
     };
     let interactive = server.has_terminal();
-    // As the concept has it. Nobody is asked yet, so for now both deny.
+    // Without a terminal there is nobody to ask.
     let mode = if interactive { Mode::Ask } else { Mode::Deny };
     let model = access.as_ref().map(|(provider, access)| (*provider, access));
     let policy = agent::policy(file.as_deref(), &presets, &hosts, mode, model)?;
@@ -198,11 +198,10 @@ fn session(args: RunArgs, values: Values, server: &Arc<Server>) -> Result<u8, Er
         let host = HostName::parse(&secret.host)
             .ok_or_else(|| Error::Invalid(format!("--secret {}: not the name of a host", secret.name)))?;
         agent.add_secret(&secret.name, &host, secret.header.as_deref(), value)?;
-        // Nobody is asked yet, so in the mode `ask` only a rule or a preset opens a host.
-        let mode = if policy.mode == Mode::Allow {
-            Mode::Allow
-        } else {
-            Mode::Deny
+        // Without somebody to ask, only a rule or a preset opens a host in the mode `ask`.
+        let mode = match policy.mode {
+            Mode::Ask if !interactive => Mode::Deny,
+            mode => mode,
         };
         if !(Policy { mode, ..policy.clone() }).resolves(&host) {
             // Not if a rule in the file denies all of it: those come first.
@@ -401,8 +400,8 @@ mod tests {
     #[test]
     fn unknown_presets_and_hosts_are_named() {
         assert_eq!(presets(&["npm".to_owned()]).ok(), Some(vec![Preset::Npm]));
-        let err = presets(&["pypi".to_owned()]).expect_err("unknown").to_string();
-        assert!(err.contains("'pypi'") && err.contains("github-read"), "{err}");
+        let err = presets(&["rubygems".to_owned()]).expect_err("unknown").to_string();
+        assert!(err.contains("'rubygems'") && err.contains("github-read"), "{err}");
         assert_eq!(allowed(&["*.example.com".to_owned()]).expect("a host").len(), 1);
         let err = allowed(&["*".to_owned()]).expect_err("everything").to_string();
         assert!(err.contains("--allow *"), "{err}");

@@ -5,12 +5,13 @@ replaces placeholders with the real credentials and opens its own connection to 
 1, 2, 4, 5 and 6 of the [threat model](threat-model.md#attacks-and-countermeasures). The crate is
 [`moatvm-proxy`](../crates/moatvm-proxy), a library that runs in the session process and can be used without a VM.
 
-**Status:** implemented, used by [`moat run`](run.md). Missing until later phases: holding a request in `ask`
-mode, byte budgets, pass-through hosts, WebSockets.
+**Status:** implemented, used by [`moat run`](run.md). Missing until later phases: pass-through hosts, WebSockets.
 
 ## Interface
 
-- `Proxy::new(policy, log, secrets)` makes the proxy and a certificate authority for this session.
+- `Proxy::new(policy, log, secrets, questions)` makes the proxy and a certificate authority for this session. `questions`
+  is where it asks the user ([ask.md](ask.md)): the caller shows what is open and hands in the answers. Without it,
+  nobody is asked, and what would be a question is denied.
 - `ca_pem()` is the certificate for the trust store of the VM. The key never leaves the process; it is gone with it.
 - `serve(listeners)` runs until it is dropped. The caller makes the [listeners](net.md), because they belong into the
   network of the VM, where only the guest may reach them: on Linux `198.18.0.1`, ports 80 and 443 (where nftables
@@ -29,20 +30,23 @@ Every listener takes TLS, HTTP and HTTP for a proxy (`CONNECT` and absolute URLs
    backslash, control characters or invalid encoding is refused: servers disagree on what these mean, and a rule has to
    hold for all of them. The method must be in upper case. `TRACE` and `TRACK` are always refused: a server that answers
    them sends the request back, with the real credentials in it.
-4. **The policy** allows or denies. Unencrypted HTTP needs a rule with `http = true`. A preset can also set terms for
-   credentials and the body ([below](#what-a-preset-can-demand)).
-5. **The log.** The decision is recorded before anything is sent. If that fails, the request is refused.
-6. **The new request.** Hop-by-hop headers (with `Upgrade`) are removed, and headers that ask a server for another
+4. **The policy** allows, denies or has the user [asked](ask.md): then the request waits here. Unencrypted HTTP needs a
+   rule with `http = true`, the preset `apt`, or a yes of the user to exactly that. A preset can also set terms for
+   credentials, the body and headers ([below](#what-a-preset-can-demand)).
+5. **The upload limit**, if there is one for what has allowed the request ([ask.md](ask.md#upload-limits)). Its line,
+   its headers and the announced length of its body have to fit. A body without a length counts while it is sent.
+6. **The log.** The decision is recorded before anything is sent. If that fails, the request is refused.
+7. **The new request.** Hop-by-hop headers (with `Upgrade`) are removed, and headers that ask a server for another
    method, path or host (`X-HTTP-Method-Override`, `X-Original-URL`, `X-Forwarded-Host`, ...). `Host` and the length of
    the body (or that it comes in chunks) are written by the proxy, so the destination cannot read the request in another
    way than the proxy did.
-7. **The connection.** The proxy resolves the name itself and connects to a public address of it. Private, loopback,
+8. **The connection.** The proxy resolves the name itself and connects to a public address of it. Private, loopback,
    link-local, ULA, Tailscale (`100.64.0.0/10`) and reserved ranges are refused, also as IPv4 in IPv6. So are the
    networks of the machine's own interfaces, whatever their addresses: with IPv6, a NAS in the LAN has a public one. For
    IPv6 that is at least the /56 around each address, because a provider gives a site more than the one network an
    interface shows. The name is resolved once per connection, so an answer that changes in between (DNS rebinding) makes
    no difference. The certificate is checked against the certificate authorities of the host.
-8. **The response** is streamed to the guest, redirects included: the next request is decided like any other.
+9. **The response** is streamed to the guest, redirects included: the next request is decided like any other.
 
 A refused request gets a response with the reason in plain words, for the agent to read, and the header `x-moat:
 refused`. If a name resolves to an address that is not public, the response says only that; the address is in the log.
@@ -54,8 +58,12 @@ refused`. If a name resolves to an address that is not public, the response says
   header with credentials: `Authorization`, `Cookie`, and names that end in `token`, `key`, `secret`, `password` or
   `credentials`, such as `PRIVATE-TOKEN` or `X-Goog-Api-Key`. `Set-Cookie` headers do not reach the guest, since it
   could not send the cookie back. A host the session has a secret for is always treated this way, whatever allowed the
-  request. `anthropic:subscription` and `openai:subscription` turn this off: the credentials pass through unread.
+  request, and gets nothing over unencrypted HTTP. `anthropic:subscription` and `openai:subscription` turn this off: the
+  credentials pass through unread.
 - **No body**, for presets that only read.
+- **A header with a fixed value**, for services that would pass on what they get: `Disable-Module-Fetch` for Go's module
+  mirror and `User-Agent` for PyPI ([why](policy.md#services-that-pass-something-on)). The proxy replaces whatever the
+  guest has sent there. For PyPI it also spells the path anew.
 - **A checked body**, for `POST /v1/messages/**` of the Anthropic API. Some fields make Anthropic's servers contact
   another server, which would be a leak the proxy cannot see: sources of type `url`, `mcp_servers` and the web fetch
   tool. The body is read as a whole (at most 32 MB) and refused if it has one of them. It must not be compressed, so
@@ -82,10 +90,12 @@ that do not.
 | Head of a request | 64 KiB, path and query 8 KiB |
 | Buffer for a response the guest does not read, and the head of one | 64 KiB |
 | Bodies that are checked | 32 MB each, 120 s to arrive; 8 at a time, from the first byte until the destination has taken the last one |
+| The rest of a body after its request has an answer, which is thrown away so that the guest gets to read the answer | 30 s |
 | A destination that takes nothing of a request | 60 s, then the connection is closed |
 | Resolving, connecting to one address, TLS with the destination | 10 s, 5 s, 10 s |
+| Open questions to the user, requests that wait for an answer, how long they do | 16, 128, 90 s |
 
-Other bodies are streamed and have no limit until there are byte budgets (phase 2).
+Other bodies are streamed, up to the [upload limit](ask.md#upload-limits) of what allows them, if it has one.
 
 ## Dependencies
 
@@ -98,5 +108,6 @@ much larger parser for hostile input.
 
 The tests in the crate play the guest against a destination on `127.0.0.1`: another SNI than `Host`, foreign keys,
 `npm publish`, a gist, request smuggling, relays through the Messages API, addresses that are not public, a destination
-that reads nothing, a full log. curl, git, npm, Claude Code and Codex were run against it by hand, with local stand-ins
-for GitHub and the APIs. The [red-team suite](red-team.md) attacks it from inside a VM.
+that reads nothing, a full log, questions with every answer and with none, uploads around the limit. curl, git, npm,
+Claude Code and Codex were run against it by hand, with local stand-ins for GitHub and the APIs. The
+[red-team suite](red-team.md) attacks it from inside a VM.

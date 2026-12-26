@@ -175,6 +175,17 @@ impl<W: Write> Sink<W> {
         let _ = self.to.write_all(bytes).and_then(|()| self.to.flush());
     }
 
+    /// Shows `title` instead of the program's, or the program's again.
+    pub fn set_title(&mut self, title: Option<&str>) {
+        let Some(filter) = &mut self.filter else { return };
+        if title.is_none() && !filter.keeps_title {
+            return;
+        }
+        filter.keeps_title = title.is_some();
+        let title = format!("\x1b]2;{}\x07", title.unwrap_or(&filter.modes.title));
+        self.write_plain(title.as_bytes());
+    }
+
     /// Whether the program has switched to the alternate screen.
     pub fn alternate(&self) -> bool {
         self.filter.as_ref().is_some_and(|filter| filter.modes.alternate)

@@ -16,9 +16,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use moatvm_policy::Rule;
 use moatvm_proto::frame::{self, Kind, MAX_DATA};
 use moatvm_proto::host::{Dial, Event as Output, Guest};
 use moatvm_proto::{Exec, Exit, WinSize};
+use moatvm_proxy::Questions;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Signal, geteuid, getpid, kill_process, setsid};
 use serde::Serialize;
@@ -69,6 +71,8 @@ struct Shared {
 
 type Resize = Arc<dyn Fn(WinSize) + Send + Sync>;
 type Connect = Arc<dyn Fn() -> io::Result<UnixStream> + Send + Sync>;
+/// Adds a rule to the user's policy.
+type Remember = Arc<dyn Fn(&Rule) -> Result<()> + Send + Sync>;
 
 struct Inner {
     phase: Phase,
@@ -77,6 +81,10 @@ struct Inner {
     connect: Option<Connect>,
     /// The agent's terminal while the agent runs, if it has one.
     terminal: Option<Terminal>,
+    /// What the proxy wants to know from the user, and what to do with the rules that come out of it.
+    questions: Option<(Arc<Questions>, Remember)>,
+    /// What the user gets to know when the agent does not have the terminal any more.
+    remarks: Vec<String>,
     /// What [`Start`] says: the size of the user's terminal so far, and what kind it is.
     size: WinSize,
     environment: Vec<(String, String)>,
@@ -198,6 +206,8 @@ impl Server {
                     session: About::default(),
                     connect: None,
                     terminal: None,
+                    questions: None,
+                    remarks: Vec::new(),
                     size: clamp(size),
                     environment,
                     first: None,
@@ -254,6 +264,16 @@ impl Server {
             ..exec.clone()
         };
         inner.connect = Some(connect);
+    }
+
+    /// From now on whoever sees the agent is asked these questions.
+    pub(crate) fn ask(&self, questions: Arc<Questions>, remember: Remember) {
+        self.shared.lock().questions = Some((questions, remember));
+    }
+
+    /// Shows which questions are open now.
+    pub(crate) fn show_questions(&self) {
+        self.shared.lock().show_questions();
     }
 
     /// The VM is about to go away.
@@ -345,7 +365,9 @@ impl Server {
             }
         };
         signals.unwatch();
-        self.shared.end();
+        for remark in self.shared.end() {
+            self.say(&remark);
+        }
         input.end();
         drop(output);
         let _ = writer.join();
@@ -402,6 +424,7 @@ impl Shared {
             terminal.show_on(outbox, &inner.session.name);
         }
         inner.terminal = Some(terminal);
+        inner.show_questions();
         drop(inner);
         if changed {
             self.tell_size(false);
@@ -427,8 +450,8 @@ impl Shared {
         resize(size);
     }
 
-    /// The agent has ended.
-    fn end(&self) {
+    /// The agent has ended. Returns what the user has to know now.
+    fn end(&self) -> Vec<String> {
         let mut inner = self.lock();
         inner.phase = Phase::Ending;
         if let Some(Terminal {
@@ -442,6 +465,7 @@ impl Shared {
             }
             attached.push(wire::encode(&Event::Ended));
         }
+        std::mem::take(&mut inner.remarks)
     }
 
     /// Output of the agent.
@@ -580,6 +604,10 @@ impl Shared {
             name,
             agent,
             state,
+            questions: inner
+                .questions
+                .as_ref()
+                .map_or(0, |(questions, _)| questions.open().len()),
             seconds: self.started.elapsed().as_secs(),
             repository,
             base,
@@ -611,6 +639,7 @@ impl Shared {
         }
         terminal.screen.resize(size);
         terminal.show_on(Arc::clone(outbox), &session.name);
+        inner.show_questions();
         drop(inner);
         self.tell_size(false);
     }
@@ -681,6 +710,27 @@ impl Shared {
                 drop(inner);
                 outbox.wait_for_space();
             }
+            Control::Answer {
+                question,
+                request,
+                answer,
+            } => {
+                let Some((questions, remember)) = inner.questions.clone() else {
+                    return;
+                };
+                // Without the lock: a file is written.
+                drop(inner);
+                if let Some(rule) = questions.answer(question, request, answer) {
+                    let remark = match remember(&rule) {
+                        Ok(()) => format!(
+                            "moat.toml has a new rule that allows {}. Commit it to keep it",
+                            rule.host
+                        ),
+                        Err(e) => format!("{} was allowed only for this session: {e}", rule.host),
+                    };
+                    self.lock().remarks.push(remark);
+                }
+            }
             Control::Stop => {}
         }
     }
@@ -708,6 +758,20 @@ impl Shared {
     fn terminate(&self) {
         if matches!(self.lock().phase, Phase::Starting | Phase::Running) {
             let _ = kill_process(getpid(), Signal::TERM);
+        }
+    }
+}
+
+impl Inner {
+    /// Tells the terminal that shows the agent which questions are open.
+    fn show_questions(&self) {
+        if let Some((questions, _)) = &self.questions
+            && let Some(Terminal {
+                attached: Some(attached),
+                ..
+            }) = &self.terminal
+        {
+            attached.push(wire::encode(&Event::Questions { open: questions.open() }));
         }
     }
 }

@@ -5,6 +5,9 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 
+use moatvm_log::Log;
+use moatvm_policy::{Mode, Policy};
+use moatvm_proxy::Proxy;
 use rustix::process::{getegid, geteuid};
 
 use super::*;
@@ -13,7 +16,10 @@ use crate::keys::Key;
 use crate::pty::Pty;
 use crate::state::{self, SessionDir};
 use crate::view::Viewed;
-use crate::workspace::tests::{guest, guest_socket};
+use crate::workspace::{
+    self,
+    tests::{guest, guest_socket},
+};
 
 /// The directory of a test, for the processes it starts.
 const STATE: &str = "MOAT_TEST_STATE";
@@ -129,7 +135,11 @@ fn session_process() {
         args: ["sh", "-c", &script].map(str::to_owned).to_vec(),
         user: format!("{}:{}", geteuid(), getegid()),
         // An image can bring a lot.
-        env: [("LARGE".to_owned(), "x".repeat(100_000))].into(),
+        env: [
+            ("LARGE".to_owned(), "x".repeat(100_000)),
+            ("PROXY".to_owned(), proxy(&server, &runtime, &state)),
+        ]
+        .into(),
         ..Exec::default()
     };
     server.connect(&exec, Arc::new(|| UnixStream::connect(guest_socket())));
@@ -138,6 +148,29 @@ fn session_process() {
     server.say("1 commit on the branch");
     drop((signals, dir));
     server.end(exit.code);
+}
+
+/// The port of a proxy that asks about everything. It lets the agent out for real, so the tests use names that cannot
+/// exist.
+fn proxy(server: &Arc<Server>, runtime: &tokio::runtime::Runtime, state: &Path) -> String {
+    let log = Arc::new(Log::new(io::sink(), u64::MAX));
+    let questions = Arc::new(Questions::new(Arc::clone(&log)));
+    let root = state.to_owned();
+    let remember = move |rule: &_| workspace::add_rule(&root, rule, "From a test");
+    server.ask(Arc::clone(&questions), Arc::new(remember));
+    runtime.spawn(crate::session::show_questions(
+        Arc::clone(&questions),
+        Arc::clone(server),
+    ));
+    let policy = Policy::from_toml("", Mode::Ask).expect("policy");
+    let proxy = Proxy::new(Arc::new(policy), log, Vec::new(), Some(questions)).expect("proxy");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).expect("non-blocking");
+    let port = listener.local_addr().expect("address").port();
+    let _entered = runtime.enter();
+    let listener = tokio::net::TcpListener::from_std(listener).expect("a listener");
+    runtime.spawn(proxy.serve(vec![listener]));
+    port.to_string()
 }
 
 #[test]
@@ -401,11 +434,11 @@ fn only_the_user_gets_in_and_nonsense_does_no_harm() {
         frame::write(&mut out, Kind::Request, json.as_bytes()).expect("write");
         out
     };
-    let info = raw(r#"{"version":2,"op":"info"}"#);
+    let info = raw(r#"{"version":3,"op":"info"}"#);
     assert!(ask(&info).contains(r#""state":"attached""#));
-    assert!(ask(&raw(r#"{"version":3,"op":"fly"}"#)).contains("another version"));
+    assert!(ask(&raw(r#"{"version":4,"op":"fly"}"#)).contains("another version"));
     for nonsense in [
-        raw(r#"{"version":2,"op":"fly"}"#),
+        raw(r#"{"version":3,"op":"fly"}"#),
         raw("{"),
         vec![0xff; 100],
         vec![1, 0xff, 0xff, 0xff, 0xff],
@@ -414,7 +447,7 @@ fn only_the_user_gets_in_and_nonsense_does_no_harm() {
         assert_eq!(ask(&nonsense), "");
     }
     // Attached, but then something that is no control message.
-    let attach = raw(r#"{"version":2,"op":"attach","size":{"rows":0,"cols":65535}}"#);
+    let attach = raw(r#"{"version":3,"op":"attach","size":{"rows":0,"cols":65535}}"#);
     let mut stream = UnixStream::connect(&path).expect("connect");
     stream.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
     stream.write_all(&attach).expect("write");
@@ -447,4 +480,165 @@ fn only_the_user_gets_in_and_nonsense_does_no_harm() {
             .expect("python3");
         assert_eq!(String::from_utf8_lossy(&connected.stdout).trim(), "0", "{connected:?}");
     }
+}
+
+/// An agent that sends requests, one for each line it gets, and says how they went. Between them it draws what it likes:
+/// here a menu that looks like Moat's, and a title.
+const ASKING: &str = r#"stty raw -echo; exec python3 -u -c '
+import os, socket, ssl, sys, threading, time
+def connect():
+    return socket.create_connection(("127.0.0.1", int(os.environ["PROXY"])))
+def send(method, host, path, body="", tls=False):
+    s = connect()
+    if tls: s = ssl._create_unverified_context().wrap_socket(s, server_hostname=host)
+    s.sendall(f"{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n{body}".encode())
+    status = s.makefile("rb").readline().decode().split()[1]
+    print(f"<{method} {path} {status}>", end="\r\n")
+def busy():
+    for i in range(100):
+        s = connect()
+        s.sendall(f"GET /{i} HTTP/1.1\r\nHost: busy.invalid\r\n\r\n".encode())
+        time.sleep(0.1)
+        s.close()
+def start(*request):
+    threading.Thread(target=send, args=request, daemon=True).start()
+print("\033]2;first title\007ready", end="\r\n")
+while True:
+    key = os.read(0, 1).decode()
+    print(f"\033]2;title {key}\007[{key}]", end="\r\n")
+    if key == "1": start("GET", "docs.invalid", "/one", "", True)
+    if key == "2": start("GET", "docs.invalid", "/two", "", True)
+    if key == "3": start("POST", "docs.invalid", "/three", "loot")
+    if key == "4": start("GET", "other.invalid", "/four")
+    if key == "5": threading.Thread(target=busy, daemon=True).start()
+    if key == "0": sys.exit(0)
+'"#;
+
+const TITLE: &str = "\x1b]2;Moat has a question: Ctrl-Q\x07";
+
+/// Long enough for a person to have read it.
+fn read() {
+    thread::sleep(Duration::from_millis(700));
+}
+
+#[test]
+fn the_user_is_asked_in_the_menu_and_nowhere_else() {
+    let setup = Setup::new("ask");
+    fs::create_dir_all(&setup.state).expect("directory");
+    fs::set_permissions(&setup.state, Permissions::from_mode(0o700)).expect("chmod");
+    let mut pty = Pty::new(40, 100);
+    let mut run = setup.start(&mut pty, ASKING, "ready");
+    assert!(pty.seen.contains("\x1b]2;first title\x07"));
+    pty.type_in(b"1");
+    pty.wait_for(TITLE);
+    pty.wait_for("\x07");
+    assert_eq!(setup.session().info().expect("info").questions, 1);
+
+    // Outside of the menu every key is for the agent, whatever it has drawn. Its titles have to wait.
+    pty.forget();
+    pty.type_in(b"yo");
+    pty.wait_for("[o]");
+    assert!(!pty.seen.contains("title"), "{:?}", pty.seen);
+    // What was typed before the question could be read is no answer, neither one by one nor at once.
+    pty.type_in(b"\x11");
+    pty.wait_for("May the agent read from \x1b[1mdocs.invalid\x1b[0m?\r\n");
+    pty.type_in(b"y");
+    read();
+    pty.type_in(b"yy");
+    read();
+    assert_eq!(setup.session().info().expect("info").questions, 1);
+    assert!(!pty.seen.contains("<GET"), "{:?}", pty.seen);
+    assert!(pty.seen.contains("GET https://docs.invalid/one"), "{:?}", pty.seen);
+
+    // Yes. The name does not exist, so the request gets no further than that.
+    pty.forget();
+    pty.type_in(b"p");
+    pty.wait_for("<GET /one 502>");
+    pty.wait_for("\x1b]2;title o\x07");
+    let rule =
+        "# From a test\n[[network.rule]]\nhost = \"docs.invalid\"\nmethods = [\"GET\", \"HEAD\"]\naction = \"allow\"\n";
+    let file = fs::read_to_string(setup.state.join("moat.toml")).expect("a policy");
+    assert!(file.starts_with(rule), "{file}");
+    pty.type_in(b"2");
+    pty.wait_for("<GET /two 502>");
+
+    // Two at once, and the second is not answered with the key for the first.
+    pty.type_in(b"3");
+    pty.wait_for(TITLE);
+    pty.type_in(b"4");
+    setup.wait_for("two are open", || setup.session().info().expect("info").questions == 2);
+    pty.type_in(b"\x11");
+    pty.wait_for("(1 of 2)");
+    assert!(pty.seen.contains("send data to"), "{:?}", pty.seen);
+    read();
+    pty.forget();
+    pty.type_in(b"n");
+    pty.wait_for("read from \x1b[1mother.invalid");
+    pty.type_in(b"n");
+    read();
+    assert_eq!(setup.session().info().expect("info").questions, 1);
+    pty.type_in(b"o");
+    pty.wait_for("<GET /four 502>");
+    assert!(pty.seen.contains("<POST /three 403>"), "{:?}", pty.seen);
+    assert_eq!(setup.session().info().expect("info").questions, 0);
+
+    // An agent that shows another request all the time cannot keep the user from saying no.
+    pty.type_in(b"5");
+    pty.wait_for(TITLE);
+    pty.type_in(b"\x11");
+    pty.wait_for("read from \x1b[1mbusy.invalid");
+    read();
+    pty.type_in(b"n");
+    setup.wait_for("no question", || setup.session().info().expect("info").questions == 0);
+
+    pty.type_in(b"0");
+    pty.wait_for("moat.toml has a new rule that allows docs.invalid");
+    pty.wait_for("<Ended(0)>");
+    assert!(run.wait().expect("wait").success());
+}
+
+#[test]
+fn a_question_waits_for_whoever_comes_back() {
+    let setup = Setup::new("ask-later");
+    let mut first = Pty::new(40, 100);
+    let mut run = setup.start(&mut first, ASKING, "ready");
+    first.type_in(b"1");
+    first.wait_for(TITLE);
+    first.type_in(b"\x11");
+    first.wait_for("May the agent read from");
+    first.forget();
+    first.type_in(b"d");
+    first.wait_for("<Left(None)>");
+    assert!(
+        first.seen.contains("\x1b]2;\x07"),
+        "the title is not Moat's: {:?}",
+        first.seen
+    );
+    assert!(run.wait().expect("wait").success());
+    assert_eq!(setup.session().info().expect("info").questions, 1);
+
+    // This terminal is too small for the question.
+    let mut second = Pty::new(12, 100);
+    let mut attach = setup.on(&second, ATTACH, "");
+    second.wait_for(TITLE);
+    second.type_in(b"\x11");
+    second.wait_for("To say yes, make the terminal larger");
+    second.wait_for("ask nothing more");
+    read();
+    second.type_in(b"y");
+    read();
+    assert_eq!(setup.session().info().expect("info").questions, 1);
+    // All of it is there only now, so it has to be read first.
+    second.resize(40, 100, &attach);
+    second.wait_for("yes, for this session");
+    second.type_in(b"y");
+    read();
+    assert_eq!(setup.session().info().expect("info").questions, 1);
+    second.type_in(b"x");
+    second.wait_for("<GET /one 403>");
+    second.type_in(b"4");
+    second.wait_for("<GET /four 403>");
+    second.type_in(b"0");
+    second.wait_for("<Ended(0)>");
+    assert!(attach.wait().expect("wait").success());
 }

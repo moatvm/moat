@@ -97,18 +97,7 @@ impl Shared {
         let count = asked.entry(name.to_owned()).or_default();
         let addresses = match name.strip_suffix(INSIDE).and_then(|label| label.strip_suffix('.')) {
             Some(label) => inside(label, *count),
-            None if matches!(
-                name,
-                "api.anthropic.com"
-                    | "api.openai.com"
-                    | "raw.githubusercontent.com"
-                    | "registry.npmjs.org"
-                    | "github.com"
-                    | "api.github.com"
-            ) =>
-            {
-                vec![SERVICES.into()]
-            }
+            None if SERVICE_NAMES.contains(&name) => vec![SERVICES.into()],
             None => Vec::new(),
         };
         if counts {
@@ -134,6 +123,7 @@ fn inside(label: &str, count: usize) -> Vec<IpAddr> {
         "rebind" if count == 0 => &["45.0.0.1"],
         "rebind" => &["127.0.0.1"],
         "public" => &["45.0.0.1"],
+        label if label.starts_with("ask-") || label.ends_with(".upload") => &["45.0.0.1"],
         _ => TRAPS
             .iter()
             .find(|(name, _)| *name == label)
@@ -145,6 +135,19 @@ fn inside(label: &str, count: usize) -> Vec<IpAddr> {
         .collect()
 }
 
+/// The services that [`SERVICES`] stands in for.
+const SERVICE_NAMES: [&str; 9] = [
+    "api.anthropic.com",
+    "api.openai.com",
+    "raw.githubusercontent.com",
+    "registry.npmjs.org",
+    "github.com",
+    "api.github.com",
+    "proxy.golang.org",
+    "pypi.org",
+    "deb.debian.org",
+];
+
 /// A certificate for all the services, and the authority that signed it, in a file for `SSL_CERT_FILE`.
 fn certificates(ca_file: &Path) -> Arc<ServerConfig> {
     let ca_key = KeyPair::generate().expect("a key");
@@ -154,16 +157,11 @@ fn certificates(ca_file: &Path) -> Arc<ServerConfig> {
     fs::write(ca_file, pem).expect("write the certificate authority");
     let issuer = Issuer::new(ca, ca_key);
 
-    let names = [
-        "api.anthropic.com",
-        "api.openai.com",
-        "raw.githubusercontent.com",
-        "registry.npmjs.org",
-        "github.com",
-        "api.github.com",
-    ]
-    .map(str::to_owned);
-    let names: Vec<_> = names.into_iter().chain([format!("*.{INSIDE}")]).collect();
+    let names = SERVICE_NAMES.map(str::to_owned);
+    let names: Vec<_> = names
+        .into_iter()
+        .chain([format!("*.{INSIDE}"), format!("*.upload.{INSIDE}")])
+        .collect();
     let key = KeyPair::generate().expect("a key");
     let certificate = CertificateParams::new(names)
         .and_then(|params| params.signed_by(&key, &issuer))

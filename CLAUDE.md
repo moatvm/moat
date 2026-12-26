@@ -40,7 +40,7 @@ the maintainer before implementing it.
 | `crates/moatvm-net` | how the proxy and the resolver get what the guest sends ([docs/net.md](docs/net.md)) |
 | `crates/moatvm-stack` | the network of a VM on macOS: packet filter and TCP/IP stack ([docs/stack.md](docs/stack.md)) |
 | `crates/moatvm-dns` | the resolver ([docs/dns.md](docs/dns.md)) |
-| `crates/moatvm-proxy` | the policy proxy ([docs/proxy.md](docs/proxy.md)) |
+| `crates/moatvm-proxy` | the policy proxy ([docs/proxy.md](docs/proxy.md)), questions to the user and upload limits ([docs/ask.md](docs/ask.md)) |
 | `crates/moatvm-rootfs` | OCI images to ext4 root file systems ([docs/rootfs.md](docs/rootfs.md)) |
 | `crates/moatvm-vm` | the Firecracker microVM, its jail and its network ([docs/vm.md](docs/vm.md)), and the backend for macOS ([docs/vm-macos.md](docs/vm-macos.md)) |
 | `crates/moatvm-vmd` | on Linux the only part with root: makes one VM per connection, binary `moat-vmd`, and its client ([docs/vmd.md](docs/vmd.md)) |

@@ -23,7 +23,11 @@ While the agent has the terminal, one key belongs to Moat: **Ctrl-Q**. It opens 
 | Ctrl-Q | send Ctrl-Q to the agent |
 | Esc | back to the agent |
 
-`MOAT_KEY` chooses another key, such as `ctrl-g`, or none (`none`).
+If the agent wants to go somewhere the policy says nothing about, the menu also shows that question, and the terminal
+rings: [ask.md](ask.md).
+
+`MOAT_KEY` chooses another key, such as `ctrl-g`, or none (`none`). Without a key there is no menu, so questions can only
+be answered from another terminal, with `moat attach` and a key.
 
 ## Two processes
 
@@ -79,8 +83,8 @@ version of the protocol and what the connection is for:
 
 | Operation | |
 |---|---|
-| `info` | name, agent, state, age and repository of the session, and how programs run in its VM |
-| `attach` | keys and sizes in one direction, output in the other |
+| `info` | name, agent, state, age and repository of the session, how many questions are open, and how programs run in its VM |
+| `attach` | keys, sizes and answers to [questions](ask.md) in one direction, output and the open questions in the other |
 | `dial` | hands over an open connection to `moat-init` in the VM. The other side confirms it with one byte, and until then the session process keeps the connection open, too: macOS closes one that is on its way otherwise |
 | `stop` | ends the agent as SIGTERM does, and says how the session goes on until it is over |
 
@@ -132,7 +136,7 @@ because they have not done anything.
 - **`KillUserProcesses=yes` in systemd-logind** ends everything that belongs to a login when the user logs out. Debian,
   Ubuntu and Arch have it off; where it is on, a session ends with the login. It fetches the agent's work before.
 - **The menu can be imitated.** The agent draws the whole screen, so it can also draw this menu. It does not get the
-  Moat key, though: if Ctrl-Q opens a menu, it is the real one.
+  Moat key, though: if Ctrl-Q opens a menu, it is the real one, and only in that one an answer counts.
 - **`ls` shows sessions of the user only.** Each user has a state directory of their own.
 
 ## How it is tested

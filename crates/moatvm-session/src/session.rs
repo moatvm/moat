@@ -15,7 +15,7 @@ use moatvm_log::{Event, Log};
 use moatvm_policy::{Mode, Policy};
 use moatvm_proto::host::{Dial, Guest};
 use moatvm_proto::{Exec, Exit, PORT};
-use moatvm_proxy::Proxy;
+use moatvm_proxy::{Proxy, Questions};
 use moatvm_rootfs::{Reference, Store, StoreConfig};
 use moatvm_vm::{Denials, HOST_ADDRESS};
 use rustix::process::{Resource, getrlimit, setrlimit};
@@ -37,6 +37,8 @@ use crate::{Error, Result, terminal, user};
 const MAX_LOG: u64 = 1 << 30;
 /// How long the guest may take to boot.
 const BOOT: Duration = Duration::from_secs(30);
+/// How often the user's terminal is told that the open questions have changed. The guest decides how often they do.
+const QUESTIONS_PAUSE: Duration = Duration::from_millis(200);
 /// How often the thread that logs denials looks whether the session has ended.
 const DENIALS_PAUSE: Duration = Duration::from_millis(200);
 /// How long a command that uses the VM right now can hold up its end. Requests to the guest take at most 10 s.
@@ -46,6 +48,25 @@ const OPEN_FILES: u64 = 65_536;
 
 /// Where Debian and Alpine keep the certificate authorities, and what we tell every tool to use.
 const CA_FILE: &str = "/etc/ssl/certs/ca-certificates.crt";
+/// Where a system keeps certificate authorities of its own. When a package makes `update-ca-certificates` write
+/// [`CA_FILE`] anew, ours is still in it.
+const OWN_CA_FILE: &str = "/usr/local/share/ca-certificates/moat.crt";
+/// Java has a list of its own, which no variable replaces without a message from every program. The places are those of
+/// Debian's and Alpine's packages and of the usual images; more than one can be the same file. A Java that does not
+/// take the certificate cannot connect, and that is no reason to stop the session. Arguments: the certificate, and the
+/// root directory, which is empty in the guest.
+///
+/// A Java that a package brings during the session makes its list from the links in `/etc/ssl/certs`, so ours gets one,
+/// as `update-ca-certificates` would make it.
+const TRUST_IN_JAVA: &str = r#"
+ln -sf "$1" "$2/etc/ssl/certs/moat.pem"
+for store in "$JAVA_HOME"/lib/security/cacerts "$JAVA_HOME"/jre/lib/security/cacerts \
+    "$2"/usr/lib/jvm/*/lib/security/cacerts "$2"/usr/lib/jvm/*/jre/lib/security/cacerts \
+    "$2"/opt/*/lib/security/cacerts "$2"/opt/*/*/lib/security/cacerts; do
+    [ -f "$store" ] || continue
+    "${store%/lib/security/cacerts}/bin/keytool" -importcert -noprompt -alias moat -file "$1" -keystore "$store" \
+        -storepass changeit </dev/null >/dev/null 2>&1 || :
+done"#;
 /// The variables with which tools are told so.
 const CA_VARIABLES: [&str; 8] = [
     "CARGO_HTTP_CAINFO",
@@ -191,7 +212,17 @@ impl Session {
         } = source.prepare(dir.number(), &image.open()?, image.size)?;
         // Everything the guest can reach is there before the guest is.
         let policy = Arc::new(policy);
-        let proxy = Proxy::new(Arc::clone(&policy), Arc::clone(&log), agent.secrets)?;
+        // Somebody can only be asked where Moat has a menu.
+        let questions = server
+            .has_terminal()
+            .then(|| Arc::new(Questions::new(Arc::clone(&log))));
+        if let Some(questions) = &questions {
+            let (root, comment) = (repository.root().to_owned(), format!("Allowed in session {}", dir.name));
+            let remember = move |rule: &_| workspace::add_rule(&root, rule, &comment);
+            server.ask(Arc::clone(questions), Arc::new(remember));
+            runtime.spawn(show_questions(Arc::clone(questions), Arc::clone(server)));
+        }
+        let proxy = Proxy::new(Arc::clone(&policy), Arc::clone(&log), agent.secrets, questions)?;
         let ca = proxy.ca_pem().to_owned();
         let resolver = Resolver::new(policy, Arc::clone(&log), HOST_ADDRESS);
         {
@@ -242,10 +273,12 @@ impl Session {
             };
             session.pulse = Some(Pulse::start(Arc::clone(&session.guest), boot, pulse::EVERY, restarted));
         }
-        session
-            .guest
-            .put_file(CA_FILE, 0o644, "0:0", ca.as_bytes(), BOOT)
-            .map_err(failed)?;
+        for file in [CA_FILE, OWN_CA_FILE] {
+            session
+                .guest
+                .put_file(file, 0o644, "0:0", ca.as_bytes(), BOOT)
+                .map_err(failed)?;
+        }
         // An image that has a time zone of its own keeps it.
         if let Some(zone) = TimeZone::of_user().filter(|_| !session.exec.env.contains_key("TZ")) {
             let file = format!("{}/{}", timezone::DIRECTORY, zone.name);
@@ -255,6 +288,11 @@ impl Session {
                 session.exec.env.insert("TZ".to_owned(), zone.name);
             }
         }
+        let root = Exec {
+            env: session.exec.env.clone(),
+            ..Exec::default()
+        };
+        workspace::prepare(&session.guest, &root, TRUST_IN_JAVA, &[OWN_CA_FILE, ""])?;
         for (path, content) in &agent.files {
             session
                 .guest
@@ -394,6 +432,15 @@ async fn follow(notice: PipeReader, server: Arc<Server>) {
     }
 }
 
+/// Tells the user's terminal when the open questions change.
+pub(crate) async fn show_questions(questions: Arc<Questions>, server: Arc<Server>) {
+    let mut changes = questions.changes();
+    while changes.changed().await.is_ok() {
+        server.show_questions();
+        tokio::time::sleep(QUESTIONS_PAUSE).await;
+    }
+}
+
 /// Waits until nobody else uses this any more. Then it is dropped here and not somewhere else at some time.
 fn last<T>(mut shared: Arc<T>) -> Option<T> {
     let until = Instant::now() + LAST_USE;
@@ -488,6 +535,8 @@ fn raise_open_files() {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     #[test]
@@ -513,5 +562,37 @@ mod tests {
         let limit = getrlimit(Resource::Nofile);
         let wanted = limit.maximum.map_or(OPEN_FILES, |maximum| maximum.min(OPEN_FILES));
         assert!(limit.current.is_none_or(|current| current >= wanted), "{limit:?}");
+    }
+
+    /// Every Java gets the certificate, and one that refuses it does not keep the others from it.
+    #[test]
+    fn java_is_told_about_the_certificate() {
+        let dir = std::env::temp_dir().join(format!("moat-java-{}", std::process::id()));
+        fs::create_dir_all(dir.join("etc/ssl/certs")).expect("create");
+        let homes = ["home", "usr/lib/jvm/8/jre", "usr/lib/jvm/21", "opt/java/openjdk"].map(|home| dir.join(home));
+        for home in &homes {
+            fs::create_dir_all(home.join("lib/security")).expect("create");
+            fs::create_dir_all(home.join("bin")).expect("create");
+            fs::write(home.join("lib/security/cacerts"), "").expect("write");
+            let keytool = home.join("bin/keytool");
+            fs::write(&keytool, "#!/bin/sh\necho \"$@\" >\"$0.args\"; exit 1\n").expect("write");
+            fs::set_permissions(&keytool, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        let status = std::process::Command::new("sh")
+            .args(["-c", TRUST_IN_JAVA, "moat", "/the/certificate"])
+            .arg(&dir)
+            .env("JAVA_HOME", &homes[0])
+            .status()
+            .expect("sh");
+        assert!(status.success());
+        let link = fs::read_link(dir.join("etc/ssl/certs/moat.pem")).expect("a link");
+        assert_eq!(link, Path::new("/the/certificate"));
+        for home in &homes {
+            let args = fs::read_to_string(home.join("bin/keytool.args")).expect("keytool was called");
+            let store = home.join("lib/security/cacerts");
+            let want = format!("-file /the/certificate -keystore {}", store.display());
+            assert!(args.contains(&want), "{args}");
+        }
+        fs::remove_dir_all(&dir).expect("remove");
     }
 }
