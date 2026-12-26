@@ -12,6 +12,11 @@ pub enum Preset {
     /// The Anthropic API and the sign-in with a Claude subscription, done by the user inside the VM. Moat does not
     /// look at the credentials of these requests, so nothing stops an agent from using another account.
     AnthropicSubscription,
+    /// The OpenAI API with the session's own key, as far as Codex needs it.
+    OpenAi,
+    /// Codex with a ChatGPT subscription, signed in by the user inside the VM. As with [`Self::AnthropicSubscription`],
+    /// Moat does not look at the credentials.
+    OpenAiSubscription,
     /// Reading packages from the npm registry.
     Npm,
     /// Cloning and fetching repositories, downloading releases and raw files, reading the API.
@@ -19,9 +24,11 @@ pub enum Preset {
 }
 
 impl Preset {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::Anthropic,
         Self::AnthropicSubscription,
+        Self::OpenAi,
+        Self::OpenAiSubscription,
         Self::Npm,
         Self::GithubRead,
     ];
@@ -31,6 +38,8 @@ impl Preset {
         match self {
             Self::Anthropic => "anthropic",
             Self::AnthropicSubscription => "anthropic:subscription",
+            Self::OpenAi => "openai",
+            Self::OpenAiSubscription => "openai:subscription",
             Self::Npm => "npm",
             Self::GithubRead => "github-read",
         }
@@ -45,6 +54,8 @@ impl Preset {
         match self {
             Self::Anthropic => &["api.anthropic.com"],
             Self::AnthropicSubscription => &["api.anthropic.com", "platform.claude.com"],
+            Self::OpenAi => &["api.openai.com"],
+            Self::OpenAiSubscription => &["chatgpt.com", "auth.openai.com"],
             Self::Npm => &["registry.npmjs.org"],
             Self::GithubRead => &[
                 "github.com",
@@ -77,6 +88,8 @@ impl Preset {
         match self {
             Self::Anthropic => anthropic(request, Credentials::Sealed),
             Self::AnthropicSubscription => anthropic(request, Credentials::Untouched),
+            Self::OpenAi => openai(request).map(|body| (Credentials::Sealed, body)),
+            Self::OpenAiSubscription => chatgpt(request).map(|body| (Credentials::Untouched, body)),
             Self::Npm => request.reads().then_some(READ),
             Self::GithubRead => github_read(request),
         }
@@ -87,6 +100,8 @@ impl Preset {
         match self {
             Self::Anthropic => "allows only messages, models and settings of the API",
             Self::AnthropicSubscription => "allows only messages, models and settings of the API, and signing in",
+            Self::OpenAi => "allows only responses and models of the API",
+            Self::OpenAiSubscription => "allows only what Codex needs to work and to sign in",
             Self::Npm => "allows only reading packages",
             Self::GithubRead => "allows only cloning, fetching and downloading",
         }
@@ -110,6 +125,40 @@ fn anthropic(request: &Request<'_>, credentials: Credentials) -> Option<Terms> {
         _ => return None,
     };
     Some((credentials, body))
+}
+
+/// The endpoints Codex needs. Not files, stored responses, batches, containers, administration or Chat Completions.
+fn openai(request: &Request<'_>) -> Option<Body> {
+    let segments: Vec<_> = request.path.segments().collect();
+    match (request.method, segments.as_slice()) {
+        ("POST", ["v1", "responses"] | ["v1", "responses", "compact" | "input_tokens"]) => Some(Body::OpenAiResponses),
+        ("GET" | "HEAD", ["v1", "models", ..]) => Some(Body::None),
+        _ => None,
+    }
+}
+
+/// The same for Codex with a subscription, and signing in with a device code.
+fn chatgpt(request: &Request<'_>) -> Option<Body> {
+    let segments: Vec<_> = request.path.segments().collect();
+    if request.host.as_str() == "auth.openai.com" {
+        let signs_in = matches!(
+            segments.as_slice(),
+            ["api", "accounts", "deviceauth", "usercode" | "token"] | ["oauth", "token"]
+        );
+        return (request.method == "POST" && signs_in).then_some(Body::Any);
+    }
+    let ["backend-api", rest @ ..] = segments.as_slice() else {
+        return None;
+    };
+    match (request.method, rest) {
+        ("POST", ["codex", "responses"] | ["codex", "responses", "compact"]) => Some(Body::OpenAiResponses),
+        // Which models, which workspace, how much is left.
+        (
+            "GET",
+            ["codex", "models"] | ["wham", "accounts", "check"] | ["wham", "settings", "user"] | ["wham", "usage"],
+        ) => Some(Body::None),
+        _ => None,
+    }
 }
 
 fn github_read(request: &Request<'_>) -> Option<Terms> {
@@ -302,6 +351,82 @@ mod tests {
                 subscription,
                 "{request}"
             );
+        }
+    }
+
+    #[test]
+    fn openai() {
+        let sealed = |body| Some((Credentials::Sealed, body));
+        for (request, want) in [
+            (
+                "POST https://api.openai.com/v1/responses",
+                sealed(Body::OpenAiResponses),
+            ),
+            (
+                "POST https://api.openai.com/v1/responses/compact",
+                sealed(Body::OpenAiResponses),
+            ),
+            (
+                "POST https://api.openai.com/v1/responses/input_tokens",
+                sealed(Body::OpenAiResponses),
+            ),
+            ("GET https://api.openai.com/v1/models", sealed(Body::None)),
+            ("GET https://api.openai.com/v1/models/gpt-6", sealed(Body::None)),
+            ("GET https://api.openai.com/v1/responses", None), // a WebSocket
+            ("GET https://api.openai.com/v1/responses/resp_1", None),
+            ("POST https://api.openai.com/v1/responses/resp_1/cancel", None),
+            ("POST http://api.openai.com/v1/responses", None),
+            ("DELETE https://api.openai.com/v1/models/ft:mine", None),
+            ("POST https://api.openai.com/v1/files", None),
+            ("POST https://api.openai.com/v1/containers", None),
+            ("POST https://api.openai.com/v1/chat/completions", None),
+            ("GET https://api.openai.com/v1/organization/admin_api_keys", None),
+            ("POST https://ab.chatgpt.com/otlp/v1/metrics", None), // telemetry
+        ] {
+            assert_eq!(allows(Preset::OpenAi, request), want, "{request}");
+        }
+    }
+
+    #[test]
+    fn chatgpt() {
+        let untouched = |body| Some((Credentials::Untouched, body));
+        for (request, want) in [
+            (
+                "POST https://chatgpt.com/backend-api/codex/responses",
+                untouched(Body::OpenAiResponses),
+            ),
+            (
+                "POST https://chatgpt.com/backend-api/codex/responses/compact",
+                untouched(Body::OpenAiResponses),
+            ),
+            (
+                "GET https://chatgpt.com/backend-api/codex/models?client_version=0.180.0",
+                untouched(Body::None),
+            ),
+            (
+                "GET https://chatgpt.com/backend-api/wham/accounts/check",
+                untouched(Body::None),
+            ),
+            (
+                "POST https://auth.openai.com/api/accounts/deviceauth/usercode",
+                untouched(Body::Any),
+            ),
+            (
+                "POST https://auth.openai.com/api/accounts/deviceauth/token",
+                untouched(Body::Any),
+            ),
+            ("POST https://auth.openai.com/oauth/token", untouched(Body::Any)),
+            ("POST https://auth.openai.com/oauth/revoke", None),
+            ("GET https://auth.openai.com/oauth/token", None),
+            ("GET https://chatgpt.com/backend-api/codex/responses", None), // a WebSocket
+            ("GET https://chatgpt.com/backend-api/conversations", None),
+            ("POST https://chatgpt.com/backend-api/conversation", None),
+            ("POST https://chatgpt.com/backend-api/wham/tasks", None),
+            ("POST https://chatgpt.com/backend-api/share/create", None),
+            ("GET https://chatgpt.com/", None),
+            ("POST https://api.openai.com/v1/responses", None),
+        ] {
+            assert_eq!(allows(Preset::OpenAiSubscription, request), want, "{request}");
         }
     }
 
