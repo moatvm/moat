@@ -10,18 +10,71 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use bytes::Bytes;
+use http_body_util::BodyExt;
 use http_body_util::combinators::UnsyncBoxBody;
 use hyper::body::{Body, Frame, Incoming, SizeHint};
 use moatvm_log::{Event, Log};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::runtime::Handle;
 use tokio::sync::OwnedSemaphorePermit;
-use tokio::time::{Instant, Sleep, sleep};
+use tokio::time::{Instant, Sleep, sleep, timeout};
 
 use crate::limit::Budget;
 
 /// The body fails if the guest breaks off, or at the upload limit.
 pub type RequestBody = UnsyncBoxBody<Bytes, Box<dyn Error + Send + Sync>>;
 pub type ResponseBody = UnsyncBoxBody<Bytes, hyper::Error>;
+
+/// How long the rest of a body is taken after its request has its answer.
+const DRAIN_TIME: Duration = Duration::from_secs(30);
+
+/// The body of a request as the guest sends it.
+///
+/// Whoever is done with it before its end drops it. The rest is then read and thrown away for a while: if the connection
+/// closed while the guest still sends, the guest would see an error instead of the answer, and not get to know why its
+/// request was refused.
+pub struct FromGuest(Option<Incoming>);
+
+impl FromGuest {
+    pub fn new(body: Incoming) -> Self {
+        Self(Some(body))
+    }
+}
+
+impl Body for FromGuest {
+    type Data = Bytes;
+    type Error = hyper::Error;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+        match &mut self.0 {
+            Some(body) => Pin::new(body).poll_frame(cx),
+            None => Poll::Ready(None),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.0.as_ref().is_none_or(Body::is_end_stream)
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.0.as_ref().map_or_else(|| SizeHint::with_exact(0), Body::size_hint)
+    }
+}
+
+impl Drop for FromGuest {
+    fn drop(&mut self) {
+        let Some(mut body) = self.0.take().filter(|body| !body.is_end_stream()) else {
+            return;
+        };
+        // Outside of a runtime there is no connection any more either.
+        if let Ok(runtime) = Handle::try_current() {
+            // It ends early if the guest goes away.
+            runtime.spawn(timeout(DRAIN_TIME, async move {
+                while let Some(Ok(_)) = body.frame().await {}
+            }));
+        }
+    }
+}
 
 /// The body of a request on its way out. It counts what is sent on, and ends where the upload limit is.
 pub struct Sending {
@@ -266,7 +319,6 @@ impl Body for Watched {
 
 #[cfg(test)]
 mod tests {
-    use http_body_util::BodyExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::Semaphore;
 

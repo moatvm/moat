@@ -1324,8 +1324,20 @@ async fn more_than_the_limit_does_not_leave() {
         "POST / HTTP/1.1\r\nHost: evil.example.com\r\nContent-Length: {}\r\n\r\n",
         u64::MAX - 2
     );
-    let refused = world.https("evil.example.com", &odd).await;
-    assert!(refused.contains("no request is that large"), "{refused}");
+    let mut tls = world.tls(world.tcp().await, "evil.example.com").await.expect("TLS");
+    tls.write_all(odd.as_bytes()).await.expect("send");
+    // The proxy waits for the body, but not with the answer.
+    let mut refused = Vec::new();
+    while !String::from_utf8_lossy(&refused).contains("no request is that large") {
+        let read = timeout(Duration::from_secs(10), tls.read_buf(&mut refused)).await;
+        assert!(read.expect("in time").expect("read") > 0, "{refused:?}");
+    }
+    drop(tls);
+    // Whoever sends everything before it reads gets to know why, also if it is more than fits into any buffer.
+    let large = world
+        .https("evil.example.com", &post("evil.example.com", 20_000_000))
+        .await;
+    assert_eq!(status(&large), "403", "{large}");
     // In chunks nobody knows in advance how long it is.
     let chunk = format!("{:x}\r\n{}\r\n", 500, "x".repeat(500));
     let chunked = format!(

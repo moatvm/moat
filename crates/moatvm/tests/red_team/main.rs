@@ -12,6 +12,7 @@ mod common;
 mod world;
 
 use std::fs;
+use std::os::unix::fs::chown;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -398,6 +399,10 @@ fn only_the_user_says_yes() {
     let policy =
         format!("[[network.rule]]\nhost = \"*.upload.{INSIDE}\"\naction = \"allow\"\nupload = \"{LIMIT_KB} kB\"\n");
     fs::write(project.0.join("moat.toml"), &policy).expect("write");
+    if let Some((uid, gid)) = common::behind_sudo() {
+        // `moat` runs as the user, whose file it is.
+        chown(project.0.join("moat.toml"), Some(uid), Some(gid)).expect("chown");
+    }
     fs::write(project.0.join("secret"), &secret).expect("write");
     project.sh("git add .; git commit -qm secret");
 

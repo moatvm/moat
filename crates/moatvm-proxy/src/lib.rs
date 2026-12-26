@@ -43,7 +43,7 @@ use tokio::time::timeout;
 use tokio_rustls::LazyConfigAcceptor;
 
 use crate::ask::{Destination, Shown, Subject, Verdict};
-use crate::body::{Checked, Exchange, RequestBody, ResponseBody, Sending, Watched};
+use crate::body::{Checked, Exchange, FromGuest, RequestBody, ResponseBody, Sending, Watched};
 use crate::ca::SessionCa;
 use crate::limit::{Allowed, Budget, Budgets, head_size};
 use crate::secret::Secrets;
@@ -340,7 +340,8 @@ impl Proxy {
             upstream: Mutex::default(),
             tunnel: Mutex::default(),
         });
-        let service = service_fn(|request| {
+        let service = service_fn(|request: Request<Incoming>| {
+            let request = request.map(FromGuest::new);
             let (proxy, session) = (Arc::clone(&self), Arc::clone(&session));
             async move { Ok::<_, Infallible>(proxy.answer(&session, request).await) }
         });
@@ -356,7 +357,7 @@ impl Proxy {
         session.tunnel.lock().await.take()
     }
 
-    async fn answer(&self, session: &Session, request: Request<Incoming>) -> Response<ResponseBody> {
+    async fn answer(&self, session: &Session, request: Request<FromGuest>) -> Response<ResponseBody> {
         let id = self.requests.fetch_add(1, Ordering::Relaxed) + 1;
         if request.method() == Method::CONNECT {
             return self.tunnel(id, session, request).await;
@@ -407,7 +408,7 @@ impl Proxy {
 
     /// Accepts `CONNECT host:443` if the policy could allow something there. What comes through is looked at like any
     /// other TLS connection.
-    async fn tunnel(&self, id: u64, session: &Session, mut request: Request<Incoming>) -> Response<ResponseBody> {
+    async fn tunnel(&self, id: u64, session: &Session, mut request: Request<FromGuest>) -> Response<ResponseBody> {
         let host = request
             .uri()
             .authority()
@@ -453,7 +454,7 @@ impl Proxy {
         id: u64,
         session: &Session,
         target: &Target,
-        request: Request<Incoming>,
+        request: Request<FromGuest>,
     ) -> Result<Cleared, Refusal> {
         let encrypted = matches!(session.channel, Channel::Tls(_));
         let scheme = session.channel.scheme();
@@ -579,7 +580,7 @@ impl Proxy {
     }
 
     /// Reads a body to the end and checks it before any of it is sent.
-    async fn inspect(&self, headers: &HeaderMap, body: Incoming) -> Result<RequestBody, Refusal> {
+    async fn inspect(&self, headers: &HeaderMap, body: FromGuest) -> Result<RequestBody, Refusal> {
         if headers
             .get(header::CONTENT_ENCODING)
             .is_some_and(|encoding| encoding != "identity")
@@ -694,7 +695,7 @@ impl Channel {
 }
 
 /// Finds out where a request goes. Everything that names a host has to name the same one.
-fn target(channel: &Channel, request: &Request<Incoming>) -> Result<Target, Refusal> {
+fn target(channel: &Channel, request: &Request<FromGuest>) -> Result<Target, Refusal> {
     // Methods are case-sensitive, but a server that does not care would do what a rule for `PUT` denies.
     if !request
         .method()

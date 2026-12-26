@@ -81,6 +81,7 @@ that do not.
 | Head of a request | 64 KiB, path and query 8 KiB |
 | Buffer for a response the guest does not read, and the head of one | 64 KiB |
 | Bodies that are checked | 32 MB each, 120 s to arrive; 8 at a time, from the first byte until the destination has taken the last one |
+| The rest of a body after its request has an answer, which is thrown away so that the guest gets to read the answer | 30 s |
 | A destination that takes nothing of a request | 60 s, then the connection is closed |
 | Resolving, connecting to one address, TLS with the destination | 10 s, 5 s, 10 s |
 | Open questions to the user, requests that wait for an answer, how long they do | 16, 128, 90 s |
