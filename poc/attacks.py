@@ -84,7 +84,19 @@ def setns():
 refused("cannot enter the VM's namespace with a socket", setns)
 refused("cannot get the namespace from a socket", lambda: fcntl.ioctl(fds[0], 0x894C))
 l = socket.socket(fileno=os.dup(fds[0]))
-refused("cannot bind to a device in it", lambda: l.setsockopt(1, 25, b"tap0\0"))
+refused("cannot bind to a device of the host", lambda: l.setsockopt(1, 25, b"ens3\0"))
+# Everybody may bind a socket that is not bound yet, once (Linux 5.7). Then every address looks as if it was on that
+# link, so sending works, but there is only the VM. The first socket shows that there would be an answer.
+def answers(u, to):
+    u.settimeout(2)
+    try: u.sendto(b"\1\1\1\0\0\1\0\0\0\0\0\0\7example\3com\0\0\1\0\1", (to, 53)); return len(u.recv(512)) > 12
+    except OSError: return False
+check("1.1.1.1 answers a socket of the host", answers(socket.socket(socket.AF_INET, socket.SOCK_DGRAM), "1.1.1.1"))
+u = socket.socket(fileno=os.dup(fds[3]))
+check("but not one of the VM's", not answers(u, "1.1.1.1"))
+u.setsockopt(1, 25, b"tap0\0")
+refused("cannot change the device of a socket", lambda: u.setsockopt(1, 25, b"lo\0"))
+check("nor one that is bound to its device", not answers(u, "1.1.1.1"))
 nl = socket.socket(fileno=os.dup(fds[5])); nl.setblocking(True); nl.settimeout(2)
 body = struct.pack("!BBH", 0, 0, 2) + struct.pack("=HH", 5, 1) + b"\1\0\0\0"
 nl.send(struct.pack("=IHHII", 16 + len(body), (4 << 8) | 1, 5, 7, 0) + body)
@@ -99,6 +111,7 @@ check("4 VMs, not more", len(good) == 4 and len(bad) == 2, bad[0][2] if bad else
 for v in vms: v[0].close()
 time.sleep(2)
 s, st, text, _ = vm(128); check("room again after they ended", st == 0, text); s.close()
+time.sleep(2)  # its place is taken until it is cleaned up
 
 # somebody who connects and says nothing
 idle = [dial() for _ in range(4)]; time.sleep(.5); t = time.time()
