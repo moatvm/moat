@@ -60,11 +60,12 @@ impl Preset {
 
 impl Preset {
     /// How much a session may send because of this preset, if not the default. A session sends its whole context to a
-    /// model again and again, and that is what the API is for.
+    /// model again and again, and that is what the API is for. Every preset is named here, so that nobody forgets to
+    /// decide about a new one.
     pub(crate) const fn upload(self) -> Option<Limit> {
         match self {
             Self::Anthropic | Self::AnthropicSubscription => Some(Limit::None),
-            _ => None,
+            Self::Npm | Self::GithubRead => None,
         }
     }
 }
