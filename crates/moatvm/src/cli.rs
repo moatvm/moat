@@ -6,6 +6,8 @@
 use std::ffi::OsString;
 use std::io::Write;
 
+use moatvm_session::NETWORK_PROCESS;
+
 use crate::run::{self, RunArgs, SESSION_PROCESS};
 use crate::sessions::{self, say};
 
@@ -117,6 +119,8 @@ enum Command {
     Run(RunArgs),
     /// Not for users: see [`run::session_process`].
     SessionProcess,
+    /// Not for users either: the network of a VM on macOS.
+    NetworkProcess,
     List,
     Attach(Option<String>),
     Exec(Option<String>, Vec<String>),
@@ -147,6 +151,7 @@ where
                 Command::Help(_) | Command::Version => Ok(EXIT_OK),
                 Command::Run(args) => run::run(args),
                 Command::SessionProcess => run::session_process(),
+                Command::NetworkProcess => run::network_process(),
                 Command::List => sessions::list(out),
                 Command::Attach(session) => sessions::attach(session.as_deref()),
                 Command::Exec(session, args) => sessions::exec(session.as_deref(), args),
@@ -174,6 +179,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
         Some("-V" | "--version") => Ok(Command::Version),
         Some("run") => parse_run(args),
         Some(SESSION_PROCESS) => Ok(Command::SessionProcess),
+        Some(NETWORK_PROCESS) => Ok(Command::NetworkProcess),
         Some("ls") => match parse_session(args, "moat ls", false)? {
             None => Ok(Command::Help(USAGE_LS)),
             Some((None, _)) => Ok(Command::List),

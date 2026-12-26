@@ -2,7 +2,7 @@
 
 #![cfg_attr(
     not(target_os = "linux"),
-    allow(dead_code, reason = "only the Linux backend starts VMs")
+    allow(dead_code, reason = "much of it is only for Firecracker")
 )]
 
 use std::path::PathBuf;
@@ -13,6 +13,9 @@ use crate::{Error, GUEST_ADDRESS, HOST_ADDRESS, PREFIX_LENGTH, Result};
 
 /// The guest's MAC address: locally administered, with its IPv4 address in the last four bytes.
 pub const GUEST_MAC: &str = "06:00:c6:12:00:02";
+/// The host's MAC address, where Moat has to answer for it itself.
+#[cfg(target_os = "macos")]
+pub const HOST_MAC: &str = "06:00:c6:12:00:01";
 /// The name of the only interface in a VM's network namespace.
 pub const TAP: &str = "tap0";
 /// Firecracker's end of the vsock device, in the chroot.
@@ -32,13 +35,18 @@ const GIB: u64 = 1 << 30;
 /// The programs and directories of this machine that VMs are made with.
 #[derive(Clone, Debug)]
 pub struct HostConfig {
-    /// Holds the jails. Disks of VMs have to be on the same file system.
+    /// Holds what running VMs have, on Linux their jails. Disks of VMs have to be on the same file system.
     pub dir: PathBuf,
     /// The `firecracker` binary of a release, statically linked.
+    #[cfg(not(target_os = "macos"))]
     pub firecracker: PathBuf,
     /// The `jailer` binary of the same release.
+    #[cfg(not(target_os = "macos"))]
     pub jailer: PathBuf,
-    /// The guest kernel, an uncompressed `vmlinux`.
+    /// The program that is the network of a VM when it is started with [`crate::NETWORK_PROCESS`]: usually this one.
+    #[cfg(target_os = "macos")]
+    pub network_process: PathBuf,
+    /// The guest kernel: an uncompressed `vmlinux`, or `Image` on aarch64.
     pub kernel: PathBuf,
 }
 
@@ -57,7 +65,7 @@ pub struct VmSpec {
     pub vcpus: u8,
     /// The guest's memory in MiB.
     pub memory_mib: u32,
-    /// Bytes per second that each disk may read and write together.
+    /// Bytes per second that each disk may read and write together. This limit and the next two are not there on macOS.
     pub disk_bandwidth: u64,
     /// Operations per second of each disk.
     pub disk_operations: u64,
@@ -197,9 +205,21 @@ impl VmSpec {
             // Without a serial port there is nothing the guest could flood the host with.
             "8250.nr_uarts=0 quiet"
         };
+        format!("{console} reboot=k panic=1 pci=off {}", self.guest_args())
+    }
+
+    /// For Virtualization.framework, which names no root device and has a console only if there is a device for it.
+    #[cfg(any(target_os = "macos", test))]
+    pub fn boot_args_macos(&self) -> String {
+        let console = if self.console { "console=hvc0" } else { "quiet" };
+        format!("{console} panic=-1 root=/dev/vda {}", self.guest_args())
+    }
+
+    /// What the guest needs to know, whatever it runs on.
+    fn guest_args(&self) -> String {
         format!(
-            "{console} reboot=k panic=1 pci=off rw init={} moat.hostname={} \
-             moat.ip={GUEST_ADDRESS}/{PREFIX_LENGTH} moat.gw={HOST_ADDRESS} moat.dns={HOST_ADDRESS}",
+            "rw init={} moat.hostname={} moat.ip={GUEST_ADDRESS}/{PREFIX_LENGTH} moat.gw={HOST_ADDRESS} \
+             moat.dns={HOST_ADDRESS}",
             self.init, self.hostname
         )
     }
@@ -374,5 +394,15 @@ mod tests {
     fn mac_holds_the_address() {
         let [a, b, c, d] = GUEST_ADDRESS.octets();
         assert_eq!(GUEST_MAC, format!("06:00:{a:02x}:{b:02x}:{c:02x}:{d:02x}"));
+    }
+
+    #[test]
+    fn the_command_line_on_macos() {
+        let mut spec = VmSpec::new("disk");
+        let guest = "rw init=/sbin/moat-init moat.hostname=moat moat.ip=198.18.0.2/30 moat.gw=198.18.0.1 \
+                     moat.dns=198.18.0.1";
+        assert_eq!(spec.boot_args_macos(), format!("quiet panic=-1 root=/dev/vda {guest}"));
+        spec.console = true;
+        assert!(spec.boot_args_macos().starts_with("console=hvc0 panic=-1 "));
     }
 }

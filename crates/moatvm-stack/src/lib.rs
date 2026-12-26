@@ -9,6 +9,9 @@ mod channel;
 mod filter;
 mod limit;
 mod link;
+mod process;
+#[cfg(target_os = "macos")]
+mod sandbox;
 mod stack;
 #[cfg(test)]
 mod tests;
@@ -16,7 +19,10 @@ mod tests;
 use std::io;
 use std::net::Ipv4Addr;
 
-pub use channel::{Connections, Denials, Inside, Outside, Queries, Services, channel, frame_sockets};
+pub use channel::{Connections, Denials, Inside, Outside, Queries, channel, frame_sockets};
+pub use process::{NetworkProcess, network_process};
+#[cfg(target_os = "macos")]
+pub use sandbox::lock;
 
 /// The addresses in the network of a VM, and its limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

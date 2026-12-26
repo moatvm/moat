@@ -215,5 +215,4 @@ addresses, the host's own addresses, IPv6, forged sources, other protocols) and 
 ## Not here yet
 
 - Snapshots and copy-on-write starts (phase 2).
-- The macOS backend, which will offer the same interface ([vm-macos.md](vm-macos.md)).
 - Limits on the number of VMs and on the memory of all of them together: that belongs to a host agent.

@@ -44,6 +44,17 @@ pub trait Datagrams: Send + 'static {
     fn answer(&mut self, message: &[u8], to: Self::Peer);
 }
 
+/// Everything that a guest can reach, for those who serve it.
+#[derive(Debug)]
+pub struct Services<L, D> {
+    /// Connections for the proxy, which takes the same on all of them.
+    pub web: Vec<L>,
+    /// Connections for the resolver.
+    pub dns_tcp: L,
+    /// Queries for the resolver.
+    pub dns_udp: D,
+}
+
 impl Listener for TcpListener {
     type Connection = TcpStream;
 

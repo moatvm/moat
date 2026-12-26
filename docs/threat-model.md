@@ -63,6 +63,15 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | 11 | Drive the user's terminal | escape sequences in the agent's output that set the clipboard, type into the shell, print or leave the terminal in a state of their own; a guest that never ends | output to a terminal goes through a [filter](run.md#terminal) that lets only drawing through, and modes only if the reset at the end undoes them; after SIGTERM the host waits a limited time; what a terminal is shown [when the user comes back](attach.md#the-screen) has passed the same filter |
 | 12 | Get at the session of another user, or through it at root | a program of another user on the host connects to the socket of a session, or puts one in its place | the socket is in a directory of root's, belongs to the user, mode 0600, and the kernel says who connects; the session process takes [no path, command or environment](attach.md#the-socket) from there |
 
+**On macOS** three countermeasures differ, and two of them are weaker ([vm-macos.md](vm-macos.md#what-holds-the-vm)). The
+VM and its network are implemented there, the session is not yet.
+
+| # | On macOS |
+|---|---|
+| 5 | The packets of the VM never get to the system: they end in a process of Moat's, which filters them as the firewall does on Linux. That process parses what the attacker sends, so it has no rights: no files, no network, no other programs or processes ([stack.md](stack.md#the-sandbox)) |
+| 8 | **Weaker:** the VM runs in a process of Apple's with Apple's sandbox, but as the user and not as a user of its own. In return the session process is not root |
+| 9 | **Weaker:** the VM has a fixed number of processors, memory and disk, but no limits on what its disk and network carry. Memory that the guest has freed does not come back |
+
 Every denial is written to the session log together with every connection and every DNS lookup, so that an attempt
 is visible afterwards.
 

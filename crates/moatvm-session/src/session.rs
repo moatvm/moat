@@ -19,10 +19,11 @@ use moatvm_proxy::Proxy;
 use moatvm_rootfs::{Reference, Store, StoreConfig};
 use moatvm_vm::{Denials, HOST_ADDRESS, Host, HostConfig, NewVm, Vm, VmSpec};
 use rustix::process::{Resource, getrlimit, setrlimit};
-use tokio::net::{TcpListener, UdpSocket};
 use tokio::runtime::Runtime;
 
 use crate::agent::Agent;
+#[cfg(target_os = "macos")]
+use crate::pulse::{self, Pulse};
 use crate::server::{About, Server};
 use crate::signals::Signals;
 use crate::state::{self, SessionDir};
@@ -103,6 +104,8 @@ impl Drop for Door {
 /// A running VM with everything the agent needs. The fields are dropped from top to bottom: first the VM ends, then
 /// what it could reach.
 pub struct Session {
+    #[cfg(target_os = "macos")]
+    pulse: Option<Pulse>,
     server: Door,
     guest: Arc<Guest<Dialer>>,
     vm: Arc<Vm>,
@@ -131,8 +134,12 @@ impl Session {
         let part = |name: &str| machine.parts.join(name);
         let host = Host::open(HostConfig {
             dir: machine.state.join("vms"),
+            #[cfg(not(target_os = "macos"))]
             firecracker: part("firecracker"),
+            #[cfg(not(target_os = "macos"))]
             jailer: part("jailer"),
+            #[cfg(target_os = "macos")]
+            network_process: std::env::current_exe().map_err(|e| Error::io("find this program", e))?,
             kernel: part("vmlinux"),
         })?;
         for problem in host.problems() {
@@ -191,17 +198,18 @@ impl Session {
         {
             let _entered = runtime.enter();
             let failed = |e| Error::io("serve the VM", e);
-            let listen = |listener| TcpListener::from_std(listener).map_err(failed);
-            let web = [sockets.http, sockets.https, sockets.proxy];
-            runtime.spawn(proxy.serve(web.into_iter().map(listen).collect::<Result<_>>()?));
-            let queries = UdpSocket::from_std(sockets.dns_udp).map_err(failed)?;
-            runtime.spawn(resolver.serve(queries, listen(sockets.dns_tcp)?));
+            let services = sockets.into_services().map_err(failed)?;
+            runtime.spawn(proxy.serve(services.web));
+            runtime.spawn(resolver.serve(services.dns_udp, services.dns_tcp));
         }
         let denials = DenialLog::start(denials, Arc::clone(&log));
 
         let vm = Arc::new(vm.boot()?);
         let guest = Arc::new(Guest::new(Dialer(Arc::clone(&vm))));
-        let session = Self {
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut, reason = "the pulse comes later"))]
+        let mut session = Self {
+            #[cfg(target_os = "macos")]
+            pulse: None,
             exec: Exec {
                 args: agent.command,
                 env: environment(&image.config.env, agent.env),
@@ -221,7 +229,17 @@ impl Session {
             exit: None,
         };
         let failed = |e| Error::Guest(format!("start the VM: {e}"));
-        session.guest.wait_ready(BOOT).map_err(failed)?;
+        #[cfg_attr(not(target_os = "macos"), allow(unused_variables, reason = "for the pulse"))]
+        let boot = session.guest.wait_ready(BOOT).map_err(failed)?;
+        #[cfg(target_os = "macos")]
+        {
+            let (vm, server) = (Arc::clone(&session.vm), Arc::clone(server));
+            let restarted = move || {
+                server.say("the VM has restarted by itself, so the agent is gone. The session ends");
+                let _ = vm.stop();
+            };
+            session.pulse = Some(Pulse::start(Arc::clone(&session.guest), boot, pulse::EVERY, restarted));
+        }
         session
             .guest
             .put_file(CA_FILE, 0o644, "0:0", ca.as_bytes(), BOOT)
@@ -271,6 +289,8 @@ impl Session {
     /// Fetches the agent's work, ends the VM and takes the work over as a branch.
     pub fn finish(self) -> Result<Outcome> {
         let Self {
+            #[cfg(target_os = "macos")]
+            pulse,
             guest,
             vm,
             denials,
@@ -285,6 +305,8 @@ impl Session {
             exit,
         } = self;
         signals.unwatch();
+        #[cfg(target_os = "macos")]
+        drop(pulse);
         drop(server);
         let branch = format!("moat/{}", dir.name);
         let user = repository.user();

@@ -14,7 +14,7 @@ use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::time::{Duration, Instant};
 
 use moatvm_log::PacketReason as Reason;
-use moatvm_net::{Counters, Datagrams, Denial, Listener};
+use moatvm_net::{Counters, Datagrams, Denial, Listener, Services};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::net::{
     RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags,
@@ -48,19 +48,6 @@ pub struct Outside {
     web: UnixStream,
     dns_tcp: UnixStream,
     dns_udp: UnixDatagram,
-    denials: UnixDatagram,
-}
-
-/// What the guest can reach, for the proxy and the resolver, and what was denied.
-#[derive(Debug)]
-pub struct Services {
-    /// Connections for the proxy.
-    pub web: Connections,
-    /// Connections for the resolver.
-    pub dns_tcp: Connections,
-    /// Queries for the resolver.
-    pub dns_udp: Queries,
-    pub denials: Denials,
 }
 
 /// Two connected sockets for Ethernet frames, one for the VM and one for [`channel`]. They hold some hundred frames.
@@ -74,8 +61,9 @@ pub fn frame_sockets() -> io::Result<(UnixDatagram, UnixDatagram)> {
     Ok((vm, stack))
 }
 
-/// The sockets between the two processes. `frames` is the network's end of [`frame_sockets`].
-pub fn channel(frames: UnixDatagram) -> io::Result<(Inside, Outside)> {
+/// The sockets between the two processes, and what comes out of the filter. `frames` is the network's end of
+/// [`frame_sockets`].
+pub fn channel(frames: UnixDatagram) -> io::Result<(Inside, Outside, Denials)> {
     let ((web, web_out), (dns_tcp, dns_tcp_out)) = (UnixStream::pair()?, UnixStream::pair()?);
     let ((dns_udp, dns_udp_out), (denials, denials_out)) = (UnixDatagram::pair()?, UnixDatagram::pair()?);
     for socket in [&web, &web_out, &dns_tcp, &dns_tcp_out] {
@@ -95,9 +83,13 @@ pub fn channel(frames: UnixDatagram) -> io::Result<(Inside, Outside)> {
         web: web_out,
         dns_tcp: dns_tcp_out,
         dns_udp: dns_udp_out,
-        denials: denials_out,
     };
-    Ok((inside, outside))
+    let denials = Denials {
+        socket: denials_out,
+        counters: Counters::default(),
+        limiter: Limiter::new(Instant::now()),
+    };
+    Ok((inside, outside, denials))
 }
 
 impl Inside {
@@ -133,18 +125,13 @@ impl Inside {
 
 impl Outside {
     /// Has to be called in the context of a tokio runtime.
-    pub fn into_services(self) -> io::Result<Services> {
+    pub fn into_services(self) -> io::Result<Services<Connections, Queries>> {
         Ok(Services {
-            web: Connections::new(self.web)?,
+            web: vec![Connections::new(self.web)?],
             dns_tcp: Connections::new(self.dns_tcp)?,
             dns_udp: Queries {
                 socket: tokio::net::UnixDatagram::from_std(self.dns_udp)?,
                 over: false,
-            },
-            denials: Denials {
-                socket: self.denials,
-                counters: Counters::default(),
-                limiter: Limiter::new(Instant::now()),
             },
         })
     }

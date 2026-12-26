@@ -6,7 +6,7 @@ use std::os::unix::net::UnixDatagram;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use moatvm_net::{Datagrams, Denial, Listener};
+use moatvm_net::{Datagrams, Denial, Listener, Services};
 use rustix::io::Errno;
 use smoltcp::iface::{Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
@@ -15,7 +15,7 @@ use smoltcp::wire::{EthernetAddress, IpAddress, IpCidr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 
-use crate::channel::{Inside, Outside, Services, channel, frame_sockets};
+use crate::channel::{Denials, Inside, Outside, channel, frame_sockets};
 use crate::filter::tests as frames;
 use crate::stack::Stack;
 use crate::{Config, run};
@@ -211,17 +211,19 @@ impl Guest {
 struct Network {
     guest: Guest,
     outside: Outside,
+    denials: Denials,
     thread: JoinHandle<std::io::Error>,
 }
 
 fn network() -> Network {
     let (vm, frames) = frame_sockets().expect("sockets");
-    let (inside, outside) = channel(frames).expect("sockets");
+    let (inside, outside, denials) = channel(frames).expect("sockets");
     // As if they had gone to another process.
     let inside = Inside::from_descriptors(inside.into_descriptors());
     Network {
         guest: Guest::new(vm),
         outside,
+        denials,
         thread: thread::spawn(move || run(inside, CONFIG)),
     }
 }
@@ -250,6 +252,7 @@ async fn connections_end_at_the_services() {
     let network = network();
     let mut services = network.outside.into_services().expect("services");
     let Services { web, dns_tcp, .. } = &mut services;
+    let web = &mut web[0];
     let mut guest = network.guest;
     for (address, port) in [
         (ELSEWHERE, 443),
@@ -294,7 +297,7 @@ async fn connections_end_at_the_services() {
 async fn nothing_is_lost_in_either_direction() {
     let network = network();
     let mut services = network.outside.into_services().expect("services");
-    let web = &mut services.web;
+    let web = &mut services.web[0];
     const LENGTH: usize = 8 << 20;
     let service = async {
         let connection = web.accept().await.expect("accept");
@@ -377,9 +380,8 @@ async fn queries_are_answered_from_the_address_that_was_asked() {
 async fn everything_else_is_refused_at_once_and_reported() {
     let network = network();
     let mut services = network.outside.into_services().expect("services");
-    let Services {
-        web, dns_tcp, denials, ..
-    } = &mut services;
+    let Services { web, dns_tcp, .. } = &mut services;
+    let (web, mut denials) = (&mut web[0], network.denials);
     let targets = [
         (ELSEWHERE, 22),
         (ELSEWHERE, 3128),
@@ -422,7 +424,7 @@ async fn everything_else_is_refused_at_once_and_reported() {
 async fn connections_are_limited_and_places_come_back() {
     let network = network();
     let mut services = network.outside.into_services().expect("services");
-    let web = &mut services.web;
+    let web = &mut services.web[0];
     let mut guest = network.guest;
     for round in 0..3 {
         let service = async {
@@ -479,7 +481,7 @@ async fn connections_are_limited_and_places_come_back() {
 async fn a_guest_that_does_not_read_holds_up_only_itself() {
     let network = network();
     let mut services = network.outside.into_services().expect("services");
-    let web = &mut services.web;
+    let web = &mut services.web[0];
     let (mut guest, lazy) = as_guest(network.guest, |guest| guest.start(ELSEWHERE, 443)).await;
     let accepted = async { web.accept().await.expect("accept") };
     let connected = as_guest(guest, move |guest| {
@@ -516,7 +518,9 @@ async fn it_ends_with_the_session_and_with_the_vm() {
         if !session && cfg!(target_os = "linux") {
             continue; // datagram sockets do not tell the other end there, and the stack is for macOS
         }
-        let Network { guest, outside, thread } = network();
+        let Network {
+            guest, outside, thread, ..
+        } = network();
         let (mut kept_guest, mut kept_outside) = (Some(guest), Some(outside));
         if session {
             kept_outside = None;
@@ -538,7 +542,7 @@ async fn it_ends_with_the_session_and_with_the_vm() {
 async fn hostile_frames() {
     let (vm, stack_end) = frame_sockets().expect("sockets");
     vm.set_nonblocking(true).expect("non-blocking");
-    let (inside, outside) = channel(stack_end).expect("sockets");
+    let (inside, outside, mut denials) = channel(stack_end).expect("sockets");
     let mut services = outside.into_services().expect("services");
     let mut stack = Stack::new(inside, CONFIG);
     let mut random = Random::new(3);
@@ -585,8 +589,8 @@ async fn hostile_frames() {
         );
         if round % 16 == 0 {
             while vm.recv(&mut [0; 2048]).is_ok() {}
-            let _ = services.denials.next(Duration::ZERO);
-            for listener in [&mut services.web, &mut services.dns_tcp] {
+            let _ = denials.next(Duration::ZERO);
+            for listener in [&mut services.web[0], &mut services.dns_tcp] {
                 if let Ok(stream) = timeout(Duration::from_micros(1), listener.accept()).await {
                     accepted.push(stream.expect("accept"));
                 }
@@ -643,7 +647,7 @@ fn checksums(frame: &mut [u8]) {
 #[tokio::test]
 async fn a_hostile_network_process() {
     let (_vm, stack_end) = frame_sockets().expect("sockets");
-    let (inside, outside) = channel(stack_end).expect("sockets");
+    let (inside, outside, mut denials) = channel(stack_end).expect("sockets");
     let mut services = outside.into_services().expect("services");
     let short = Duration::from_millis(50);
 
@@ -677,19 +681,16 @@ async fn a_hostile_network_process() {
         }
         match inside.denials.send(&record) {
             Ok(_) => sent += 1,
-            Err(_) => reported += services.denials.next(Duration::ZERO).expect("denials").len(),
+            Err(_) => reported += denials.next(Duration::ZERO).expect("denials").len(),
         }
     }
     let allowed = 100 + 20 * (start.elapsed().as_secs() as usize + 1);
     assert!((1..=allowed).contains(&reported), "{reported} of {sent} were reported");
-    let before = services.denials.counters();
-    while !services.denials.next(Duration::ZERO).expect("denials").is_empty() {}
+    let before = denials.counters();
+    while !denials.next(Duration::ZERO).expect("denials").is_empty() {}
     crate::channel::report(&inside.denials, None, Default::default());
-    services.denials.next(short).expect("denials");
-    assert!(
-        services.denials.counters().denied >= before.denied,
-        "the counters went back"
-    );
+    denials.next(short).expect("denials");
+    assert!(denials.counters().denied >= before.denied, "the counters went back");
 
     // It asks for connections and never takes them. At some point there are no more, and nothing hangs or spins.
     let mut asked = 0;
@@ -698,20 +699,20 @@ async fn a_hostile_network_process() {
         while asked < 100_000 && crate::channel::request(&inside.web).is_ok() {
             asked += 1;
         }
-        match timeout(short, services.web.accept()).await {
+        match timeout(short, services.web[0].accept()).await {
             // As the proxy does: it ends connections that say nothing.
             Ok(connection) => accepted.push(connection.map(drop)),
             Err(_) => break,
         }
     }
     assert!(accepted.len() < 100_000, "it is answered without end");
-    assert!(timeout(short, services.web.accept()).await.is_err());
+    assert!(timeout(short, services.web[0].accept()).await.is_err());
 
     // It ends: nothing comes any more, and only the denials say so.
     drop(inside);
     assert!(timeout(short, services.dns_tcp.accept()).await.is_err());
     assert!(timeout(short, services.dns_udp.receive(&mut buf)).await.is_err());
-    let ended = (0..1000).any(|_| services.denials.next(Duration::ZERO).is_err());
+    let ended = (0..1000).any(|_| denials.next(Duration::ZERO).is_err());
     assert!(
         ended || cfg!(target_os = "linux"),
         "the end of the network process went unnoticed"
@@ -727,7 +728,7 @@ async fn the_last_bytes_arrive_when_both_ends_close() {
     let mut guest = network.guest;
     for _ in 0..20 {
         let service = async {
-            let mut connection = services.web.accept().await.expect("accept");
+            let mut connection = services.web[0].accept().await.expect("accept");
             connection.shutdown().await.expect("shut down");
             tokio::time::sleep(Duration::from_millis(20)).await;
             let mut got = Vec::new();
@@ -759,7 +760,7 @@ async fn a_service_can_answer_and_close_at_once() {
     let mut services = network.outside.into_services().expect("services");
     let service = async {
         for _ in 0..TIMES {
-            let mut connection = services.web.accept().await.expect("accept");
+            let mut connection = services.web[0].accept().await.expect("accept");
             connection.write_all(b"busy").await.expect("write");
         }
     };

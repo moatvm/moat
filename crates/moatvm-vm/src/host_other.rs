@@ -13,7 +13,7 @@ pub enum Host {}
 impl Host {
     /// Returns an error: there is no backend for this system yet.
     pub fn open(_: HostConfig) -> Result<Self> {
-        Err(Error::Unsupported("microVMs run only on Linux so far".to_owned()))
+        Err(Error::Unsupported("microVMs run only on Linux and macOS".to_owned()))
     }
 
     /// See the Linux version.

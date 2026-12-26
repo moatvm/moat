@@ -1,8 +1,7 @@
 # The network of a VM on macOS
 
-**Status:** the crate [`moatvm-stack`](../crates/moatvm-stack) is implemented and tested, also with a real VM: the
-filter, the stack, and both ends of the channel between the processes. Missing: starting it as a process of its own,
-the [sandbox](#the-sandbox) of that process, and the session on macOS that uses it. The sandbox is a proposal.
+**Status:** implemented in [`moatvm-stack`](../crates/moatvm-stack), with the process and its sandbox, and used by the
+[macOS backend](vm-macos.md).
 
 macOS has no network namespaces and no nftables. `moatvm-stack` takes their place: it reads the Ethernet frames of the
 VM, drops what is not allowed, and ends the guest's connections. It answers attacks 3, 4 and 5 of the
@@ -63,8 +62,9 @@ The stack parses frames that the attacker wrote. The session process holds the u
 processes, as [decided](concept.md#decisions) by the maintainer: whoever takes over the stack gets nothing that the
 guest did not have already.
 
-The session process starts `moat network-process` before the VM. It gets an empty environment and these sockets, all of
-them made by the session process, and nothing else:
+The session process starts `moat network-process` before the VM. The process gets an empty environment and one socket as
+its standard input. Over that come its addresses and these sockets, all of them made by the session process. It closes
+whatever else it has inherited, [locks itself in](#the-sandbox), and says that it is ready. Only then does the VM start.
 
 | Socket | What goes over it |
 |---|---|
@@ -87,7 +87,7 @@ says nothing gets no further connection.
 
 ### The sandbox
 
-**The proposal: the process locks itself in** with `sandbox_init`, before it reads the first frame, with this profile:
+The process locks itself in with `sandbox_init`, before it reads the first frame, with this profile:
 
 ```
 (version 3)
@@ -95,8 +95,8 @@ says nothing gets no further connection.
 (allow syscall*)
 ```
 
-Then it tries to open a file, and ends if it can. If the function fails, there is no session. This needs an exception
-for unsafe code, for two functions of the C library.
+Then it tries to open a file and to use the network, and ends if it can. If `sandbox_init` fails, there is no session.
+The maintainer has agreed to unsafe code for its two functions; it is all in `sandbox.rs`.
 
 A process started with `sandbox-exec` was the first idea. **With the profile of the first trial it could read the
 environment of the user's other processes**, where API keys are: version 1 of the profile language does not deny that by
@@ -130,8 +130,8 @@ If the session process ends, its sockets close, and the network process ends as 
 | A second smoltcp plays the guest: the services, denied ports, too many connections, a guest that does not read, both ends going away | everywhere |
 | Broken and odd frames with right checksums: no panic, no more connections than allowed, none but to a service | everywhere |
 | The network process sends nonsense, too much, or nothing: the session process neither fails nor waits for it | everywhere |
-| The process under its sandbox tries everything in the table above | missing |
-| A real VM | by hand so far, with the backend later |
+| The process under its sandbox tries everything in the table above and more, and the same without a sandbox, where it has to work | on macOS |
+| A real VM | `make test-vm` on macOS |
 
 With a real VM, on an M5 Max: `npm install` through the proxy works, other ports are refused within a millisecond and
 reported, and one connection carries about 450 MiB/s from the session process to the VM.

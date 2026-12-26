@@ -65,6 +65,13 @@ pub fn session_process() -> Result<u8, Error> {
     Ok(finish(&server, session(args, api_key, &server)))
 }
 
+/// The process that is the network of a VM on macOS.
+pub fn network_process() -> Result<u8, Error> {
+    moatvm_session::network_process()
+        .map(|()| EXIT_OK)
+        .map_err(Error::Invalid)
+}
+
 /// Tells everybody how the session has ended.
 fn finish(server: &Server, result: Result<u8, Error>) -> u8 {
     let code = result.unwrap_or_else(|err| {

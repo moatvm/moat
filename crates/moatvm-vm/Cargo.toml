@@ -15,14 +15,68 @@ moatvm-net.workspace = true
 # Firecracker's configuration and nft's output are JSON.
 serde.workspace = true
 serde_json.workspace = true
+# The services take the VM's sockets as tokio's.
+tokio = { workspace = true, features = ["net"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Safe wrappers for the system calls the standard library lacks: setns, netlink sockets, flock, poll.
 rustix = { version = "1.1", features = ["event", "fs", "net", "process", "thread"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The VM's network, which macOS has nothing for.
+moatvm-stack.workspace = true
+# Apple's Virtualization.framework, only the classes that are used, and what its interface is made of.
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "NSArray",
+    "NSError",
+    "NSFileHandle",
+    "NSObject",
+    "NSProcessInfo",
+    "NSString",
+    "NSURL",
+    "std",
+] }
+objc2-virtualization = { version = "0.3.2", default-features = false, features = [
+    "VZBootLoader",
+    "VZDiskImageStorageDeviceAttachment",
+    "VZEntropyDeviceConfiguration",
+    "VZFileHandleNetworkDeviceAttachment",
+    "VZFileHandleSerialPortAttachment",
+    "VZLinuxBootLoader",
+    "VZMACAddress",
+    "VZNetworkDeviceAttachment",
+    "VZNetworkDeviceConfiguration",
+    "VZSerialPortAttachment",
+    "VZSerialPortConfiguration",
+    "VZSocketDevice",
+    "VZSocketDeviceConfiguration",
+    "VZStorageDeviceAttachment",
+    "VZStorageDeviceConfiguration",
+    "VZVirtioBlockDeviceConfiguration",
+    "VZVirtioConsoleDeviceSerialPortConfiguration",
+    "VZVirtioEntropyDeviceConfiguration",
+    "VZVirtioNetworkDeviceConfiguration",
+    "VZVirtioSocketConnection",
+    "VZVirtioSocketDevice",
+    "VZVirtioSocketDeviceConfiguration",
+    "VZVirtualMachine",
+    "VZVirtualMachineConfiguration",
+    "block2",
+    "dispatch2",
+    "std",
+] }
+
 [dev-dependencies]
 # The tests boot a real image.
 moatvm-rootfs.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread"] }
+
+[[test]]
+name = "macos"
+harness = false
 
 [lints]
 workspace = true

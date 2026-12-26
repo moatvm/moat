@@ -11,6 +11,8 @@ publish.workspace = true
 [dependencies]
 moatvm-log.workspace = true
 moatvm-net.workspace = true
+# Closes descriptors that were inherited.
+nix = { version = "0.32.0", default-features = false }
 # Safe wrappers for the system calls the standard library lacks: poll, passing descriptors, socket options.
 rustix = { version = "1.1", features = ["event", "net"] }
 # ARP, IPv4, TCP and UDP in Rust. The alternative is to write that ourselves.
@@ -26,6 +28,15 @@ tokio = { workspace = true, features = ["io-util", "net"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "time"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# Reads the environment of another process, which the sandbox has to prevent.
+libc = "0.2"
+rustix = { version = "1.1", features = ["process"] }
+
+[[test]]
+name = "process"
+harness = false
 
 [lints]
 workspace = true
