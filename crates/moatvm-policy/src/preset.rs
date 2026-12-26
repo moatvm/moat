@@ -2,10 +2,10 @@
 
 use std::fmt;
 
-use crate::{Body, Credentials, Request};
+use crate::{Body, Credentials, Limit, Request};
 
 /// A set of rules for one service, named in the `presets` of a policy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Preset {
     /// The Anthropic API with the session's own key.
     Anthropic,
@@ -123,6 +123,20 @@ impl Preset {
                 "security.ubuntu.com",
                 "ports.ubuntu.com",
             ],
+        }
+    }
+}
+
+impl Preset {
+    /// How much a session may send because of this preset, if not the default. A session sends its whole context to a
+    /// model again and again, and that is what the API is for. Every preset is named here, so that nobody forgets to
+    /// decide about a new one.
+    pub(crate) const fn upload(self) -> Option<Limit> {
+        match self {
+            Self::Anthropic | Self::AnthropicSubscription | Self::OpenAi | Self::OpenAiSubscription => {
+                Some(Limit::None)
+            }
+            Self::Npm | Self::Pypi | Self::Cargo | Self::Go | Self::Maven | Self::Apt | Self::GithubRead => None,
         }
     }
 }

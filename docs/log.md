@@ -15,6 +15,8 @@ them; every part of the session shares one `Log`.
 | `firewall` | `denied`, `spoofed`: how many packets the firewall stopped in the whole session, without IPv6 |
 | `connection_denied` | `host` (or null), `reason`: the [proxy](proxy.md) closed a connection before there was a request on it, for example TLS for a host the policy does not allow |
 | `request` | `id`, `method`, `scheme`, `host`, `path` (decoded, without the query), `decision`: `allow` or `deny`, `reason`: the rule, the preset, the mode or the check that decided. `host` and `path` are null if the request named none that is valid |
+| `question` | `id`, `asks`: `read`, `send` or `upload`, `host` ([ask.md](ask.md)). Written when the question comes up; the request that raised it follows once it is decided |
+| `answer` | `id` of the question, `answer`: what the user said, `session`, `once`, `policy`, `deny` or `never` |
 | `response` | `id` of the request, `status` (null without a response), `sent` and `received`: bytes of the bodies, `error` if it failed |
 
 A `request` is written before anything is sent, a `response` when it has ended. A `CONNECT` appears only if it is

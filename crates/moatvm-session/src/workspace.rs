@@ -5,12 +5,13 @@
 //! repository. Nothing is ever checked out on the host. See `docs/run.md`.
 
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use moatvm_policy::{Rule, with_rule};
 use moatvm_proto::host::{Dial, Guest, Limits};
 use moatvm_proto::{Exec, printable};
 use rustix::fs::OFlags;
@@ -208,24 +209,7 @@ impl Repository {
     /// The text of `moat.toml` in the user's checkout, if there is one. It is read before the VM starts and never from
     /// the VM.
     pub fn policy_file(&self) -> Result<Option<String>> {
-        let path = self.root.join("moat.toml");
-        let failed = |e| Error::io(&path.display().to_string(), e);
-        // The file came with the repository, and we are root: a link could make us quote some other file in an error.
-        let flags = (OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed();
-        let file = match File::options().read(true).custom_flags(flags).open(&path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            other => other.map_err(failed)?,
-        };
-        let metadata = file.metadata().map_err(failed)?;
-        if !metadata.is_file() || metadata.len() > MAX_POLICY {
-            return Err(Error::Workspace(format!(
-                "{} is not a regular file of at most 1 MiB",
-                path.display()
-            )));
-        }
-        let mut text = String::new();
-        file.take(MAX_POLICY).read_to_string(&mut text).map_err(failed)?;
-        Ok(Some(text))
+        read_policy(&self.root)
     }
 
     fn head(&self) -> Result<String> {
@@ -425,6 +409,47 @@ impl Repository {
         ])?;
         Ok(Some(done(new(&self.root)?)))
     }
+}
+
+/// The policy file in the user's checkout.
+const POLICY: &str = "moat.toml";
+
+/// The text of the policy file, if there is one.
+fn read_policy(root: &Path) -> Result<Option<String>> {
+    let path = root.join(POLICY);
+    let failed = |e| Error::io(&path.display().to_string(), e);
+    // The file came with the repository, and we are root: a link could make us quote some other file in an error.
+    let flags = (OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed();
+    let file = match File::options().read(true).custom_flags(flags).open(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        other => other.map_err(failed)?,
+    };
+    let metadata = file.metadata().map_err(failed)?;
+    if !metadata.is_file() || metadata.len() > MAX_POLICY {
+        return Err(Error::Workspace(format!(
+            "{} is not a regular file of at most 1 MiB",
+            path.display()
+        )));
+    }
+    let mut text = String::new();
+    file.take(MAX_POLICY).read_to_string(&mut text).map_err(failed)?;
+    Ok(Some(text))
+}
+
+/// Adds `rule` to the end of the user's `moat.toml`, with a comment. What is there already stays as it is.
+pub(crate) fn add_rule(root: &Path, rule: &Rule, comment: &str) -> Result<()> {
+    let path = root.join(POLICY);
+    let failed = |e| Error::io(&path.display().to_string(), e);
+    let before = read_policy(root)?;
+    let text = before.as_deref().unwrap_or_default();
+    let after = with_rule(text, rule, comment).map_err(|e| Error::Workspace(format!("{POLICY}: {e}")))?;
+    let mut options = File::options();
+    match before {
+        Some(_) => options.append(true).custom_flags(OFlags::NOFOLLOW.bits().cast_signed()),
+        None => options.write(true).create_new(true),
+    };
+    let mut file = options.open(&path).map_err(failed)?;
+    file.write_all(&after.as_bytes()[text.len()..]).map_err(failed)
 }
 
 /// Settings for Git when it reads what the guest wrote: check objects, run nothing, and do not take all of the memory.

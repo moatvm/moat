@@ -8,9 +8,11 @@
 //! only the name in SNI and `Host` counts; what is allowed is written to the log before it happens; and errors for the
 //! guest and the log never contain a credential.
 
+mod ask;
 mod body;
 mod ca;
 mod guard;
+mod limit;
 mod messages;
 mod responses;
 mod secret;
@@ -24,6 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
+use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Empty, Full, LengthLimitError, Limited};
 use hyper::body::{Body as _, Incoming};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
@@ -32,7 +35,7 @@ use hyper::upgrade::OnUpgrade;
 use hyper::{Method, Request, Response, StatusCode, Uri, server};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use moatvm_log::{Event, Log};
-use moatvm_policy::{Body, Credentials, Decision, Grant, HostName, Policy, RequestPath};
+use moatvm_policy::{Body, Credentials, Decision, Grant, HostName, Mode, Policy, RequestPath, Source};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, Semaphore};
@@ -40,12 +43,18 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_rustls::LazyConfigAcceptor;
 
-use crate::body::{Checked, Counted, Exchange, RequestBody, ResponseBody, Watched};
+use crate::ask::{Destination, Shown, Subject, Verdict};
+use crate::body::{Checked, Exchange, FromGuest, RequestBody, ResponseBody, Sending, Watched};
 use crate::ca::SessionCa;
+use crate::limit::{Allowed, Budget, Budgets, head_size};
 use crate::secret::Secrets;
 use crate::upstream::{Connection, Failure, Upstream};
 
+pub use ask::{About, Answer, Question, Questions};
 pub use secret::Secret;
+
+/// What no request comes near. Whoever announces more only wants a limit to overflow.
+const MAX_SIZE: u64 = 1 << 40;
 
 /// Connections of the guest at a time, on each listener. More have to wait.
 const MAX_CONNECTIONS: usize = 512;
@@ -113,6 +122,8 @@ pub struct Proxy {
     upstream: Upstream,
     requests: AtomicU64,
     inspections: Arc<Semaphore>,
+    budgets: Budgets,
+    questions: Option<Arc<Questions>>,
 }
 
 /// How the guest reached us, as far as a request can rely on it.
@@ -171,6 +182,17 @@ impl Refusal {
     }
 }
 
+/// A request that may go, as it is sent.
+struct Cleared {
+    request: Request<RequestBody>,
+    /// What has allowed it, for the log.
+    reason: String,
+    /// Whether it may hold no credentials but the session's.
+    sealed: bool,
+    /// What the body counts for if its length was not known in advance.
+    metered: Option<Arc<Budget>>,
+}
+
 /// Where a request goes.
 struct Target {
     host: HostName,
@@ -178,19 +200,28 @@ struct Target {
 }
 
 impl Proxy {
-    /// A proxy with a new certificate authority. It trusts the certificate authorities of the host's system.
-    pub fn new(policy: Arc<Policy>, log: Arc<Log>, secrets: Vec<Secret>) -> Result<Self, Error> {
-        Self::with_roots(policy, log, secrets, None)
+    /// A proxy with a new certificate authority. It trusts the certificate authorities of the host's system. Without
+    /// `questions` nobody can be asked, and what the policy wants to ask about is denied.
+    pub fn new(
+        policy: Arc<Policy>,
+        log: Arc<Log>,
+        secrets: Vec<Secret>,
+        questions: Option<Arc<Questions>>,
+    ) -> Result<Self, Error> {
+        Self::with_roots(policy, log, secrets, questions, None)
     }
 
     fn with_roots(
         policy: Arc<Policy>,
         log: Arc<Log>,
         secrets: Vec<Secret>,
+        questions: Option<Arc<Questions>>,
         roots: Option<rustls::RootCertStore>,
     ) -> Result<Self, Error> {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         Ok(Self {
+            budgets: Budgets::new(Arc::clone(&policy)),
+            questions,
             policy,
             log,
             secrets: Secrets(secrets),
@@ -310,9 +341,20 @@ impl Proxy {
             upstream: Mutex::default(),
             tunnel: Mutex::default(),
         });
-        let service = service_fn(|request| {
+        let service = service_fn(|request: Request<Incoming>| {
+            let request = request.map(FromGuest::new);
             let (proxy, session) = (Arc::clone(&self), Arc::clone(&session));
-            async move { Ok::<_, Infallible>(proxy.answer(&session, request).await) }
+            async move {
+                let ended = request.body().ended();
+                let mut response = proxy.answer(&session, request).await;
+                if !ended.load(Ordering::Relaxed) {
+                    // A guest that waits to be told to send the body will not do so any more. What it sent next on this
+                    // connection would be taken for the body.
+                    let close = HeaderValue::from_static("close");
+                    response.headers_mut().insert(header::CONNECTION, close);
+                }
+                Ok::<_, Infallible>(response)
+            }
         });
         let served = server::conn::http1::Builder::new()
             .timer(TokioTimer::new())
@@ -326,7 +368,7 @@ impl Proxy {
         session.tunnel.lock().await.take()
     }
 
-    async fn answer(&self, session: &Session, request: Request<Incoming>) -> Response<ResponseBody> {
+    async fn answer(&self, session: &Session, request: Request<FromGuest>) -> Response<ResponseBody> {
         let id = self.requests.fetch_add(1, Ordering::Relaxed) + 1;
         if request.method() == Method::CONNECT {
             return self.tunnel(id, session, request).await;
@@ -334,14 +376,14 @@ impl Proxy {
         let method = request.method().clone();
         let target = target(&session.channel, &request);
         let decided = match &target {
-            Ok(target) => self.check(session, target, request).await,
+            Ok(target) => self.check(id, session, target, request).await,
             Err(refusal) => Err(Refusal {
                 status: refusal.status,
                 reason: refusal.reason.clone(),
             }),
         };
         let reason = match &decided {
-            Ok((_, grant)) => grant.by.to_string(),
+            Ok(cleared) => cleared.reason.clone(),
             Err(refusal) => refusal.reason.clone(),
         };
         let recorded = self.log.record(&Event::Request {
@@ -365,10 +407,7 @@ impl Proxy {
             return log_failed().response();
         }
         match (decided, target) {
-            (Ok((request, grant)), Ok(target)) => {
-                let sealed = self.sealed(&target.host, &grant);
-                self.forward(id, session, target.host, request, sealed).await
-            }
+            (Ok(cleared), Ok(target)) => self.forward(id, session, target.host, cleared).await,
             (Err(refusal), Ok(target)) => {
                 let (scheme, host, path) = (session.channel.scheme(), target.host, target.path.as_str());
                 let reason = format!("{method} {scheme}://{host}{path} is denied: {}", refusal.reason);
@@ -380,7 +419,7 @@ impl Proxy {
 
     /// Accepts `CONNECT host:443` if the policy could allow something there. What comes through is looked at like any
     /// other TLS connection.
-    async fn tunnel(&self, id: u64, session: &Session, mut request: Request<Incoming>) -> Response<ResponseBody> {
+    async fn tunnel(&self, id: u64, session: &Session, mut request: Request<FromGuest>) -> Response<ResponseBody> {
         let host = request
             .uri()
             .authority()
@@ -423,22 +462,49 @@ impl Proxy {
     /// Decides about a request and makes the one that is sent instead.
     async fn check(
         &self,
+        id: u64,
         session: &Session,
         target: &Target,
-        request: Request<Incoming>,
-    ) -> Result<(Request<RequestBody>, Grant), Refusal> {
+        request: Request<FromGuest>,
+    ) -> Result<Cleared, Refusal> {
         let encrypted = matches!(session.channel, Channel::Tls(_));
-        let grant = match self.policy.decide(&moatvm_policy::Request {
+        let scheme = session.channel.scheme();
+        let length = request.body().size_hint().exact();
+        let shown = || Shown::new(id, request.method(), scheme, &target.host, request.uri(), length);
+        let (grant, allowed, reason) = match self.policy.decide(&moatvm_policy::Request {
             host: &target.host,
             encrypted,
             method: request.method().as_str(),
             path: &target.path,
             query: request.uri().query(),
         }) {
-            Decision::Allow(grant) => grant,
+            Decision::Allow(grant) => (grant, Allowed::Policy(grant.by), grant.by.to_string()),
             Decision::Deny(by) => return Err(Refusal::denied(by.to_string())),
-            Decision::Ask(by) => return Err(Refusal::denied(format!("{by}; asking is not implemented yet"))),
+            Decision::Ask(by) => {
+                let Some(questions) = &self.questions else {
+                    return Err(Refusal::denied(format!("{by}; nobody can be asked in this session")));
+                };
+                let reads = matches!(*request.method(), Method::GET | Method::HEAD) && request.body().is_end_stream();
+                let to = Destination {
+                    by,
+                    host: target.host.clone(),
+                    encrypted,
+                };
+                let how = match questions.ask(Subject::Destination { to, sends: !reads }, shown()).await {
+                    Verdict::Allowed(how) => how,
+                    Verdict::Denied(why) => return Err(Refusal::denied(why)),
+                    Verdict::Extended | Verdict::Counted => {
+                        return Err(Refusal::denied("the answer was about something else"));
+                    }
+                };
+                let allowed = match by {
+                    Source::Mode => Allowed::User(target.host.clone()),
+                    Source::Rule(_) | Source::Preset(_) => Allowed::Policy(by),
+                };
+                (Grant::as_sent(by), allowed, how.to_owned())
+            }
         };
+        let shown = shown();
 
         let (head, body) = request.into_parts();
         let mut headers = head.headers;
@@ -448,7 +514,8 @@ impl Proxy {
         }
         let has_length = headers.remove(header::CONTENT_LENGTH).is_some();
         headers.remove(header::EXPECT);
-        if self.sealed(&target.host, &grant) {
+        let sealed = self.sealed(&target.host, &grant);
+        if sealed {
             if !encrypted && self.secrets.has(&target.host) {
                 return Err(Refusal::denied("credentials for this host are only used over HTTPS"));
             }
@@ -459,7 +526,7 @@ impl Proxy {
         }
 
         let body = match grant.body {
-            Body::Any => body.boxed_unsync(),
+            Body::Any => body.map_err(Into::into).boxed_unsync(),
             Body::None if body.is_end_stream() => empty(),
             Body::None => return Err(Refusal::denied(format!("{}; it may not have a body", grant.by))),
             Body::AnthropicMessages => self.inspect(&headers, body, messages::check).await?,
@@ -492,14 +559,51 @@ impl Proxy {
             .parse::<Uri>()
             .map_err(|_| Refusal::invalid("invalid URL"))?;
         *request.headers_mut() = headers;
-        Ok((request, grant))
+        let length = request.body().size_hint().exact();
+        let metered = self.count(head_size(&request), length, &allowed, shown).await?;
+        Ok(Cleared {
+            request,
+            reason,
+            sealed,
+            metered,
+        })
+    }
+
+    /// Counts a request for the limit of what has `allowed` it. If it does not fit, the user may allow more.
+    async fn count(
+        &self,
+        head: u64,
+        length: Option<u64>,
+        allowed: &Allowed,
+        shown: Shown,
+    ) -> Result<Option<Arc<Budget>>, Refusal> {
+        let Some(budget) = self.budgets.of(allowed) else {
+            return Ok(None);
+        };
+        let size = head.saturating_add(length.unwrap_or(0));
+        if size > MAX_SIZE {
+            return Err(Refusal::denied("no request is that large"));
+        }
+        while !budget.take(size) {
+            let asking = self.questions.as_ref().filter(|_| self.policy.mode == Mode::Ask);
+            let Some(questions) = asking else {
+                return Err(Refusal::denied(budget.reason()));
+            };
+            let subject = Subject::Upload(Arc::clone(&budget));
+            match questions.ask(subject, shown.clone().with_size(size)).await {
+                Verdict::Denied(why) => return Err(Refusal::denied(format!("{}: {why}", budget.reason()))),
+                Verdict::Counted => break,
+                Verdict::Extended | Verdict::Allowed(_) => {}
+            }
+        }
+        Ok(length.is_none().then_some(budget))
     }
 
     /// Reads a body to the end and checks it before any of it is sent.
     async fn inspect(
         &self,
         headers: &HeaderMap,
-        body: Incoming,
+        body: FromGuest,
         check: fn(&[u8]) -> Result<(), String>,
     ) -> Result<RequestBody, Refusal> {
         if headers
@@ -530,27 +634,25 @@ impl Proxy {
     }
 
     /// Sends a request that was allowed and passes on the response.
-    async fn forward(
-        &self,
-        id: u64,
-        session: &Session,
-        host: HostName,
-        request: Request<RequestBody>,
-        sealed: bool,
-    ) -> Response<ResponseBody> {
-        let (sent, received) = (Arc::default(), Arc::default());
-        let mut exchange = Exchange {
-            log: Arc::clone(&self.log),
-            id,
-            status: None,
-            sent: Arc::clone(&sent),
-            received: Arc::clone(&received),
-            error: None,
-        };
-        let request = request.map(|inner| Counted { inner, bytes: sent }.boxed_unsync());
+    async fn forward(&self, id: u64, session: &Session, host: HostName, cleared: Cleared) -> Response<ResponseBody> {
+        let Cleared {
+            request,
+            sealed,
+            metered,
+            ..
+        } = cleared;
+        let exchange = Arc::new(Exchange::new(Arc::clone(&self.log), id));
+        let request = request.map(|inner| {
+            let sending = Sending {
+                inner,
+                exchange: Arc::clone(&exchange),
+                budget: metered.clone(),
+            };
+            sending.boxed_unsync()
+        });
         match self.send(session, &host, request).await {
             Ok(response) => {
-                exchange.status = Some(response.status().as_u16());
+                exchange.answered(response.status().as_u16());
                 let (mut head, body) = response.into_parts();
                 remove_hop_by_hop(&mut head.headers);
                 // It would offer the client HTTP/3, which cannot get out.
@@ -559,17 +661,17 @@ impl Proxy {
                     // The client would send it back and be refused, because a cookie is a credential.
                     head.headers.remove(header::SET_COOKIE);
                 }
-                let body = Watched {
-                    body: Counted {
-                        inner: body,
-                        bytes: received,
-                    },
-                    exchange,
-                };
+                let body = Watched { inner: body, exchange };
                 Response::from_parts(head, body.boxed_unsync())
             }
+            Err(_)
+                if let Some(budget) = &metered
+                    && exchange.cut_off.load(Ordering::Relaxed) =>
+            {
+                Refusal::denied(budget.reason()).response()
+            }
             Err(Failure { reason, detail }) => {
-                exchange.error = Some(detail.unwrap_or_else(|| reason.clone()));
+                exchange.fail(detail.unwrap_or_else(|| reason.clone()));
                 Refusal {
                     status: StatusCode::BAD_GATEWAY,
                     reason,
@@ -619,7 +721,7 @@ impl Channel {
 }
 
 /// Finds out where a request goes. Everything that names a host has to name the same one.
-fn target(channel: &Channel, request: &Request<Incoming>) -> Result<Target, Refusal> {
+fn target(channel: &Channel, request: &Request<FromGuest>) -> Result<Target, Refusal> {
     // Methods are case-sensitive, but a server that does not care would do what a rule for `PUT` denies.
     if !request
         .method()
@@ -717,7 +819,7 @@ fn remove_hop_by_hop(headers: &mut HeaderMap) {
     }
 }
 
-fn empty() -> RequestBody {
+fn empty<E: 'static>() -> UnsyncBoxBody<Bytes, E> {
     Empty::new().map_err(|never| match never {}).boxed_unsync()
 }
 

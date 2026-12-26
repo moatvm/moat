@@ -53,6 +53,7 @@ The attacker saying so is not enough: the reason could be a mistake in the attac
 | `a_hostile_init_cannot_hold_or_harm_the_host` | 10 | takes the connections of `moat-init` away from it and answers the host itself: with garbage, sizes that are too large, a result without an end, a broken one, or not at all |
 | `a_vm_that_dies_ends_the_session` | 10 | crash, reboot and power off while the agent runs |
 | `the_terminal_stays_the_users` | 11 | control sequences through every way to the terminal, also to the one that comes back with `moat attach`, and a VM that dies while the terminal is in another mode |
+| `only_the_user_says_yes` | 1, 9, 14 | in `ask` mode at a terminal: a drawn menu and another title while a question is open and the user types `y`, sending where only reading was allowed, more questions than there may be, names as a channel while a question is open, more data than an upload limit allows, with a length, in chunks and spread over many requests |
 | `a_flood_does_not_take_the_hosts_memory` | 9 | as many connections as the proxy takes, with full buffers, large bodies, endless answers, floods of DNS queries and packets |
 
 Attack 8, a bug in the kernel or the VMM, has no test here: there is none we know. That Firecracker is locked up in case

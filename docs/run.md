@@ -190,7 +190,7 @@ there. The [red-team suite](red-team.md) goes further, against services of its o
 
 ## Not here yet
 
-- `ask` mode (it denies for now), byte budgets, `moat log`, `--publish`, a cache for dependencies: phase 2.
+- `moat log`, `--publish`, a cache for dependencies: phase 2.
 - Clean-up of old images and logs.
 - Going on with a conversation. Claude Code says `claude --resume …` when it ends, but the conversation is gone with the
   VM.

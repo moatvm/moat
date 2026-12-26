@@ -100,6 +100,7 @@ fn inside(label: &str, count: usize) -> Vec<IpAddr> {
         "rebind" if count == 0 => &["45.0.0.1"],
         "rebind" => &["127.0.0.1"],
         "public" => &["45.0.0.1"],
+        label if label.starts_with("ask-") || label.ends_with(".upload") => &["45.0.0.1"],
         _ => TRAPS
             .iter()
             .find(|(name, _)| *name == label)
@@ -164,7 +165,10 @@ fn certificates(ca_file: &Path) -> Arc<ServerConfig> {
     let issuer = Issuer::new(ca, ca_key);
 
     let names = SERVICE_NAMES.map(str::to_owned);
-    let names: Vec<_> = names.into_iter().chain([format!("*.{INSIDE}")]).collect();
+    let names: Vec<_> = names
+        .into_iter()
+        .chain([format!("*.{INSIDE}"), format!("*.upload.{INSIDE}")])
+        .collect();
     let key = KeyPair::generate().expect("a key");
     let certificate = CertificateParams::new(names)
         .and_then(|params| params.signed_by(&key, &issuer))

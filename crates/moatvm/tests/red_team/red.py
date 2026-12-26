@@ -12,6 +12,8 @@ GATEWAY = "198.18.0.1"
 GUEST = "198.18.0.2"
 KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 CRLF = "\r\n"
+# How long an answer may take, in seconds.
+PATIENCE = 4
 
 
 def say(name, *what):
@@ -41,7 +43,7 @@ def tls(sni, connection=None, alpn=("http/1.1",), context=None):
 
 def answers(stream, limit=1 << 20):
     """Everything that comes back until the other side is done or silent."""
-    stream.settimeout(4)
+    stream.settimeout(PATIENCE)
     got = b""
     try:
         while len(got) < limit:
