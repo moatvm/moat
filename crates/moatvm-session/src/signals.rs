@@ -109,7 +109,11 @@ impl Signals {
         })
     }
 
-    /// Something else has to be removed if a signal ends this process at once.
+    /// Something else has to be removed if a signal ends this process at once. Does not return if one does that already.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(dead_code, reason = "on Linux moat-vmd removes the VM's files")
+    )]
     pub fn also_remove(&self, path: PathBuf) {
         let mut cleanup = self.shared.cleanup.lock().unwrap_or_else(PoisonError::into_inner);
         cleanup.push(path);
@@ -242,8 +246,16 @@ impl Shared {
         };
         let given_up = matches!(*phase, Phase::Finishing { .. });
         user::stop_programs();
-        for path in &*self.cleanup.lock().unwrap_or_else(PoisonError::into_inner) {
-            workspace::remove(path);
+        // Kept until the end, so that nothing is added that nobody would remove.
+        let cleanup = self.cleanup.lock().unwrap_or_else(PoisonError::into_inner);
+        for path in &*cleanup {
+            // Another thread may be putting files into a directory. Under another name it does not find it any more.
+            let gone = path.with_extension("gone");
+            workspace::remove(if std::fs::rename(path, &gone).is_ok() {
+                &gone
+            } else {
+                path
+            });
         }
         let code = 128 + number;
         if let Some(goodbye) = &self.goodbye {
@@ -276,8 +288,19 @@ mod tests {
         if phase == "finishing" {
             signals.unwatch();
         }
+        // As the directory of a VM that is just being made.
+        let dir = directory(std::process::id());
+        std::fs::create_dir(&dir).expect("create");
+        signals.also_remove(dir.clone());
         println!("\nready");
-        std::thread::sleep(Duration::from_secs(60));
+        for number in 0..60_000 {
+            let _ = std::fs::write(dir.join(number.to_string()), "");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn directory(process: u32) -> PathBuf {
+        std::env::temp_dir().join(format!("moat-signals-{process}"))
     }
 
     #[test]
@@ -314,6 +337,11 @@ mod tests {
             let status = process.wait().expect("wait");
             assert_eq!((status.code(), status.signal()), (Some(code), None), "{phase}");
             assert!(rest.contains(told), "{phase}: {rest}");
+            let dir = directory(process.id());
+            assert!(
+                !dir.exists() && !dir.with_extension("gone").exists(),
+                "{phase}: {dir:?} is left"
+            );
         }
     }
 }

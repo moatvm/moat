@@ -147,7 +147,7 @@ try() { name=$1; shift; if "$@" >/tmp/out 2>&1; then echo "RESULT $name yes"; el
 
     fn prepare((image, spec): &(Image, VmSpec)) -> NewVm {
         let image = image.open().expect("open the image");
-        host().prepare(spec, &image).expect("prepare")
+        host().prepare(spec, &image, &|_| {}).expect("prepare")
     }
 
     fn console(vm: &Vm) -> String {

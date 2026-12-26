@@ -209,11 +209,9 @@ impl Session {
             sockets,
             denials,
             notice,
-            files,
-        } = source.prepare(dir.number(), &image.open()?)?;
-        if let Some(files) = files {
-            signals.also_remove(files);
-        }
+        } = source.prepare(dir.number(), &image.open()?, &|files| {
+            signals.also_remove(files.to_owned());
+        })?;
         // Everything the guest can reach is there before the guest is.
         let policy = Arc::new(policy);
         // Somebody can only be asked where Moat has a menu.

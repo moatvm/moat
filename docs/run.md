@@ -154,9 +154,8 @@ Lines of Moat itself start with `moat:`, but the agent can print that as well.
 | The result is fetched | first a warning, the second one gives the work up | the same |
 
 At a terminal, Ctrl-C is a key like any other and goes to the agent. While the result is fetched there, it ends only the
-view, and the work still arrives. If a signal ends a session that is just starting, the files of its VM go with the next
-session. A guest that was taken over, or that is out of
-memory, may never say that the agent has ended. 30 s after the SIGKILL Moat closes the connection, gives the terminal
+view, and the work still arrives. If a signal ends a session that is just starting, the files of its VM go with it. A guest
+that was taken over, or that is out of memory, may never say that the agent has ended. 30 s after the SIGKILL Moat closes the connection, gives the terminal
 back and tries to fetch the work. If the session process is killed, `moat-vmd` ends the VM, and the next session removes the
 files. The agent's work is lost then. If [`moat-vmd` has to stop](vmd.md#when-moat-vmd-has-to-stop), the session ends as
 with SIGTERM.

@@ -86,9 +86,13 @@ impl Host {
     /// Makes everything a VM needs, and starts the process for its network, but not the VM. What the VM reads is in
     /// `image`, an ext4 file system with an init process, and what it writes goes to a disk of its own. When something
     /// fails, nothing is left.
-    pub fn prepare(&self, spec: &VmSpec, image: &File) -> Result<NewVm> {
+    ///
+    /// `made` gets the directory with all files of the VM as soon as there is one. A process that ends without dropping the
+    /// VM has to remove it.
+    pub fn prepare(&self, spec: &VmSpec, image: &File, made: &dyn Fn(&Path)) -> Result<NewVm> {
         spec.check()?;
         let files = Files::create(&self.config.dir)?;
+        made(&files.dir);
         let (base, scratch) = (files.dir.join(BASE), files.dir.join(SCRATCH));
         // A clone, which costs nothing, so there is no need to share one. Nobody else can enter the directory.
         image
@@ -243,7 +247,7 @@ impl Prepared {
         self.files.name.clone()
     }
 
-    /// Where the files of the VM are. A process that ends without dropping the VM has to remove this.
+    /// Where the files of the VM are.
     pub fn dir(&self) -> &Path {
         &self.files.dir
     }
