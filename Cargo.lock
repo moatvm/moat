@@ -694,6 +694,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "moatvm-vmd"
+version = "0.0.0"
+dependencies = [
+ "moatvm-vm",
+ "rustix",
+]
+
+[[package]]
 name = "nix"
 version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

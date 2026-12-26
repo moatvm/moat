@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -12,13 +12,15 @@ use rustix::fs::{AtFlags, FileType, Gid, Mode, OFlags, ResolveFlags, Timespec, T
 
 use crate::archive::Archive;
 use crate::error::Context;
-use crate::tree::{Content, InodeId, Kind, Tree};
+use crate::tree::{Content, Inode, InodeId, Kind, Tree};
 use crate::{Error, Result, layer};
 
 /// Whether owners, device nodes and file capabilities are written, which needs root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Privileges {
     Root,
+    /// Through an archive that mke2fs reads. The owners and device nodes are only written into the file system.
+    Tar,
     /// Leaves them out. For tests: such a file system is not what the image says.
     #[cfg(test)]
     None,
@@ -139,6 +141,162 @@ pub fn extract(tree: &Tree, layers: &[PathBuf], dir: &Path, privileges: Privileg
     Ok(())
 }
 
+/// Writes `tree` as one archive in which every path appears once, for mke2fs. Nothing in it is made on this machine.
+pub fn write_tar(tree: &Tree, layers: &[PathBuf], to: &Path) -> Result<()> {
+    let what = || format!("write {}", to.display());
+    let mut out = io::BufWriter::with_capacity(1 << 20, File::create_new(to).context(what)?);
+    let paths = tree.paths();
+    let mut first: HashMap<InodeId, &[u8]> = HashMap::new();
+    let mut wanted: HashMap<(usize, usize), InodeId> = HashMap::new();
+    let mut links = Vec::new();
+    for (path, id) in &paths {
+        if let Some(&target) = first.get(id) {
+            links.push((target, path, *id));
+            continue;
+        }
+        first.insert(*id, path);
+        let inode = tree.inode(*id);
+        match &inode.kind {
+            Kind::File {
+                content: Content::Layer { layer, entry },
+                ..
+            } => {
+                wanted.insert((*layer, *entry), *id);
+            }
+            Kind::File {
+                content: Content::Host(host),
+                size,
+            } => {
+                entry(&mut out, path, inode, None).context(what)?;
+                let copied = File::open(host)
+                    .and_then(|mut f| io::copy(&mut f, &mut out))
+                    .context(what)?;
+                pad(&mut out, copied, *size).context(what)?;
+            }
+            _ => entry(&mut out, path, inode, None).context(what)?,
+        }
+    }
+    for (number, blob) in layers.iter().enumerate() {
+        let what = || format!("unpack layer {number}");
+        let mut archive = Archive::new(layer::open(blob).context(what)?);
+        while let Some(item) = archive.next().context(what)? {
+            let Some(id) = wanted.remove(&(number, item.number)) else {
+                continue;
+            };
+            let inode = tree.inode(id);
+            let Kind::File { size, .. } = &inode.kind else { continue };
+            entry(&mut out, first[&id], inode, None).context(what)?;
+            let mut counted = Counted(&mut out, 0);
+            archive.copy_content(&mut counted).context(what)?;
+            let copied = counted.1;
+            pad(&mut out, copied, *size).context(what)?;
+        }
+    }
+    if !wanted.is_empty() {
+        return Err(Error::Image("a layer changed while it was unpacked".to_owned()));
+    }
+    // Last, so that what they point to is there.
+    for (target, path, id) in links {
+        entry(&mut out, path, tree.inode(id), Some(target)).context(what)?;
+    }
+    out.write_all(&[0; 1024]).and_then(|()| out.flush()).context(what)
+}
+
+struct Counted<'a, W>(&'a mut W, u64);
+
+impl<W: Write> Write for Counted<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.0.write(buf)?;
+        self.1 += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+fn pad(out: &mut impl Write, copied: u64, size: u64) -> io::Result<()> {
+    if copied != size {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    out.write_all(&[0; 512][..(size.next_multiple_of(512) - size) as usize])
+}
+
+/// The header of one entry. Long names in GNU's way: their bytes are taken as they are, whatever the locale is.
+fn entry(out: &mut impl Write, path: &[u8], inode: &Inode, link: Option<&[u8]>) -> io::Result<()> {
+    let special = |kind: tar::EntryType, name: &[u8], content: &[u8], out: &mut dyn Write| -> io::Result<()> {
+        let mut header = tar::Header::new_gnu();
+        header.as_mut_bytes()[..name.len()].copy_from_slice(name);
+        header.set_entry_type(kind);
+        header.set_size(content.len() as u64);
+        header.set_cksum();
+        out.write_all(header.as_bytes())?;
+        out.write_all(content)?;
+        out.write_all(&vec![0; content.len().next_multiple_of(512) - content.len()])
+    };
+    if link.is_none() && !inode.xattrs.is_empty() {
+        let mut records = Vec::new();
+        for (key, value) in &inode.xattrs {
+            let rest = key.len() + value.len() + " SCHILY.xattr.=\n".len();
+            let mut length = rest + 1;
+            while length != rest + length.to_string().len() {
+                length = rest + length.to_string().len();
+            }
+            records.extend_from_slice(format!("{length} SCHILY.xattr.{key}=").as_bytes());
+            records.extend_from_slice(value);
+            records.push(b'\n');
+        }
+        special(tar::EntryType::XHeader, b"xattrs", &records, out)?;
+    }
+    let mut name = b"./".to_vec();
+    name.extend_from_slice(path);
+    let mut header = tar::Header::new_gnu();
+    header.set_mode(inode.mode);
+    header.set_uid(inode.uid.into());
+    header.set_gid(inode.gid.into());
+    header.set_mtime(inode.mtime.min(1 << 33));
+    header.set_size(0);
+    let mut target: Vec<u8> = Vec::new();
+    let kind = match (&inode.kind, link) {
+        (_, Some(link)) => {
+            target = [b"./", link].concat();
+            tar::EntryType::Link
+        }
+        (Kind::Directory, _) => tar::EntryType::Directory,
+        (Kind::Symlink(to), _) => {
+            target.clone_from(to);
+            tar::EntryType::Symlink
+        }
+        (Kind::Fifo, _) => tar::EntryType::Fifo,
+        (Kind::CharDevice(major, minor), _) => {
+            header.set_device_major(*major)?;
+            header.set_device_minor(*minor)?;
+            tar::EntryType::Char
+        }
+        (Kind::BlockDevice(major, minor), _) => {
+            header.set_device_major(*major)?;
+            header.set_device_minor(*minor)?;
+            tar::EntryType::Block
+        }
+        (Kind::File { size, .. }, _) => {
+            header.set_size(*size);
+            tar::EntryType::Regular
+        }
+    };
+    header.set_entry_type(kind);
+    for (kind, text, at) in [(b'L', &name, 0), (b'K', &target, 157)] {
+        if text.len() > 100 {
+            let mut text = text.clone();
+            text.push(0);
+            special(tar::EntryType::new(kind), b"././@LongLink", &text, out)?;
+        }
+        let short = &text[..text.len().min(100)];
+        header.as_mut_bytes()[at..at + short.len()].copy_from_slice(short);
+    }
+    header.set_cksum();
+    out.write_all(header.as_bytes())
+}
+
 /// Creates everything but files with content from a layer.
 fn make(staging: &Staging, path: &[u8], kind: &Kind, privileges: Privileges) -> io::Result<()> {
     let owner = Mode::RUSR | Mode::WUSR;
@@ -224,9 +382,22 @@ pub fn make_ext4(src: &Path, dst: &Path, size: u64, inodes: u64, seed: &str) -> 
         &seed[17..20],
         &seed[20..32]
     );
-    let output = tool("mkfs.ext4")
+    let output = tool(&std::env::var("MOAT_MKE2FS").unwrap_or_else(|_| "mkfs.ext4".to_owned()))
         // No journal: the file system does not outlive the session. No reserved blocks: the free space is the agent's.
-        .args(["-q", "-F", "-b", "4096", "-m", "0", "-O", "^has_journal", "-L", "moat"])
+        .args([
+            "-q",
+            "-F",
+            "-t",
+            "ext4",
+            "-b",
+            "4096",
+            "-m",
+            "0",
+            "-O",
+            "^has_journal",
+            "-L",
+            "moat",
+        ])
         .args(["-N", &inodes.to_string(), "-U", &uuid])
         .args(["-E", &format!("hash_seed={uuid},lazy_itable_init=1,nodiscard")])
         .arg("-d")
@@ -298,7 +469,6 @@ fn copy_sparse(mut from: File, mut to: &File) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
     use std::os::unix::fs::MetadataExt;
 
     use super::*;

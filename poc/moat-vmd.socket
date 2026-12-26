@@ -1,0 +1,11 @@
+[Unit]
+Description=Moat: makes microVMs for the members of the group moat (proof of concept)
+
+[Socket]
+ListenStream=/run/moat-vmd.sock
+SocketGroup=moat
+SocketMode=0660
+Accept=yes
+
+[Install]
+WantedBy=sockets.target

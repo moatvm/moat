@@ -94,8 +94,8 @@ fn assert_clean() {
         .filter(|name| name != ".lock")
         .collect();
     assert!(work.is_empty(), "{work:?}");
-    let jails = fs::read_dir(state.join("vms/jail/firecracker")).expect("jails").count();
-    assert_eq!(jails, 0);
+    // The jails are moat-vmd's, which this user cannot look at.
+    assert!(!state.join("vms").exists());
 }
 
 /// Sends SIGTERM to this process after a while and returns when that was.

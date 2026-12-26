@@ -1,0 +1,20 @@
+[package]
+name = "moatvm-vmd"
+description = "PROOF OF CONCEPT: the privileged part of Moat, one process per VM"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "moat-vmd"
+path = "src/main.rs"
+
+[dependencies]
+moatvm-vm.workspace = true
+rustix = { version = "1.1", features = ["process", "stdio"] }
+
+[lints]
+workspace = true

@@ -362,12 +362,7 @@ impl Vm {
     /// Connects to a vsock port in the guest. Fails at once with [`io::ErrorKind::ConnectionRefused`] when nobody
     /// listens there, which is normal while the guest boots, and after one or two seconds when there is no answer.
     pub fn connect(&self, port: u32) -> io::Result<UnixStream> {
-        let path = self.resources.root.join(config::VSOCK);
-        let mut stream = connect_owned(&path, self.resources.slot.uid()).map_err(|e| match e.kind() {
-            // Firecracker has not made it yet.
-            io::ErrorKind::NotFound => io::Error::new(io::ErrorKind::ConnectionRefused, "the VM is not up yet"),
-            _ => e,
-        })?;
+        let mut stream = self.connect_raw()?;
         let limit = Some(CONNECT_TIMEOUT);
         stream.set_read_timeout(limit)?;
         stream.set_write_timeout(limit)?;
@@ -375,6 +370,16 @@ impl Vm {
         stream.set_read_timeout(None)?;
         stream.set_write_timeout(None)?;
         Ok(stream)
+    }
+
+    /// A connection to Firecracker's vsock device, before the line that picks the port.
+    pub(crate) fn connect_raw(&self) -> io::Result<UnixStream> {
+        let path = self.resources.root.join(config::VSOCK);
+        connect_owned(&path, self.resources.slot.uid()).map_err(|e| match e.kind() {
+            // Firecracker has not made it yet.
+            io::ErrorKind::NotFound => io::Error::new(io::ErrorKind::ConnectionRefused, "the VM is not up yet"),
+            _ => e,
+        })
     }
 
     /// Waits until the VM has ended, because the guest rebooted or Firecracker died. Returns whether it has when
