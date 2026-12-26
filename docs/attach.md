@@ -13,7 +13,7 @@ moat stop [<session>]            # end the agent and take over its work
 ```
 
 Without a name, a command means the only session there is. None of them needs root, only `moat run` does
-([vm.md](vm.md#privileges)).
+([vm.md](vm.md#privileges)). With `sudo` they give it up before they do anything.
 
 While the agent has the terminal, one key belongs to Moat: **Ctrl-Q**. It opens a small menu:
 
@@ -24,8 +24,7 @@ While the agent has the terminal, one key belongs to Moat: **Ctrl-Q**. It opens 
 | Ctrl-Q | send Ctrl-Q to the agent |
 | Esc | back to the agent |
 
-`MOAT_KEY` chooses another key, such as `ctrl-g`, or none (`none`). `sudo` drops the variable, so `moat run` needs
-`sudo --preserve-env=MOAT_KEY`.
+`MOAT_KEY` chooses another key, such as `ctrl-g`, or none (`none`). `sudo -E` passes it on to `moat run`.
 
 ## Two processes
 
@@ -40,8 +39,8 @@ moat attach ──socket───┘
 resolver and the log. It is in a session of its own (`setsid`), so neither a closed window nor Ctrl-C reaches it. What
 it shall do comes over a socket pair and not in its arguments or its environment, because that includes the API key.
 
-What stays in the terminal is only a **view**: it shows what the session process sends and passes on keys. Views come and go,
-one at a time. If a second one attaches, the first one is told so and ends.
+What stays in the terminal is only a **view**: it shows what the session process sends and passes on keys. Views come
+and go, one at a time. If a second one attaches, the first one is told so and ends.
 
 Without a terminal (`moat run claude -- -p … | jq`, a CI job) there is nothing to leave: the session runs in the process
 that was started and ends with it, as before. It can still be listed, stopped and used with `exec` and `pull`.
@@ -63,7 +62,8 @@ what the agent prints. If the emulator fails on something, Moat starts it anew a
 by changing the size.
 
 **A terminal that takes nothing cannot stop the agent.** A slow one slows the agent down, as always. After 10 s in which
-it has taken nothing at all it is detached.
+it has taken nothing at all it is detached. The other way around, 4 MiB of input can wait for an agent that reads
+nothing, and Moat's menu still works.
 
 What gets lost when the screen is drawn from memory, until the agent draws the place again: accents that are characters
 of their own, colored emoji variants of characters that also exist as text, and styles of underlining.
@@ -96,9 +96,10 @@ The agent cannot reach the socket: it is on the host, and the VM has no connecti
 
 ## `exec`
 
-`moat exec -- git log` runs a program in the VM, `moat exec` alone a shell. It runs as the user of the image, in the workspace, with the environment of the
-agent. It has a terminal if standard input and output are one, with the same filter, and `moat` exits with its code. A
-program that still runs when the agent ends is killed: everything in the VM is.
+`moat exec -- git log` runs a program in the VM, `moat exec` alone a shell. It runs as the user of the image, in the
+workspace, with the environment of the agent. It has a terminal if standard input and output are one, with the same
+filter, and `moat` exits with its code. A program that still runs when the agent ends is killed: everything in the VM
+is.
 
 ## `pull`
 
@@ -110,6 +111,9 @@ The commits go to `moat/<session>`. The end of the session moves that branch on.
 commits: if the agent has rewritten its history, or the user has added something to the branch or has it checked out, the
 new state goes to `moat/<session>-2`, and so on, and Moat says so.
 
+The result is on its way in `~/.cache/moat`. A pull that is interrupted removes it, and what one that was killed has
+left goes with the first pull a day later.
+
 ## The end
 
 If somebody is attached, they see how the work is fetched, as always. If nobody is, everything Moat says is also in
@@ -117,7 +121,9 @@ If somebody is attached, they see how the work is fetched, as always. If nobody 
 Output of the agent is not in there.
 
 `moat run` and `moat attach` exit with the code of the agent if they are there at the end, with 0 after `d`, and with
-128 plus the number of the signal if one ended them. No signal to a view ends the agent; `moat stop` does.
+128 plus the number of the signal if one ended them. No signal to a view ends the agent; `moat stop` does. It exits with
+0 if the work is back, and with 125 if that failed. `exec` and `pull` exit with 125 for a session that has ended,
+because they have not done anything.
 
 ## Limits
 

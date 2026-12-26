@@ -112,11 +112,13 @@ fn session_process() {
         return;
     };
     let (server, script): (Server, String) = Server::background().expect("start");
+    let server = Arc::new(server);
     let user = User::current().expect("user");
     state::prepare(&state).expect("prepare");
     let (dir, _log) = SessionDir::create(&state, &user).expect("create");
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
-    let signals = Signals::start(runtime.handle(), &[&dir.socket, &dir.work]).expect("signals");
+    let signals = Signals::start(runtime.handle(), &[&dir.socket, &dir.work], Some(server.goodbye()));
+    let signals = signals.expect("signals");
     let about = About {
         name: dir.name.clone(),
         agent: "test".to_owned(),
@@ -133,6 +135,8 @@ fn session_process() {
     let exec = Exec {
         args: ["sh", "-c", &script].map(str::to_owned).to_vec(),
         user: format!("{}:{}", geteuid(), getegid()),
+        // An image can bring a lot.
+        env: [("LARGE".to_owned(), "x".repeat(100_000))].into(),
         ..Exec::default()
     };
     server.connect(&exec, Arc::new(|| UnixStream::connect(guest_socket())));
@@ -309,6 +313,17 @@ fn a_terminal_that_goes_away_during_the_start_ends_the_session() {
     assert_eq!(fs::read_dir(state::sockets(&setup.state)).expect("run").count(), 0);
 }
 
+#[test]
+fn a_session_can_be_stopped_while_it_starts() {
+    let setup = Setup::new("stop-early");
+    let mut pty = Pty::new(24, 80);
+    let mut run = setup.start(&mut pty, "never ready", "starting the VM");
+    assert_eq!(setup.session().stop().expect("stop"), Viewed::Ended(143));
+    pty.wait_for("<Ended(143)>");
+    assert!(run.wait().expect("wait").success());
+    assert!(setup.words().contains("ended by a signal"));
+}
+
 /// For example one behind a connection that hangs.
 #[test]
 fn a_terminal_that_takes_nothing_does_not_hold_up_the_agent() {
@@ -338,15 +353,21 @@ fn an_agent_that_takes_nothing_does_not_hold_up_the_terminal() {
     }
     pty.type_in(b"\x11");
     pty.wait_for("leave: the agent goes on");
-    pty.type_in(b"d");
-    pty.wait_for("<Left(None)>");
+    pty.forget();
+    pty.type_in(b"\x1b");
+    pty.wait_for("up");
+    pty.forget();
+    pty.type_in(b"\x11");
+    pty.wait_for("stop the agent");
+    pty.type_in(b"s");
+    pty.wait_for("<Ended(143)>");
     assert!(run.wait().expect("wait").success());
-    setup.wait_for_state(State::Detached);
 }
 
 #[test]
 fn programs_run_next_to_the_agent() {
-    let setup = Setup::new("exec");
+    // An address of a socket has only room for a short path.
+    let setup = Setup::new(&format!("exec{}", "-long".repeat(30)));
     let mut pty = Pty::new(24, 80);
     let mut run = setup.start(&mut pty, "echo up; sleep 60", "up");
     let session = setup.session();

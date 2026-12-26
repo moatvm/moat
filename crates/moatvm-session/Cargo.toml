@@ -19,7 +19,7 @@ moatvm-vm.workspace = true
 # Remembers what the agent's terminal shows. It has no unsafe code and depends only on unicode-width, which this crate
 # needs as well.
 avt = "0.21.0"
-# Only for the home directory of the user behind sudo.
+# The home directory of the user behind sudo, and going on as that user.
 nix = { version = "0.32.0", default-features = false, features = ["user"] }
 # Raw mode and size of the terminal, resource limits, process groups.
 rustix = { version = "1.1", features = ["event", "fs", "net", "process", "stdio", "termios"] }

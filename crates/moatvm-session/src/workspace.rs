@@ -73,6 +73,7 @@ const COLLECT: &str = include_str!("collect.sh");
 /// Packs what is new so far, while the agent goes on, and changes nothing in its workspace. Arguments: bundle, base
 /// commit, the most bytes the bundle may have. What it prints is for [`note`].
 const COLLECT_SO_FAR: &str = r#"set -eu
+find "$(dirname "$1")" -maxdepth 1 -name 'so-far-*' -mmin +60 -exec rm -f {} + || :
 if [ -n "$(git --no-optional-locks status --porcelain | head -n 1)" ]; then echo "pending yes"; fi
 new=$(git rev-list -n 1 HEAD "^$2")
 if [ -z "$new" ]; then exit 3; fi
@@ -314,8 +315,8 @@ impl Repository {
     }
 
     /// Takes the commits in `bundle` over as the branch `branch`. If there is one already it only moves forward; if that
-    /// is not possible, or if the user works on it, the commits get a branch `<branch>-2` and so on. `dir` is an empty directory of the user's. Returns
-    /// `None` if they are all in the base already.
+    /// is not possible, or if the user works on it, the commits get a branch `<branch>-2` and so on. `dir` is an empty
+    /// directory of the user's. Returns `None` if they are all in the base already.
     pub fn import(&self, bundle: &Path, dir: &Path, branch: &str) -> Result<Option<Imported>> {
         let failed = |e: String| Error::Workspace(format!("take over the result: {e}"));
         let quarantine = dir.join("quarantine");

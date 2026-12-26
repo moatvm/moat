@@ -100,7 +100,7 @@ pub struct Info {
     /// The commit the agent started from, and how the repository names its objects.
     pub base: String,
     pub object_format: String,
-    /// How programs run in the VM: the user, the environment, the directory.
+    /// How programs run in the VM: the user, the environment, the directory. Without arguments.
     pub exec: Exec,
 }
 
@@ -155,8 +155,9 @@ impl Message for Control {
     const KIND: Kind = Kind::Request;
 }
 
+/// Not a `Reply`, which holds too little for the environment in [`Info`].
 impl Message for Event {
-    const KIND: Kind = Kind::Reply;
+    const KIND: Kind = Kind::Request;
 }
 
 impl<T: Serialize + DeserializeOwned> Message for Start<T> {

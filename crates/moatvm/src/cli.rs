@@ -61,7 +61,7 @@ Environment:
 
 On a terminal the session goes on if you leave it (Ctrl-Q, then d) or close the window: moat attach shows it again.
 
-Starting a VM needs root: sudo --preserve-env=ANTHROPIC_API_KEY moat run claude
+Starting a VM needs root: sudo -E moat run claude
 ";
 
 const USAGE_LS: &str = "\

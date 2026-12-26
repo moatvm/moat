@@ -8,10 +8,13 @@ commits back as a branch. The crate [`moatvm-session`](../crates/moatvm-session)
 ```bash
 make dist                                                       # once: target/dist/bin/moat and all it needs
 export ANTHROPIC_API_KEY=…
-sudo --preserve-env=ANTHROPIC_API_KEY target/dist/bin/moat run claude
-sudo --preserve-env=ANTHROPIC_API_KEY target/dist/bin/moat run claude --policy npm,github-read -- \
+sudo -E target/dist/bin/moat run claude
+sudo -E target/dist/bin/moat run claude --policy npm,github-read -- \
   --dangerously-skip-permissions -p "Fix the failing tests"
 ```
+
+`sudo -E` passes the key on. **Do not use `sudo --preserve-env=ANTHROPIC_API_KEY`:** `sudo` writes the value of
+variables that are named there into the system's log.
 
 ## A session from start to end
 

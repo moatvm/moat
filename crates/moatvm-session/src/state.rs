@@ -2,6 +2,8 @@
 
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Read};
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -48,6 +50,24 @@ pub(crate) fn prepare(state: &Path) -> Result<()> {
 /// Where the sockets of the running sessions are, each under the name of its session.
 pub(crate) fn sockets(state: &Path) -> PathBuf {
     state.join("run")
+}
+
+/// Runs `run` with a path to the same socket that fits into an address, which holds about 100 bytes.
+#[cfg(target_os = "linux")]
+pub(crate) fn with_address<T>(socket: &Path, run: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
+    let (Some(dir), Some(name)) = (socket.parent(), socket.file_name()) else {
+        return run(socket);
+    };
+    if socket.as_os_str().len() <= 100 {
+        return run(socket);
+    }
+    let dir = File::open(dir)?;
+    run(&Path::new("/proc/self/fd").join(dir.as_raw_fd().to_string()).join(name))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn with_address<T>(socket: &Path, run: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
+    run(socket)
 }
 
 /// Makes a directory with exactly this mode, or gives it that mode. The umask can take away what the user needs: with
@@ -151,7 +171,11 @@ fn sweep(work: &Path, sockets: &Path) -> io::Result<()> {
     for entry in fs::read_dir(sockets)? {
         let entry = entry?;
         if !work.join(entry.file_name()).is_dir() {
-            fs::remove_file(entry.path())?;
+            match fs::remove_file(entry.path()) {
+                // A session that ends removes its own.
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
         }
     }
     Ok(())

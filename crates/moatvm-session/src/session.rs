@@ -146,7 +146,7 @@ impl Session {
             .enable_all()
             .build()
             .map_err(|e| Error::io("start the runtime", e))?;
-        let signals = Signals::start(runtime.handle(), &[&dir.socket, &dir.work])?;
+        let signals = Signals::start(runtime.handle(), &[&dir.socket, &dir.work], Some(server.goodbye()))?;
         let about = About {
             name: dir.name.clone(),
             agent: agent.name.to_owned(),

@@ -406,7 +406,16 @@ fn claude_code_is_left_and_shown_again() {
     assert!(text(&pulled).contains("not committed yet"), "{pulled:?}");
     let branch = project.sh("git for-each-ref --format='%(refname:short)' refs/heads/moat");
     assert_eq!(project.sh(&format!("git show {branch}:new")), "hello");
-    assert!(moat(&["attach"]).status.code() == Some(125), "without a terminal");
+    assert_eq!(moat(&["attach"]).status.code(), Some(125), "without a terminal");
+    // With sudo it is still the user who does it.
+    let mut again = Command::new(from_env("MOAT"));
+    let again = again.arg("pull").output().expect("moat");
+    assert!(
+        again.status.success() && text(&again).contains("as before"),
+        "{again:?}"
+    );
+    let cache = r#"cd ~/.cache/moat && ls && find . ! -user "$(id -u)""#;
+    assert_eq!(project.sh(cache), "", "nothing is left, and nothing is root's");
 
     let mut command = User::current().expect("user").command(from_env("MOAT"));
     command.arg("attach").env("MOAT_STATE_DIR", from_env("MOAT_STATE_DIR"));
@@ -428,6 +437,12 @@ fn claude_code_is_left_and_shown_again() {
         "{late:?}"
     );
     assert_eq!(project.sh(&format!("git show {branch}:more")), "more");
+    assert_eq!(late.status.code(), Some(0));
+    assert_eq!(
+        moat(&["exec", &branch, "--", "true"]).status.code(),
+        Some(125),
+        "nothing has run"
+    );
     assert_eq!(project.sh("find .git ! -user \"$(id -u)\""), "");
     assert_eq!(text(&moat(&["ls"])).lines().count(), 1);
     assert_clean();

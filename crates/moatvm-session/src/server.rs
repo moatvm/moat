@@ -4,6 +4,7 @@
 //! Whoever is let in can do what the user can do anyway: use the user's own session. This process may be root, so it
 //! takes no paths, no commands and no environment from there. See `docs/attach.md`.
 
+use std::collections::VecDeque;
 use std::fs::{self, File, Permissions};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
@@ -11,12 +12,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use moatvm_proto::frame::{self, Kind};
+use moatvm_proto::frame::{self, Kind, MAX_DATA};
 use moatvm_proto::host::{Dial, Event as Output, Guest};
 use moatvm_proto::{Exec, Exit, WinSize};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -26,17 +26,18 @@ use serde::de::DeserializeOwned;
 
 use crate::outbox::Outbox;
 use crate::screen::{Screen, clamp};
-use crate::signals::Signals;
+use crate::signals::{Goodbye, Signals};
 use crate::user::User;
 use crate::wire::{self, AnyOpen, Control, Event, Info, Op, Open, Start, State, VERSION};
-use crate::{Error, Result};
+use crate::{Error, Result, state};
 
 /// How long a terminal may take nothing before the agent goes on without it.
 const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 /// How long a new connection may take to say what it wants.
 const OPENING: Duration = Duration::from_secs(5);
-/// How many pieces of input wait for the agent. After that the terminal waits.
-const MAX_INPUT: usize = 16;
+/// How much input waits for an agent that does not read. It is more than somebody pastes, because after that nothing of
+/// the terminal is read any more, not even that the agent shall be stopped.
+const MAX_INPUT: usize = 4 << 20;
 /// How often somebody who waits to pass on input looks whether the terminal is still there.
 const INPUT_PAUSE: Timespec = Timespec {
     tv_sec: 0,
@@ -63,6 +64,8 @@ struct Shared {
     inner: Mutex<Inner>,
     started: Instant,
     connections: AtomicUsize,
+    /// Held while the guest is told the size of the terminal, so that the last thing it hears is the last size.
+    resizing: Mutex<()>,
 }
 
 type Resize = Arc<dyn Fn(WinSize) + Send + Sync>;
@@ -110,8 +113,50 @@ struct Terminal {
     screen: Screen,
     /// The connection to the terminal it is shown on.
     attached: Option<Arc<Outbox>>,
-    input: SyncSender<Vec<u8>>,
+    input: Arc<Input>,
     resize: Resize,
+}
+
+/// What was typed and waits for the agent.
+#[derive(Default)]
+struct Input {
+    /// And whether the agent has ended.
+    queue: Mutex<(VecDeque<u8>, bool)>,
+    changed: Condvar,
+}
+
+impl Input {
+    fn lock(&self) -> MutexGuard<'_, (VecDeque<u8>, bool)> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Returns false if there is no room.
+    fn push(&self, bytes: &[u8]) -> bool {
+        let (queue, _) = &mut *self.lock();
+        if queue.len() >= MAX_INPUT {
+            return false;
+        }
+        queue.extend(bytes);
+        self.changed.notify_all();
+        true
+    }
+
+    /// Waits for something. Returns `None` when the agent has ended.
+    fn next(&self) -> Option<Vec<u8>> {
+        let waiting = |(queue, ended): &mut (VecDeque<u8>, bool)| queue.is_empty() && !*ended;
+        let mut state = self
+            .changed
+            .wait_while(self.lock(), waiting)
+            .unwrap_or_else(PoisonError::into_inner);
+        let (queue, ended) = &mut *state;
+        let some = queue.len().min(MAX_DATA);
+        (!*ended).then(|| queue.drain(..some).collect())
+    }
+
+    fn end(&self) {
+        self.lock().1 = true;
+        self.changed.notify_all();
+    }
 }
 
 impl Server {
@@ -162,6 +207,7 @@ impl Server {
                 }),
                 started: Instant::now(),
                 connections: AtomicUsize::new(0),
+                resizing: Mutex::new(()),
             }),
             background,
             listener: Mutex::new(None),
@@ -187,7 +233,7 @@ impl Server {
         drop(inner);
 
         // Only root, or whoever this process is, can put something in this directory, so the path is what it seems.
-        let listener = UnixListener::bind(path).map_err(failed)?;
+        let listener = state::with_address(path, |path| UnixListener::bind(path)).map_err(failed)?;
         fs::set_permissions(path, Permissions::from_mode(0o600)).map_err(failed)?;
         user.give(path).map_err(failed)?;
         let (wake, woken) = UnixStream::pair().map_err(failed)?;
@@ -204,7 +250,11 @@ impl Server {
     /// The VM can be used from now on, with programs that run as `exec` does.
     pub(crate) fn connect(&self, exec: &Exec, connect: Connect) {
         let mut inner = self.shared.lock();
-        inner.session.exec = exec.clone();
+        // The arguments are the agent's, and can be long.
+        inner.session.exec = Exec {
+            args: Vec::new(),
+            ..exec.clone()
+        };
         inner.connect = Some(connect);
     }
 
@@ -259,9 +309,10 @@ impl Server {
         let (id, mut output, mut stdin) = (process.id, process.output, process.stdin);
         signals.watch(Arc::clone(guest), id, output.closer().map_err(failed)?);
 
-        let (input, typed) = sync_channel::<Vec<u8>>(MAX_INPUT);
+        let input = Arc::new(Input::default());
+        let typed = Arc::clone(&input);
         // It can hang in there while the agent does not read, until the connection is closed.
-        let writer = thread::spawn(move || typed.iter().all(|bytes| stdin.write_all(&bytes).is_ok()));
+        let writer = thread::spawn(move || while typed.next().is_some_and(|bytes| stdin.write_all(&bytes).is_ok()) {});
         let resize: Resize = {
             let guest = Arc::clone(guest);
             Arc::new(move |size| {
@@ -271,8 +322,8 @@ impl Server {
         self.shared.begin(Terminal {
             screen: Screen::new(size),
             attached: None,
-            input,
-            resize: Arc::clone(&resize),
+            input: Arc::clone(&input),
+            resize,
         });
 
         let result = loop {
@@ -289,9 +340,19 @@ impl Server {
         };
         signals.unwatch();
         self.shared.end();
-        drop((output, resize));
+        input.end();
+        drop(output);
         let _ = writer.join();
         result
+    }
+
+    /// For [`Signals`]: what to do if a signal ends the whole session.
+    pub(crate) fn goodbye(self: &Arc<Self>) -> Goodbye {
+        let server = Arc::clone(self);
+        Box::new(move |code| {
+            server.say("the session was ended by a signal");
+            server.end(code);
+        })
     }
 
     /// The session is over: tells everybody who is connected the exit code, and lets nobody in any more.
@@ -330,7 +391,6 @@ impl Shared {
         // It can have changed since the agent was started.
         let size = inner.size;
         let changed = terminal.screen.size() != size;
-        let resize = Arc::clone(&terminal.resize);
         terminal.screen.resize(size);
         if let Some(outbox) = inner.first.take() {
             terminal.show_on(outbox, &inner.session.name);
@@ -338,8 +398,27 @@ impl Shared {
         inner.terminal = Some(terminal);
         drop(inner);
         if changed {
-            resize(size);
+            self.tell_size(false);
         }
+    }
+
+    /// Tells the guest the size of the terminal. With `again` the agent notices it even if it is the same, and draws
+    /// everything.
+    fn tell_size(&self, again: bool) {
+        let _one = self.resizing.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some((resize, size)) = self
+            .lock()
+            .terminal
+            .as_ref()
+            .map(|terminal| (Arc::clone(&terminal.resize), terminal.screen.size()))
+        else {
+            return;
+        };
+        if again {
+            let rows = size.rows.saturating_sub(1).max(1);
+            resize(WinSize { rows, ..size });
+        }
+        resize(size);
     }
 
     /// The agent has ended.
@@ -361,7 +440,7 @@ impl Shared {
 
     /// Output of the agent.
     fn show(&self, bytes: &[u8]) {
-        let (outbox, repaint) = {
+        let (outbox, followed) = {
             let mut inner = self.lock();
             let Some(terminal) = &mut inner.terminal else { return };
             let mut out = Vec::new();
@@ -370,16 +449,10 @@ impl Shared {
             if let Some(outbox) = &outbox {
                 outbox.push_data(&out);
             }
-            let repaint = (!followed).then(|| (Arc::clone(&terminal.resize), terminal.screen.size()));
-            (outbox, repaint)
+            (outbox, followed)
         };
-        if let Some((resize, size)) = repaint {
-            // The agent draws everything again when the size changes.
-            resize(WinSize {
-                rows: size.rows.saturating_sub(1).max(1),
-                ..size
-            });
-            resize(size);
+        if !followed {
+            self.tell_size(true);
         }
         // Without the lock: the terminal can still be attached somewhere else meanwhile.
         if let Some(outbox) = outbox {
@@ -532,9 +605,8 @@ impl Shared {
         }
         terminal.screen.resize(size);
         terminal.show_on(Arc::clone(outbox), &session.name);
-        let resize = Arc::clone(&terminal.resize);
         drop(inner);
-        resize(size);
+        self.tell_size(false);
     }
 
     /// From now on this connection gets to know what the session says.
@@ -552,7 +624,7 @@ impl Shared {
     fn listen_to(&self, outbox: &Arc<Outbox>) {
         while let Ok(Some(frame)) = frame::read(outbox.stream()) {
             match frame.kind {
-                Kind::Data => self.type_in(outbox, frame.payload),
+                Kind::Data => self.type_in(outbox, &frame.payload),
                 Kind::Request => match frame::decode(&frame) {
                     Ok(control) => self.control(outbox, control),
                     Err(_) => break,
@@ -594,9 +666,8 @@ impl Shared {
         match control {
             Control::Resize { size } => {
                 terminal.screen.resize(size);
-                let (resize, size) = (Arc::clone(&terminal.resize), terminal.screen.size());
                 drop(inner);
-                resize(size);
+                self.tell_size(false);
             }
             Control::Redraw => {
                 outbox.push(wire::encode(&Event::Redraw));
@@ -608,19 +679,16 @@ impl Shared {
         }
     }
 
-    /// What was typed goes to the agent. This waits while the agent does not read, but not if the terminal goes away.
-    fn type_in(&self, outbox: &Arc<Outbox>, mut bytes: Vec<u8>) {
+    /// What was typed goes to the agent. This waits while there is no room, but not if the terminal goes away.
+    fn type_in(&self, outbox: &Arc<Outbox>, bytes: &[u8]) {
         loop {
             let input = match &self.lock().terminal {
-                Some(terminal) if terminal.is_on(outbox) => terminal.input.clone(),
+                Some(terminal) if terminal.is_on(outbox) => Arc::clone(&terminal.input),
                 _ => return,
             };
-            bytes = match input.try_send(bytes) {
-                Err(TrySendError::Full(bytes)) => bytes,
-                _ => return,
-            };
-            // Without the sender the thread that writes the input could not end.
-            drop(input);
+            if input.push(bytes) {
+                return;
+            }
             let stream = outbox.stream().as_fd();
             // Only that the other side has closed is reported without being asked for.
             let mut gone = [PollFd::new(&stream, PollFlags::empty())];

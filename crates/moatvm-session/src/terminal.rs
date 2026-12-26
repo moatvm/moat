@@ -250,7 +250,7 @@ mod tests {
         });
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let grace = Duration::from_millis(200);
-        let signals = Signals::start_with(runtime.handle(), &[], (grace, grace)).expect("signals");
+        let signals = Signals::start_with(runtime.handle(), &[], None, (grace, grace)).expect("signals");
         thread::spawn(|| {
             thread::sleep(Duration::from_millis(100));
             kill_process(getpid(), Signal::TERM).expect("signal");
@@ -290,7 +290,7 @@ mod pty_tests {
             return;
         }
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let signals = Signals::start(runtime.handle(), &[]).expect("signals");
+        let signals = Signals::start(runtime.handle(), &[], None).expect("signals");
         let exec = Exec {
             args: ["sh", "-c", SCRIPT].map(str::to_owned).to_vec(),
             user: format!("{}:{}", geteuid(), getegid()),

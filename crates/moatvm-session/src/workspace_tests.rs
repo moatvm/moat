@@ -179,6 +179,8 @@ fn commits_come_back_while_the_agent_works() {
         let imported = collected.any.then(|| setup.import().expect("import").expect("commits"));
         (imported, collected.left_behind)
     };
+    // Left behind by a pull that was killed.
+    setup.in_guest("touch -t 202001010000 ../transfer/so-far-1.bundle");
     assert_eq!(pull(), (None, Vec::new()));
 
     setup.in_guest(

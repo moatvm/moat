@@ -1,6 +1,8 @@
 //! The person at this machine, who owns the repository. Moat runs as root in phase 1; what it does with the user's
 //! files it does as the user.
 
+#[cfg(target_os = "linux")]
+use std::ffi::CString;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -12,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use moatvm_proto::printable;
 use nix::unistd::Uid;
+#[cfg(target_os = "linux")]
+use nix::unistd::{Gid, initgroups, setgid, setgroups, setuid};
 use rustix::process::{Pid, Signal, kill_process_group};
 
 use crate::Error;
@@ -40,6 +44,17 @@ impl User {
         Ok(Self {
             switch_to,
             home: entry.map_or_else(|| PathBuf::from("/"), |entry| entry.dir),
+        })
+    }
+
+    /// Gives up root for good if this process has it only on behalf of the user.
+    pub fn without_root(self) -> Result<Self, Error> {
+        if let Some((uid, gid)) = self.switch_to {
+            become_user(uid, gid).map_err(|e| Error::io("go on without root", e.into()))?;
+        }
+        Ok(Self {
+            switch_to: None,
+            ..self
         })
     }
 
@@ -96,6 +111,24 @@ impl User {
         fs::DirBuilder::new().mode(0o700).create(path)?;
         self.give(path)
     }
+}
+
+#[cfg(target_os = "linux")]
+fn become_user(uid: u32, gid: u32) -> nix::Result<()> {
+    let (uid, gid) = (Uid::from_raw(uid), Gid::from_raw(gid));
+    let entry = nix::unistd::User::from_uid(uid)?;
+    match entry.and_then(|entry| CString::new(entry.name).ok()) {
+        Some(name) => initgroups(&name, gid)?,
+        None => setgroups(&[])?,
+    }
+    setgid(gid)?;
+    setuid(uid)
+}
+
+/// There are no sessions on other systems so far.
+#[cfg(not(target_os = "linux"))]
+fn become_user(_: u32, _: u32) -> nix::Result<()> {
+    Err(nix::errno::Errno::ENOTSUP)
 }
 
 /// Runs a program and returns what it printed. After `limit` it is killed, with everything it started.
@@ -189,5 +222,40 @@ mod tests {
         assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
         let env = output(&mut sh("env"), Duration::from_secs(20)).expect("env");
         assert!(!env.contains("CARGO_MANIFEST_DIR"), "{env}");
+    }
+
+    /// Runs in a process of its own, because it is for good.
+    #[test]
+    #[ignore = "not a test, but a process for one"]
+    #[cfg(target_os = "linux")]
+    fn without_root_process() {
+        if std::env::var_os("SUDO_UID").is_none() {
+            return;
+        }
+        let user = User::current().expect("user").without_root().expect("without root");
+        assert_eq!((user.uid(), user.switch_to), (65534, None));
+        assert!(File::open("/proc/1/environ").is_err());
+        assert!(nix::unistd::setuid(Uid::from_raw(0)).is_err(), "there is no way back");
+        let groups = output(user.command("id").arg("-G"), Duration::from_secs(20));
+        println!("<{groups:?}>");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn root_is_given_up() {
+        if !Uid::effective().is_root() {
+            return;
+        }
+        let mut process = Command::new(std::env::current_exe().expect("this program"));
+        process
+            .args([
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "user::tests::without_root_process",
+            ])
+            .envs([("SUDO_UID", "65534"), ("SUDO_GID", "65534")]);
+        let said = output(&mut process, Duration::from_secs(20)).expect("run");
+        assert!(said.contains(r#"<Ok("65534\n")>"#), "{said}");
     }
 }

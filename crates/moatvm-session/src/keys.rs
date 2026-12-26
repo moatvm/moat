@@ -23,7 +23,8 @@ impl Default for Key {
 impl FromStr for Key {
     type Err = String;
 
-    /// `ctrl-q`, `ctrl-]` and so on, or `none`.
+    /// `ctrl-q`, `ctrl-]` and so on, or `none`. Not `^` and `_`: many keyboards have them behind Shift, and then the
+    /// newer ways of sending keys name another key.
     fn from_str(text: &str) -> Result<Self, String> {
         let text = text.to_ascii_lowercase();
         if text == "none" {
@@ -32,7 +33,7 @@ impl FromStr for Key {
         match text.strip_prefix("ctrl-").map(str::as_bytes) {
             // Terminals send Tab, Enter and Escape for these.
             Some([b'i' | b'j' | b'm' | b'[']) => Err(format!("{text} is the same as another key in most terminals")),
-            Some(&[key @ (b'a'..=b'z' | b'\\' | b']' | b'^' | b'_')]) => Ok(Self(Some(key))),
+            Some(&[key @ (b'a'..=b'z' | b'\\' | b']')]) => Ok(Self(Some(key))),
             _ => Err(format!("'{text}' is not a key such as ctrl-q, or none")),
         }
     }
@@ -60,6 +61,8 @@ pub(crate) struct Keys {
     key: Key,
     /// The start of a sequence.
     pending: Vec<u8>,
+    /// The last bytes, whether they were held back or not.
+    last: [u8; PASTE.len()],
     /// In a pasted text everything is text.
     pasting: bool,
 }
@@ -78,6 +81,7 @@ impl Keys {
         Self {
             key,
             pending: Vec::new(),
+            last: [0; PASTE.len()],
             pasting: false,
         }
     }
@@ -86,6 +90,14 @@ impl Keys {
     /// dropped then. It was not typed as an answer to what the key does.
     pub fn read(&mut self, input: &[u8], out: &mut Vec<u8>) -> bool {
         for &byte in input {
+            self.last.rotate_left(1);
+            self.last[PASTE.len() - 1] = byte;
+            // Also when it has come in pieces, and the first of them was passed on already.
+            match self.last.as_slice() {
+                PASTE => self.pasting = true,
+                PASTE_END => self.pasting = false,
+                _ => {}
+            }
             if self.pending.is_empty() {
                 match byte {
                     0x1b => self.pending.push(byte),
@@ -128,11 +140,6 @@ impl Keys {
 
     /// Passes on what is held back.
     pub fn flush(&mut self, out: &mut Vec<u8>) {
-        match self.pending.as_slice() {
-            PASTE => self.pasting = true,
-            PASTE_END => self.pasting = false,
-            _ => {}
-        }
         out.append(&mut self.pending);
     }
 
@@ -243,6 +250,22 @@ mod tests {
         assert_eq!(read("none", "\x11\x1b[113;5u"), "\x11\x1b[113;5u");
     }
 
+    /// On a slow connection a marker can come in pieces, and what waits is passed on after a while.
+    #[test]
+    fn the_ends_of_a_pasted_text_are_found_in_pieces() {
+        for cut in 1..PASTE.len() {
+            let (mut keys, mut out) = (Keys::new(Key::default()), Vec::new());
+            for marker in [PASTE, PASTE_END] {
+                for part in [&marker[..cut], &marker[cut..]] {
+                    assert!(!keys.read(part, &mut out));
+                    keys.flush(&mut out);
+                }
+                assert_eq!(keys.read(b"\x11", &mut out), marker == PASTE_END, "cut at {cut}");
+            }
+            assert_eq!(out, [PASTE, b"\x11", PASTE_END].concat());
+        }
+    }
+
     #[test]
     fn keys_have_names() {
         for (name, shown) in [("ctrl-q", "Ctrl-Q"), ("CTRL-\\", "Ctrl-\\"), ("none", "no key")] {
@@ -250,7 +273,7 @@ mod tests {
         }
         assert_eq!("ctrl-q".parse(), Ok(Key::default()));
         for name in [
-            "", "q", "ctrl-", "ctrl-qq", "ctrl-ä", "ctrl-1", "ctrl-m", "ctrl-[", "alt-q",
+            "", "q", "ctrl-", "ctrl-qq", "ctrl-ä", "ctrl-1", "ctrl-m", "ctrl-[", "ctrl-_", "ctrl-^", "alt-q",
         ] {
             assert!(name.parse::<Key>().is_err(), "{name:?}");
         }

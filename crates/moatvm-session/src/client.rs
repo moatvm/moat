@@ -29,9 +29,10 @@ const ANSWER: Duration = Duration::from_secs(15);
 /// The shell for `moat exec` without a command.
 const SHELL: &str = "if command -v bash >/dev/null; then exec bash; else exec sh; fi";
 
-/// A directory of the user's for the result of [`Running::pull`].
-const MAKE_DIR: &str =
-    r#"umask 077; dir="${HOME:-/}/.cache/moat"; mkdir -p "$dir" && exec mktemp -d "$dir/pull.XXXXXX""#;
+/// Makes a directory of the user's for the result of [`Running::pull`]. Old ones are from pulls that were killed.
+const MAKE_DIR: &str = r#"umask 077; dir="${HOME:-/}/.cache/moat"; mkdir -p "$dir" || exit
+find "$dir" -maxdepth 1 -name 'pull.*' -mmin +1440 -exec rm -rf {} + || :
+exec mktemp -d "$dir/pull.XXXXXX""#;
 
 /// Starts a session process with `command`, tells it what to do and shows it until the session is over or the user
 /// leaves. The process takes all this with [`crate::Server::background`].
@@ -146,9 +147,13 @@ impl Running {
     /// A session process that was killed leaves its socket behind.
     fn is_alive(&self) -> bool {
         !matches!(
-            UnixStream::connect(&self.socket).map_err(|e| e.kind()),
+            self.connect().map_err(|e| e.kind()),
             Err(io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound)
         )
+    }
+
+    fn connect(&self) -> io::Result<UnixStream> {
+        state::with_address(&self.socket, |path| UnixStream::connect(path))
     }
 
     fn error(&self, what: impl std::fmt::Display) -> Error {
@@ -156,7 +161,7 @@ impl Running {
     }
 
     pub(crate) fn open(&self, op: Op) -> Result<UnixStream> {
-        let stream = UnixStream::connect(&self.socket).map_err(|e| self.error(e))?;
+        let stream = self.connect().map_err(|e| self.error(e))?;
         stream.set_read_timeout(Some(ANSWER)).map_err(|e| self.error(e))?;
         frame::send(&stream, &Open { version: VERSION, op }).map_err(|e| self.error(e))?;
         Ok(stream)
@@ -218,12 +223,8 @@ impl Running {
             exec.tty = Some(terminal::size());
             exec.env.extend(terminal::environment());
         }
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .map_err(|e| Error::io("start the runtime", e))?;
-        let signals = Signals::start(runtime.handle(), &[])?;
+        let runtime = runtime()?;
+        let signals = Signals::start(runtime.handle(), &[], None)?;
         terminal::attach(&Arc::new(Guest::new(self.clone())), &exec, &signals)
     }
 
@@ -235,10 +236,21 @@ impl Running {
         let dir = user::output(user.command("sh").args(["-c", MAKE_DIR]), ANSWER)
             .map_err(|e| Error::Workspace(format!("make a directory for the result: {e}")))?;
         let dir = Path::new(dir.trim_end_matches('\n'));
+        // A signal ends this at once, but the result can be large.
+        let runtime = runtime()?;
+        let signals = Signals::start(runtime.handle(), &[dir], None)?;
         let result = pull(&Guest::new(self.clone()), &info.exec, &repository, dir, &self.name);
         workspace::remove(dir);
+        drop(signals);
         result
     }
+}
+
+/// For [`Signals`].
+fn runtime() -> Result<tokio::runtime::Runtime> {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    let runtime = builder.worker_threads(1).enable_all().build();
+    runtime.map_err(|e| Error::io("start the runtime", e))
 }
 
 fn pull<D: Dial>(
@@ -260,4 +272,26 @@ fn pull<D: Dial>(
         None
     };
     Ok((imported, collected.left_behind))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_killed_pull_left_is_removed_later() {
+        let home = std::env::temp_dir().join(format!("moat-pull-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let user = User::current().expect("user").with_home(&home);
+        fs::create_dir(&home).expect("mkdir");
+        user.give(&home).expect("chown");
+        let script = "cd ~ && mkdir -p .cache/moat/pull.old .cache/moat/pull.new && touch .cache/moat/pull.old/x && \
+                      touch -t 202001010000 .cache/moat/pull.old";
+        user::output(user.command("sh").args(["-c", script]), ANSWER).expect("prepare");
+        let made = user::output(user.command("sh").args(["-c", MAKE_DIR]), ANSWER).expect("make");
+        assert!(Path::new(made.trim_end()).is_dir(), "{made}");
+        let old = home.join(".cache/moat/pull.old");
+        assert!(!old.exists() && home.join(".cache/moat/pull.new").exists());
+        fs::remove_dir_all(&home).expect("clean up");
+    }
 }

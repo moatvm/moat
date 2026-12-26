@@ -216,7 +216,7 @@ fn access(subscription: bool, key: Option<String>) -> Result<Access, Error> {
         Some(key) => Ok(Access::ApiKey(key)),
         None => Err(Error::Invalid(
             "ANTHROPIC_API_KEY is not set. With sudo it has to be passed on: \
-             sudo --preserve-env=ANTHROPIC_API_KEY moat run claude\n\
+             sudo -E moat run claude\n\
              Or sign in to your Claude subscription inside the VM with --subscription"
                 .to_owned(),
         )),
@@ -235,10 +235,7 @@ mod tests {
         assert_eq!(access(true, None).ok(), Some(Access::Subscription));
         for missing in [None, Some(String::new())] {
             let err = access(false, missing).expect_err("no key").to_string();
-            assert!(
-                err.contains("--preserve-env") && err.contains("--subscription"),
-                "{err}"
-            );
+            assert!(err.contains("sudo -E") && err.contains("--subscription"), "{err}");
         }
     }
 

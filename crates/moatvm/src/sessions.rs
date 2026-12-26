@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use moatvm_session::client::{self, Found, Running};
 use moatvm_session::{Error, Info, Key, User, Viewed, printable};
 
-use crate::cli::EXIT_OK;
+use crate::cli::{EXIT_MOAT, EXIT_OK};
 use crate::run::{describe, state};
 
 /// The variable with the key that opens the menu.
@@ -28,9 +28,14 @@ pub fn key() -> Result<Key, Error> {
     }
 }
 
+/// Who uses the sessions. With `sudo` these commands go on without root: they work with files that belong to the user.
+fn user() -> Result<User, Error> {
+    User::current()?.without_root()
+}
+
 /// `moat ls`: a line for each session.
 pub fn list(out: &mut dyn Write) -> Result<u8, Error> {
-    let sessions = client::sessions(&state()?, &User::current()?);
+    let sessions = client::sessions(&state()?, &user()?);
     let rows: Vec<_> = sessions
         .iter()
         .map(|session| row(&session.name, session.info()))
@@ -90,30 +95,32 @@ fn duration(seconds: u64) -> String {
 /// `moat attach`
 pub fn attach(name: Option<&str>) -> Result<u8, Error> {
     let key = key()?;
-    with_session(name, |session| session.attach(key).map(Viewed::code))
+    with_session(name, EXIT_OK, |session, _| session.attach(key).map(Viewed::code))
 }
 
 /// `moat stop`
 pub fn stop(name: Option<&str>) -> Result<u8, Error> {
-    with_session(name, |session| {
+    with_session(name, EXIT_OK, |session, _| {
         say(&format!("stopping session {}", session.name));
         Ok(match session.stop()? {
+            // Its work may not have come back.
+            Viewed::Ended(EXIT_MOAT) => EXIT_MOAT,
             // The code is that of the agent, which was told to end.
             Viewed::Ended(_) => EXIT_OK,
-            left => left.code(),
+            left @ Viewed::Left(_) => left.code(),
         })
     })
 }
 
 /// `moat exec`
 pub fn exec(name: Option<&str>, args: Vec<String>) -> Result<u8, Error> {
-    with_session(name, |session| Ok(session.exec(args)?.code))
+    with_session(name, EXIT_MOAT, |session, _| Ok(session.exec(args)?.code))
 }
 
 /// `moat pull`
 pub fn pull(name: Option<&str>) -> Result<u8, Error> {
-    with_session(name, |session| {
-        let (result, notes) = session.pull(&User::current()?)?;
+    with_session(name, EXIT_MOAT, |session, user| {
+        let (result, notes) = session.pull(user)?;
         match result {
             Some(result) => say(&describe(&result)),
             None => say("the agent has not committed anything yet"),
@@ -126,14 +133,19 @@ pub fn pull(name: Option<&str>) -> Result<u8, Error> {
 }
 
 /// Does something with a session that runs. Of one that has ended it shows what it said last: that is what has become of
-/// the work.
-fn with_session(name: Option<&str>, run: impl FnOnce(Running) -> Result<u8, Error>) -> Result<u8, Error> {
-    match client::find(&state()?, &User::current()?, name)? {
-        Found::Running(session) => run(session),
+/// the work. `ended` is the exit code then.
+fn with_session(
+    name: Option<&str>,
+    ended: u8,
+    run: impl FnOnce(Running, &User) -> Result<u8, Error>,
+) -> Result<u8, Error> {
+    let user = user()?;
+    match client::find(&state()?, &user, name)? {
+        Found::Running(session) => run(session, &user),
         Found::Ended { name, words } => {
             say(&format!("session {name} has ended. It said:"));
             say(&words);
-            Ok(EXIT_OK)
+            Ok(ended)
         }
     }
 }

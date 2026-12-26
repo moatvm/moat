@@ -31,10 +31,14 @@ pub(crate) struct Signals {
     thread: Option<JoinHandle<()>>,
 }
 
+pub(crate) type Goodbye = Box<dyn Fn(u8) + Send + Sync>;
+
 struct Shared {
     phase: Mutex<Phase>,
     /// What has to be removed if this process ends at once. The VM's watchdog takes care of the rest.
     cleanup: Vec<PathBuf>,
+    /// Called with the exit code before that.
+    goodbye: Option<Goodbye>,
     /// [`GRACE`] and [`LAST_GRACE`], except in tests.
     graces: (Duration, Duration),
     /// Whether the connection to the agent was closed because the guest did not say that it has ended.
@@ -59,11 +63,17 @@ enum Action {
 }
 
 impl Signals {
-    pub fn start(runtime: &Handle, cleanup: &[&Path]) -> Result<Self> {
-        Self::start_with(runtime, cleanup, (GRACE, LAST_GRACE))
+    /// If a signal ends this process at once, `cleanup` is removed and `goodbye` called before.
+    pub fn start(runtime: &Handle, cleanup: &[&Path], goodbye: Option<Goodbye>) -> Result<Self> {
+        Self::start_with(runtime, cleanup, goodbye, (GRACE, LAST_GRACE))
     }
 
-    pub(crate) fn start_with(runtime: &Handle, cleanup: &[&Path], graces: (Duration, Duration)) -> Result<Self> {
+    pub(crate) fn start_with(
+        runtime: &Handle,
+        cleanup: &[&Path],
+        goodbye: Option<Goodbye>,
+        graces: (Duration, Duration),
+    ) -> Result<Self> {
         let _context = runtime.enter();
         let on = |kind| signal(kind).map_err(|e| Error::io("receive signals", e));
         let (interrupt, terminate, hangup, resize) = (
@@ -75,6 +85,7 @@ impl Signals {
         let shared = Arc::new(Shared {
             phase: Mutex::new(Phase::Starting),
             cleanup: cleanup.iter().map(|&path| path.to_owned()).collect(),
+            goodbye,
             graces,
             gave_up: AtomicBool::new(false),
         });
@@ -188,6 +199,10 @@ impl Shared {
         for path in &self.cleanup {
             workspace::remove(path);
         }
-        std::process::exit(128 + i32::from(number));
+        let code = 128 + number;
+        if let Some(goodbye) = &self.goodbye {
+            goodbye(code);
+        }
+        std::process::exit(i32::from(code));
     }
 }
