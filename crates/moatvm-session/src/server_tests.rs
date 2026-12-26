@@ -279,7 +279,9 @@ fn a_session_outlives_the_command_that_started_it() {
         Err(e) => panic!("{e}"),
         Ok(Found::Running(_)) => panic!("it has ended"),
         Ok(Found::Ended { name, words }) => {
-            assert_eq!(words, setup.words());
+            // The process of a test still writes there when the session is over.
+            assert!(words.contains("1 commit on the branch\n"), "{words}");
+            assert!(setup.words().starts_with(&words));
             name
         }
     };
@@ -430,7 +432,7 @@ fn only_the_user_gets_in_and_nonsense_does_no_harm() {
     if geteuid().is_root() {
         fs::set_permissions(&path, Permissions::from_mode(0o666)).expect("chmod");
         let connected = Command::new("python3")
-            .args(["-c", "import socket, sys\ns = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.send(sys.stdin.buffer.read())\ntry: print(len(s.recv(100)))\nexcept ConnectionError: print(0)"])
+            .args(["-c", "import socket, sys\ns = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])\ntry: s.send(sys.stdin.buffer.read()); print(len(s.recv(100)))\nexcept ConnectionError: print(0)"])
             .arg(&path)
             .stdin({
                 let (mut writer, reader) = UnixStream::pair().expect("pair");
