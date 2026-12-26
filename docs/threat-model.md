@@ -68,7 +68,7 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | 11 | Drive the user's terminal | escape sequences in the agent's output that set the clipboard, type into the shell, print or leave the terminal in a state of their own; a guest that never ends | output to a terminal goes through a [filter](run.md#terminal) that lets only drawing through, and modes only if the reset at the end undoes them; after SIGTERM the host waits a limited time; what a terminal is shown [when the user comes back](attach.md#the-screen) has passed the same filter |
 | 12 | Get at the session of another user | a program of another user on the host connects to the socket of a session, or puts one in its place | the socket is in a directory that only the user can enter, and the kernel says who connects; the session process takes [no path, command or environment](attach.md#the-socket) from there |
 | 13 | Become root on the host | somebody has taken over the session process through a bug in a parser, or a program of the user talks to the service that makes the VMs | the session process has only the user's rights; [`moat-vmd`](vmd.md#attacks) takes numbers within limits and an open file, no path, command or bytes of a guest, runs only what is root's, and is in a sandbox of systemd's |
-| 14 | Get a yes the user did not mean | a drawn copy of Moat's menu, a question that comes up while the user types, a request that is swapped before the answer, so many questions that the user gives in | an answer counts only [behind the Moat key](ask.md#against-a-hostile-agent), after the question has been on the screen for a moment, and for the request it was shown with; one question per destination, few at a time, and one key that ends them; nothing leaves before the answer, no DNS query either |
+| 14 | Get a yes the user did not mean | a drawn copy of Moat's menu, a question that comes up while the user types, a request that is swapped before the answer, so many questions that the user gives in | an answer counts only [behind the Moat key](ask.md#against-a-hostile-agent), after all of the question has been on the screen for a moment (a terminal that is too small takes no yes), and for the request it was shown with; one question per destination, few at a time, and one key that ends them; nothing leaves before the answer, no DNS query either |
 
 Every denial is written to the session log together with every connection and every DNS lookup, so that an attempt
 is visible afterwards.
@@ -110,8 +110,9 @@ What Moat does not protect against, by design:
   there are no path rules and no check of the `Host` header for them. Pass-through is off unless the policy names the
   host, and it is marked in the log.
 - **An allowed channel is still a channel.** Rules, presets and upload limits bound what can leave through a
-  destination the policy allows; they do not make it zero, and there are no upload limits unless the user sets them. A rule the user adds, or a connection they approve in
-  `ask` mode, is theirs to judge.
+  destination the policy allows; they do not make it zero. There are no upload limits unless the user sets them, and a
+  `default` one does not hold for the presets of model APIs, which need one by their name. A rule the user adds, or a
+  connection they approve in `ask` mode, is theirs to judge.
 - **Side channels** between the VM and the host (timing, CPU caches) are not addressed beyond what the hypervisor
   does.
 - **A compromised host** is out of scope: Moat protects the host from the agent, not the agent's work from the host.

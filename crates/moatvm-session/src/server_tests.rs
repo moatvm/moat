@@ -615,12 +615,23 @@ fn a_question_waits_for_whoever_comes_back() {
     assert!(run.wait().expect("wait").success());
     assert_eq!(setup.session().info().expect("info").questions, 1);
 
-    let mut second = Pty::new(40, 100);
+    // This terminal is too small for the question.
+    let mut second = Pty::new(12, 100);
     let mut attach = setup.on(&second, ATTACH, "");
     second.wait_for(TITLE);
     second.type_in(b"\x11");
+    second.wait_for("To say yes, make the terminal larger");
     second.wait_for("ask nothing more");
     read();
+    second.type_in(b"y");
+    read();
+    assert_eq!(setup.session().info().expect("info").questions, 1);
+    // All of it is there only now, so it has to be read first.
+    second.resize(40, 100, &attach);
+    second.wait_for("yes, for this session");
+    second.type_in(b"y");
+    read();
+    assert_eq!(setup.session().info().expect("info").questions, 1);
     second.type_in(b"x");
     second.wait_for("<GET /one 403>");
     second.type_in(b"4");

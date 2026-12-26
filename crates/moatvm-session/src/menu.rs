@@ -53,7 +53,8 @@ struct Room {
 /// ASCII, see [`Question`].
 ///
 /// The agent chooses how long the URL and the host are, and must not push the question out of the terminal with them. So
-/// the URL gets the room that everything else leaves, and if that is not enough, there is no yes.
+/// the URL gets the room that everything else leaves, and if that is not enough for its host and a bit of its path, there
+/// is no yes.
 pub(crate) fn draw(session: &str, key: Key, questions: &[Question], size: WinSize) -> Menu {
     let (rows, cols) = (usize::from(size.rows), usize::from(size.cols).max(1));
     let lay_out = |url, yes| {
@@ -71,8 +72,13 @@ pub(crate) fn draw(session: &str, key: Key, questions: &[Question], size: WinSiz
     let room = target.div_ceil(cols).saturating_sub(too_many).max(1) * cols;
     let longest = cut(question.url.len().saturating_add(question.hidden)).len();
     let url = room.saturating_sub(before + longest);
+    let host = question.url.find("://").map_or(0, |at| at + "://".len());
+    let path = question.url[host..]
+        .find('/')
+        .map_or(question.url.len(), |at| host + at);
+    let least = question.url.len().min(path + LEAST_PATH);
     match lay_out(url, true) {
-        (menu, 0) => menu,
+        (menu, 0) if url >= least => menu,
         _ => lay_out(url, false).0,
     }
 }
@@ -86,6 +92,8 @@ fn cut(hidden: usize) -> String {
 }
 
 const INDENT: usize = 2;
+/// How much of a path has to be on the screen, if there is that much.
+const LEAST_PATH: usize = 20;
 
 /// How many lines `menu` takes in a terminal that is `cols` wide.
 fn height(menu: &str, cols: usize) -> usize {
@@ -303,14 +311,24 @@ mod tests {
                 "{menu}"
             );
         }
-        // With one row less there is no yes, instead of a yes to something that is not shown.
-        for (rows, takes_yes) in [(22, true), (21, false), (15, false)] {
+        // With one row less there is no yes, instead of a yes to a URL without its host and the start of its path.
+        for (rows, takes_yes) in [(26, true), (25, false), (15, false)] {
             let size = WinSize { rows, cols: 80 };
             let menu = draw("3f9a2c", Key::default(), &[longest(None)], size);
             assert_eq!(menu.takes_yes, takes_yes, "{rows}: {}", menu.text);
             assert_eq!(menu.text.contains("  yes, "), takes_yes, "{rows}: {}", menu.text);
+            let path = menu.text.contains(&format!("{start}{}", "y".repeat(LEAST_PATH - 1)));
+            assert!(path || !takes_yes, "{rows}: {}", menu.text);
             assert!(menu.text.contains("no, and ask nothing more"), "{rows}: {}", menu.text);
         }
+        // A long URL alone does not take the yes away on a usual terminal.
+        let long = Question {
+            url: format!("https://docs.rs/{}", "y".repeat(900)),
+            hidden: 99_000,
+            ..destination(true, None)
+        };
+        let size = WinSize { rows: 24, cols: 80 };
+        assert!(draw("3f9a2c", Key::default(), &[long], size).takes_yes);
         let wide = text_on(60, &[longest(None)]);
         assert!(wide.contains("yyy... (99000 more characters)\r\n"), "{wide}");
         let usual = text(&[destination(false, None)]);

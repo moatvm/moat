@@ -306,6 +306,10 @@ impl Display {
             return;
         }
         let menu = menu::draw(&self.session, key, &self.questions, terminal::size());
+        if menu.takes_yes && !self.takes_yes {
+            // All of the question is there only now.
+            self.since = Instant::now();
+        }
         self.takes_yes = menu.takes_yes;
         self.sink.write_plain(format!("\x1b[2J{}", menu.text).as_bytes());
     }
