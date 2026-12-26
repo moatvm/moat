@@ -223,7 +223,7 @@ pub fn make_ext4(src: &Path, dst: &Path, size: u64, inodes: u64, seed: &str) -> 
         &seed[17..20],
         &seed[20..32]
     );
-    let output = Command::new("mkfs.ext4")
+    let output = tool("mkfs.ext4")
         // No journal: the file system does not outlive the session. No reserved blocks: the free space is the agent's.
         .args(["-q", "-F", "-b", "4096", "-m", "0", "-O", "^has_journal", "-L", "moat"])
         .args(["-N", &inodes.to_string(), "-U", &uuid])
@@ -246,6 +246,17 @@ pub fn make_ext4(src: &Path, dst: &Path, size: u64, inodes: u64, seed: &str) -> 
         return Err(io::Error::other(format!("mkfs.ext4 failed: {}", message.trim()))).context(what);
     }
     Ok(())
+}
+
+/// A command of the system. Debian leaves the directories of the administrator's commands out of a normal user's PATH.
+pub fn tool(name: &str) -> Command {
+    // Never an empty first entry: that would mean the current directory.
+    let path = std::env::var_os("PATH").filter(|p| !p.is_empty());
+    let mut path = path.unwrap_or_else(|| "/usr/bin:/bin".into());
+    path.push(":/usr/sbin:/sbin");
+    let mut command = Command::new(name);
+    command.env("PATH", path);
+    command
 }
 
 /// Copies the file `src` to the new file `dst`: shared blocks where the file system can do that, otherwise only the

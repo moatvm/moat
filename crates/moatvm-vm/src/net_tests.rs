@@ -225,7 +225,7 @@ fn nothing_else_is_reachable() {
 
 /// An address of this machine in its own network.
 fn host_address() -> Ipv4Addr {
-    let output = run(Command::new("ip").args(["-4", "-j", "addr", "show", "scope", "global"])).expect("list addresses");
+    let output = run(tool("ip").args(["-4", "-j", "addr", "show", "scope", "global"])).expect("list addresses");
     let interfaces: serde_json::Value = serde_json::from_slice(&output).expect("JSON");
     let first = interfaces[0]["addr_info"][0]["local"].as_str().unwrap_or("127.0.0.1");
     first.parse().expect("an IPv4 address")
@@ -262,7 +262,7 @@ fn forged_sources_are_dropped() {
     // A forger needs no answer to its ARP requests, which it would not get.
     let output = p
         .host
-        .enter(|| run(Command::new("ip").args(["-j", "link", "show", TAP])))
+        .enter(|| run(tool("ip").args(["-j", "link", "show", TAP])))
         .expect("show the interface");
     let link: serde_json::Value = serde_json::from_slice(&output).expect("JSON");
     let mac = link[0]["address"].as_str().expect("an address").to_owned();
@@ -373,12 +373,9 @@ fn without_the_firewall_there_is_still_no_way_out() {
     let (interfaces, routes) = p
         .host
         .enter(|| {
-            run(Command::new("nft").args(["delete", "table", "inet", "moat"]))?;
+            run(tool("nft").args(["delete", "table", "inet", "moat"]))?;
             assert_eq!(fs::read_to_string("/proc/sys/net/ipv4/ip_forward")?.trim(), "0");
-            Ok((
-                run(Command::new("ip").args(["-o", "link"]))?,
-                run(Command::new("ip").args(["route"]))?,
-            ))
+            Ok((run(tool("ip").args(["-o", "link"]))?, run(tool("ip").args(["route"]))?))
         })
         .expect("remove the rules");
     let interfaces = String::from_utf8_lossy(&interfaces).into_owned();

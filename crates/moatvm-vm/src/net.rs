@@ -95,8 +95,7 @@ impl Namespace {
     }
 
     pub fn counters(&self) -> io::Result<Counters> {
-        let output =
-            self.enter(|| run(Command::new("nft").args(["-j", "list", "counters", "table", "inet", "moat"])))?;
+        let output = self.enter(|| run(tool("nft").args(["-j", "list", "counters", "table", "inet", "moat"])))?;
         Ok(Counters::parse(&output)?)
     }
 }
@@ -126,7 +125,7 @@ fn sysctls() -> io::Result<()> {
 /// Sets up the interface [`TAP`] and the firewall in the namespace this thread is in. The rules come first: the
 /// interface never carries a packet without them.
 fn configure() -> io::Result<()> {
-    let mut nft = Command::new("nft");
+    let mut nft = tool("nft");
     nft.args(["-f", "-"]);
     run_with_input(&mut nft, firewall::rules().as_bytes())?;
     // Connections that are over leave the tables soon, so that the limits count only what is open.
@@ -155,7 +154,18 @@ fn configure() -> io::Result<()> {
 }
 
 fn ip(args: &[&str]) -> io::Result<()> {
-    run(Command::new("ip").args(args)).map(drop)
+    run(tool("ip").args(args)).map(drop)
+}
+
+/// A command of the system. Debian leaves the directories of the administrator's commands out of a normal user's PATH.
+pub fn tool(name: &str) -> Command {
+    // Never an empty first entry: that would mean the current directory.
+    let path = std::env::var_os("PATH").filter(|p| !p.is_empty());
+    let mut path = path.unwrap_or_else(|| "/usr/bin:/bin".into());
+    path.push(":/usr/sbin:/sbin");
+    let mut command = Command::new(name);
+    command.env("PATH", path);
+    command
 }
 
 /// Runs a command and returns its output. If it fails, the error has what it wrote to stderr.

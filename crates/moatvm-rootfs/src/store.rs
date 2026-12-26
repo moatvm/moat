@@ -249,7 +249,6 @@ fn remove_leftovers(tmp: &Path) {
 mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
-    use std::process::Command;
     use std::sync::{Arc, Mutex};
 
     use super::*;
@@ -307,7 +306,7 @@ mod tests {
 
     /// What debugfs says about a file system, without mounting it.
     fn debugfs(image: &Path, command: &str) -> String {
-        let output = Command::new("debugfs")
+        let output = disk::tool("debugfs")
             .arg("-R")
             .arg(command)
             .arg(image)
