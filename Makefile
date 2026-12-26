@@ -12,7 +12,8 @@ ARTIFACTS ?= $(HOME)/.cache/moat/artifacts
 AS_ROOT ?= sudo -E
 
 # moat-init is linked statically: the image it runs in may have no C library, or another one.
-INIT_TARGET ?= x86_64-unknown-linux-musl
+# The VM has the processor of the host, which macOS calls arm64.
+INIT_TARGET ?= $(patsubst arm64,aarch64,$(shell uname -m))-unknown-linux-musl
 # Where dist puts the program and everything it needs. `moat` looks for lib/moat next to the directory it is in.
 DIST ?= target/dist
 # For test-init-vm; the kernel has no default.
@@ -31,6 +32,12 @@ bootstrap: ## Download the crates in Cargo.lock
 
 build: ## Build all crates
 	$(CARGO) build --workspace --locked
+
+# The linker of macOS knows nothing of Linux; the one that comes with Rust does.
+ifeq ($(shell uname -s),Darwin)
+build-init: export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER = rust-lld
+build-init: export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER = rust-lld
+endif
 
 build-init: ## Build moat-init, the static binary that is PID 1 in the VM
 	$(CARGO) build --release --locked -p moatvm-init --target $(INIT_TARGET)
@@ -53,8 +60,7 @@ dist: build-init image-claude mke2fs ## Build moat with all it needs for `moat r
 	install -m 644 "$(ARTIFACTS)/vmlinux-$$KERNEL_VERSION-$$KERNEL_BUILD" "$(DIST)/lib/moat/vmlinux"; \
 	echo "$(DIST)/bin/moat"
 
-# Images are converted only on Linux.
-test: $(if $(filter Linux,$(shell uname -s)),mke2fs) ## Run all tests
+test: mke2fs ## Run all tests
 	MOAT_TEST_ARTIFACTS="$(ARTIFACTS)" $(CARGO) test --workspace --locked
 
 test-root test-vm test-session test-red-team: export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER = $(AS_ROOT)

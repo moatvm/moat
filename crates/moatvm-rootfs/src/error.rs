@@ -5,8 +5,6 @@ use std::io;
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
-    /// This does not work on this system.
-    Unsupported(&'static str),
     /// The image reference is malformed.
     Reference(String),
     /// The image, or what the registry said about it, is not valid or not usable.
@@ -25,7 +23,6 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Unsupported(what) => f.write_str(what),
             Error::Reference(what) => write!(f, "invalid image reference: {what}"),
             Error::Image(what) => write!(f, "image: {what}"),
             Error::Registry(what) => write!(f, "registry: {what}"),

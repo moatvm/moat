@@ -94,7 +94,8 @@ here.
 ## Shutdown
 
 `shutdown` sends SIGTERM to every process and, after the grace period, SIGKILL to what is left. Then it syncs and
-reboots: with `reboot=k` on the kernel command line that ends Firecracker. If the VM does not end, the host kills it.
+reboots: with `reboot=k` on the kernel command line that ends Firecracker. On aarch64 it powers off instead, because
+Virtualization.framework starts a guest that reboots again. If the VM does not end, the host kills it.
 
 ## Tests
 
@@ -110,4 +111,3 @@ it yet.
 
 - **Disks** such as a cache per project: a `mount` operation, when there is something to mount.
 - **Snapshots** (phase 2): after a restore the guest's clock is wrong until somebody sets it.
-- **aarch64**, for macOS on Apple silicon (phase 3). There a reboot does not end the VM, it has to power off.

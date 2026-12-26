@@ -1,4 +1,4 @@
-//! Making the file system and copying it: the parts that need Linux.
+//! Making the file system and copying it.
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
@@ -15,11 +15,6 @@ const MAX_MESSAGE: u64 = 1000;
 /// Making a file system may take this long. The largest that is allowed takes minutes. But for every file, mke2fs reads
 /// the directory from its start, so with some hundred thousand files in one directory it would be busy for days.
 const MAX_TIME: Duration = Duration::from_secs(3600);
-
-/// Checks that images can be converted here.
-pub fn check() -> Result<()> {
-    Ok(())
-}
 
 /// Makes a sparse file of `size` bytes at `dst` with an ext4 file system. What is in it comes from `archive`, which
 /// writes a tar archive for `mke2fs` to its argument. `seed` is 32 hex digits and decides about the UUID, so that the
@@ -95,7 +90,11 @@ pub fn make_ext4(
             .rewind()
             .and_then(|()| messages.take(MAX_MESSAGE).read_to_end(&mut message))
             .context(what)?;
-        return Err(io::Error::other(format!("mke2fs failed: {}", printable(&message)))).context(what);
+        return Err(io::Error::other(format!(
+            "mke2fs failed: {} ({status})",
+            printable(&message)
+        )))
+        .context(what);
     }
     Ok(())
 }
@@ -130,15 +129,43 @@ fn printable(message: &[u8]) -> String {
 /// opened it once can go on reading.
 pub fn clone_file(src: &Path, dst: &Path) -> io::Result<()> {
     let from = File::open(src)?;
+    #[cfg(target_os = "macos")]
+    if clone_apfs(&from, dst)? {
+        return Ok(());
+    }
     let to = File::options().write(true).create_new(true).mode(0o600).open(dst)?;
-    let copied = match rustix::fs::ioctl_ficlone(&to, &from) {
-        Ok(()) => Ok(()),
-        Err(_) => copy_sparse(from, &to),
-    };
+    #[cfg(target_os = "linux")]
+    if rustix::fs::ioctl_ficlone(&to, &from).is_ok() {
+        return Ok(());
+    }
+    let copied = copy_sparse(from, &to);
     if copied.is_err() {
         let _ = fs::remove_file(dst);
     }
     copied
+}
+
+/// Copies `from` to the new file `dst` with shared blocks. Returns `false` if the file system cannot do that.
+///
+/// A clone has the mode of the original until somebody changes it. So it is made in a directory that nobody else can
+/// enter, and gets its name when only the owner can read it.
+#[cfg(target_os = "macos")]
+fn clone_apfs(from: &File, dst: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::PermissionsExt;
+
+    use rustix::fs::{CWD, CloneFlags, RenameFlags, fclonefileat, renameat_with};
+    use rustix::io::Errno;
+
+    let parent = dst.parent().filter(|dir| !dir.as_os_str().is_empty());
+    let private = tempfile::tempdir_in(parent.unwrap_or(Path::new(".")))?;
+    let clone = private.path().join("clone");
+    match fclonefileat(from, CWD, &clone, CloneFlags::empty()) {
+        Err(Errno::NOTSUP | Errno::XDEV) => return Ok(false),
+        other => other?,
+    }
+    fs::set_permissions(&clone, fs::Permissions::from_mode(0o600))?;
+    renameat_with(CWD, &clone, CWD, dst, RenameFlags::NOREPLACE)?;
+    Ok(true)
 }
 
 fn copy_sparse(mut from: File, mut to: &File) -> io::Result<()> {
@@ -196,10 +223,15 @@ mod tests {
             .expect_err(name)
             .to_string()
         };
+        // Not in the same directory everywhere.
+        let fails = ["/bin/false", "/usr/bin/false"]
+            .into_iter()
+            .find(|path| Path::new(path).exists());
+        let fails = fails.expect("false");
         // More than a pipe holds.
         let large = |out: &mut dyn Write| out.write_all(&[0; 4 << 20]).context(|| "write".to_owned());
-        assert!(make("gave up", "/bin/false", large).contains("mke2fs failed"));
-        assert!(make("gave up in the end", "/bin/false", |_| Ok(())).contains("mke2fs failed"));
+        assert!(make("gave up", fails, large).contains("mke2fs failed"));
+        assert!(make("gave up in the end", fails, |_| Ok(())).contains("mke2fs failed"));
         assert!(make("missing", "/no/mke2fs", |_| Ok(())).contains("run /no/mke2fs"));
         // Ends, although `cat` would wait for more: the archive's own error counts.
         let bad = |_: &mut dyn Write| Err(Error::Image("bad".to_owned()));

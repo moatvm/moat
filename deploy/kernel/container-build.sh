@@ -29,8 +29,15 @@ while read -r line; do
     "# CONFIG_"*" is not set") option=${line#"# "}; ! grep -q "^${option%% *}=" .config ;;
   esac || { echo "kernel: .config does not have: $line"; exit 1; }
 done < /in/moat.config
-make -s -j"$(nproc)" vmlinux
+case $KERNEL_ARCH in
+  x86_64) kernel=vmlinux ;;
+  aarch64) kernel=arch/arm64/boot/Image ;; # what boot loaders take there: not compressed, and not an ELF file
+esac
+# On macOS the container is in a VM that has all the processors but little memory: at most one compiler for every
+# 400 MB that are free.
+jobs=$(awk -v cpus="$(nproc)" '/^MemAvailable/ { n = int($2 / 400000); print n < 1 ? 1 : n < cpus ? n : cpus }' /proc/meminfo)
+make -s -j"$jobs" "$(basename "$kernel")"
 
-cp vmlinux /out/vmlinux
+cp "$kernel" /out/vmlinux
 cp .config /out/config
 tar -cf - -C /out vmlinux config >&3

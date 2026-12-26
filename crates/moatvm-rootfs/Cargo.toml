@@ -22,9 +22,7 @@ sha2 = "0.11"
 tempfile = "3.27"
 # HTTPS to registries, blocking like the rest of this crate, with the system's trusted certificates.
 ureq = { version = "3.6", default-features = false, features = ["rustls", "platform-verifier"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# Safe wrappers for the system calls the standard library lacks: FICLONE, and lseek for data and holes.
+# Safe wrappers for the system calls the standard library lacks: FICLONE and fclonefileat, and lseek for data and holes.
 rustix = { version = "1.1", features = ["fs"] }
 
 [lints]

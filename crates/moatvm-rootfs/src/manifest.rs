@@ -74,17 +74,24 @@ impl Manifest {
     }
 }
 
-/// The entry of an index that a microVM can run: `linux/amd64`, or the only one if none names a platform.
+/// What a microVM on this machine can run, in the words of OCI: the guest has the same processor as the host.
+pub const ARCHITECTURE: &str = if cfg!(target_arch = "aarch64") {
+    "arm64"
+} else {
+    "amd64"
+};
+
+/// The entry of an index that a microVM can run: Linux on [`ARCHITECTURE`], or the only one if none names a platform.
 pub fn select(entries: &[Descriptor]) -> Result<&Descriptor> {
     let matching = entries.iter().find(|d| {
         d.platform
             .as_ref()
-            .is_some_and(|p| p.os == "linux" && p.architecture == "amd64")
+            .is_some_and(|p| p.os == "linux" && p.architecture == ARCHITECTURE)
     });
     match (matching, entries) {
         (Some(d), _) => Ok(d),
         (None, [only]) if only.platform.is_none() => Ok(only),
-        _ => Err(Error::Image("there is no image for linux/amd64".to_owned())),
+        _ => Err(Error::Image(format!("there is no image for linux/{ARCHITECTURE}"))),
     }
 }
 
@@ -131,9 +138,9 @@ pub fn parse_config(bytes: &[u8]) -> Result<RunConfig> {
         user: String,
     }
     let raw: Raw = serde_json::from_slice(bytes).map_err(|e| Error::Image(format!("configuration: {e}")))?;
-    if raw.os != "linux" || raw.architecture != "amd64" {
+    if raw.os != "linux" || raw.architecture != ARCHITECTURE {
         return Err(Error::Image(format!(
-            "it is for {}/{}, but microVMs run linux/amd64",
+            "it is for {}/{}, but microVMs on this machine run linux/{ARCHITECTURE}",
             raw.os, raw.architecture
         )));
     }
@@ -155,6 +162,13 @@ fn null_as_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: 
 mod tests {
     use super::*;
 
+    /// A processor that this machine does not have.
+    const OTHER: &str = if cfg!(target_arch = "aarch64") {
+        "amd64"
+    } else {
+        "arm64"
+    };
+
     fn descriptor(platform: Option<(&str, &str)>) -> String {
         let platform = platform.map_or(String::new(), |(os, arch)| {
             format!(r#","platform":{{"os":"{os}","architecture":"{arch}"}}"#)
@@ -167,15 +181,15 @@ mod tests {
 
     #[test]
     fn select_platform() {
-        let arm = descriptor(Some(("linux", "arm64")));
-        let amd = descriptor(Some(("linux", "amd64")));
-        let windows = descriptor(Some(("windows", "amd64")));
+        let other = descriptor(Some(("linux", OTHER)));
+        let ours = descriptor(Some(("linux", ARCHITECTURE)));
+        let windows = descriptor(Some(("windows", ARCHITECTURE)));
         let none = descriptor(None);
         let cases = [
-            (vec![&arm, &amd], Some(1)),
-            (vec![&windows, &arm], None),
+            (vec![&other, &ours], Some(1)),
+            (vec![&windows, &other], None),
             (vec![&none], Some(0)),
-            (vec![&arm], None),
+            (vec![&other], None),
             (vec![&none, &none], None),
             (vec![], None),
         ];
@@ -194,8 +208,11 @@ mod tests {
     #[test]
     fn config() {
         let got = parse_config(
-            br#"{"os":"linux","architecture":"amd64","config":{"Entrypoint":null,"Cmd":["sh"],"Env":["A=b"],
-                "WorkingDir":"/work","User":"1000","Labels":{"x":"y"}},"rootfs":{}}"#,
+            format!(
+                r#"{{"os":"linux","architecture":"{ARCHITECTURE}","config":{{"Entrypoint":null,"Cmd":["sh"],"Env":["A=b"],
+                "WorkingDir":"/work","User":"1000","Labels":{{"x":"y"}}}},"rootfs":{{}}}}"#
+            )
+            .as_bytes(),
         )
         .expect("valid");
         let want = RunConfig {
@@ -207,7 +224,7 @@ mod tests {
         };
         assert_eq!(got, want);
         assert_eq!(
-            parse_config(br#"{"os":"linux","architecture":"amd64"}"#).expect("valid"),
+            parse_config(format!(r#"{{"os":"linux","architecture":"{ARCHITECTURE}"}}"#).as_bytes()).expect("valid"),
             RunConfig::default()
         );
     }
@@ -223,6 +240,6 @@ mod tests {
         ] {
             assert!(Manifest::parse(bad.as_bytes()).is_err(), "{bad:?} must not parse");
         }
-        assert!(parse_config(br#"{"os":"linux","architecture":"arm64"}"#).is_err());
+        assert!(parse_config(format!(r#"{{"os":"linux","architecture":"{OTHER}"}}"#).as_bytes()).is_err());
     }
 }

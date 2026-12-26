@@ -5,7 +5,8 @@
 #
 #   deploy/build-mke2fs.sh [OUT_DIR]      default OUT_DIR: ${XDG_CACHE_HOME:-~/.cache}/moat/artifacts
 #
-# Writes mke2fs to OUT_DIR. It needs nothing but the C library. Does nothing when it is there in the pinned version.
+# Writes mke2fs to OUT_DIR, which needs nothing but the C library, and debugfs and e2fsck, with which the tests look at
+# what it has made: macOS has neither. Does nothing when they are there in the pinned version.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -17,11 +18,11 @@ out=$(cd "$out" && pwd)
 
 sha256() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | awk '{print $1}'; }
 
-patch=$root/deploy/mke2fs-symlink.patch
+patch=$root/deploy/mke2fs.patch
 # This script is part of the version: it decides what is built in.
 version="$E2FSPROGS_SHA256 $LIBARCHIVE_SHA256 $(sha256 "$patch") $(sha256 "$root/deploy/build-mke2fs.sh")"
 stamp=$out/mke2fs.version
-if [ -x "$out/mke2fs" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$version" ]; then
+if [ -x "$out/mke2fs" ] && [ -x "$out/debugfs" ] && [ -x "$out/e2fsck" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$version" ]; then
   exit 0
 fi
 
@@ -59,10 +60,12 @@ build() {
   # Without pkg-config, which would find the system's libarchive first.
   cd "$work/e2fsprogs"
   ./configure PKG_CONFIG=false CPPFLAGS="-I$work/lib/include" LDFLAGS="-L$work/lib/lib" --with-libarchive=direct \
-    --enable-libuuid --enable-libblkid --disable-nls --disable-debugfs --disable-imager --disable-resizer \
-    --disable-defrag --disable-fsck --disable-e2initrd-helper --disable-uuidd --disable-fuse2fs --disable-tdb
+    --enable-libuuid --enable-libblkid --disable-nls --disable-imager --disable-resizer \
+    --disable-defrag --disable-e2initrd-helper --disable-uuidd --disable-fuse2fs --disable-tdb
   make -j"$jobs" libs
   make -C misc mke2fs
+  make -C debugfs debugfs
+  make -C e2fsck e2fsck
   # Moat gives it an archive, so one that has ended up without libarchive must not pass.
   touch "$work/disk"
   misc/mke2fs -q -F -t ext4 -d - "$work/disk" 8M </dev/null
@@ -78,8 +81,10 @@ if [ "$status" != 0 ]; then
   exit 1
 fi
 
-strip "$work/e2fsprogs/misc/mke2fs"
-# With a rename, because another build may use the one that is there.
-mv "$work/e2fsprogs/misc/mke2fs" "$out/mke2fs"
+for program in debugfs/debugfs e2fsck/e2fsck misc/mke2fs; do
+  strip "$work/e2fsprogs/$program"
+  # With a rename, because another build may use the one that is there.
+  mv "$work/e2fsprogs/$program" "$out/"
+done
 echo "$version" > "$stamp"
 echo "build-mke2fs: $out/mke2fs"

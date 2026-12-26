@@ -63,7 +63,7 @@ impl Source {
         Ok((digest, Manifest::parse(&bytes)?))
     }
 
-    /// The configuration and the layers of the image for linux/amd64, starting from the top manifest.
+    /// The configuration and the layers of the image for this machine, starting from the top manifest.
     pub fn image(&self, mut top: Manifest) -> Result<(Descriptor, Vec<Descriptor>)> {
         // An index can point to another one (a layout to a multi-platform image), but not endlessly.
         for _ in 0..4 {
