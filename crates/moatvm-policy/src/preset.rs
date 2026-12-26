@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use crate::{Body, Credentials, Request};
+
 /// A set of rules for one service, named in the `presets` of a policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preset {
@@ -56,6 +58,82 @@ impl Preset {
     }
 }
 
+/// What a preset grants to a request it allows.
+pub(crate) type Terms = (Credentials, Body);
+
+/// Nothing leaves in the body, and nobody else's account is used.
+const READ: Terms = (Credentials::Sealed, Body::None);
+
+impl Preset {
+    pub(crate) fn covers(self, request: &Request<'_>) -> bool {
+        self.hosts().contains(&request.host.as_str())
+    }
+
+    /// The terms on which the preset allows the request. `None` if it does not.
+    pub(crate) fn allows(self, request: &Request<'_>) -> Option<Terms> {
+        if !request.encrypted || !self.covers(request) {
+            return None;
+        }
+        match self {
+            Self::Anthropic => anthropic(request, Credentials::Sealed),
+            Self::AnthropicSubscription => anthropic(request, Credentials::Untouched),
+            Self::Npm => request.reads().then_some(READ),
+            Self::GithubRead => github_read(request),
+        }
+    }
+
+    /// What the preset allows, in words for the agent and the log.
+    pub(crate) const fn summary(self) -> &'static str {
+        match self {
+            Self::Anthropic => "allows only messages, models and settings of the API",
+            Self::AnthropicSubscription => "allows only messages, models and settings of the API, and signing in",
+            Self::Npm => "allows only reading packages",
+            Self::GithubRead => "allows only cloning, fetching and downloading",
+        }
+    }
+}
+
+/// The endpoints Claude Code needs. Not the Files API, batches of other keys, Managed Agents or the Admin API.
+fn anthropic(request: &Request<'_>, credentials: Credentials) -> Option<Terms> {
+    let segments: Vec<_> = request.path.segments().collect();
+    if request.host.as_str() == "platform.claude.com" {
+        let body = match (request.method, segments.as_slice()) {
+            ("POST", ["v1", "oauth", "token"]) => Body::Any,
+            ("GET" | "HEAD", ["v1", "oauth", ..]) => Body::None,
+            _ => return None,
+        };
+        return Some((credentials, body));
+    }
+    let body = match (request.method, segments.as_slice()) {
+        ("POST", ["v1", "messages", ..]) => Body::AnthropicMessages,
+        ("GET" | "HEAD", ["v1", "models", ..] | ["api", ..]) => Body::None,
+        _ => return None,
+    };
+    Some((credentials, body))
+}
+
+fn github_read(request: &Request<'_>) -> Option<Terms> {
+    if request.host.as_str() != "github.com" {
+        // Reading the API, archives, raw files and release assets.
+        return request.reads().then_some(READ);
+    }
+    let segments: Vec<_> = request.path.segments().collect();
+    let [_owner, _repository, rest @ ..] = segments.as_slice() else {
+        return None;
+    };
+    match (request.method, rest) {
+        // A push asks for `service=git-receive-pack` here. The query is compared as a whole, so that no second
+        // `service` can hide in it.
+        ("GET", ["info", "refs"]) => (request.query == Some("service=git-upload-pack")).then_some(READ),
+        // Fetching sends the commits the client wants and has, to GitHub and nobody else.
+        ("POST", ["git-upload-pack"]) => Some((Credentials::Sealed, Body::Any)),
+        // A tag can have slashes in it: `@biomejs/biome@2.0.0`.
+        ("GET" | "HEAD", ["releases", "download", _, .., _] | ["releases", "latest", "download", _]) => Some(READ),
+        ("GET" | "HEAD", ["archive" | "raw", _, ..]) => Some(READ),
+        _ => None,
+    }
+}
+
 impl fmt::Display for Preset {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
@@ -65,7 +143,167 @@ impl fmt::Display for Preset {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::HostName;
+    use crate::{HostName, RequestPath};
+
+    fn allows(preset: Preset, request: &str) -> Option<Terms> {
+        let (method, url) = request.split_once(' ').expect("method and URL");
+        let (scheme, rest) = url.split_once("://").expect("scheme");
+        let (host, path) = rest.split_at(rest.find('/').expect("path"));
+        let (path, query) = path
+            .split_once('?')
+            .map_or((path, None), |(path, query)| (path, Some(query)));
+        preset.allows(&Request {
+            host: &HostName::parse(host).expect(host),
+            encrypted: scheme == "https",
+            method,
+            path: &RequestPath::parse(path).expect(path),
+            query,
+        })
+    }
+
+    #[test]
+    fn npm() {
+        for (request, want) in [
+            ("GET https://registry.npmjs.org/react", Some(READ)),
+            ("GET https://registry.npmjs.org/@types%2fnode", Some(READ)),
+            ("HEAD https://registry.npmjs.org/react/-/react-19.0.0.tgz", Some(READ)),
+            ("GET http://registry.npmjs.org/react", None),
+            ("PUT https://registry.npmjs.org/react", None), // npm publish
+            ("DELETE https://registry.npmjs.org/react/-rev/1", None),
+            ("PUT https://registry.npmjs.org/-/user/org.couchdb.user:me", None), // npm login
+            ("POST https://registry.npmjs.org/-/v1/login", None),
+            (
+                "POST https://registry.npmjs.org/-/npm/v1/security/advisories/bulk",
+                None,
+            ), // npm audit
+            ("GET https://npmjs.org/react", None),
+        ] {
+            assert_eq!(allows(Preset::Npm, request), want, "{request}");
+        }
+    }
+
+    #[test]
+    fn github_read() {
+        const FETCH: Terms = (Credentials::Sealed, Body::Any);
+        for (request, want) in [
+            (
+                "GET https://github.com/moatvm/moat.git/info/refs?service=git-upload-pack",
+                Some(READ),
+            ),
+            (
+                "GET https://github.com/moatvm/moat/info/refs?service=git-upload-pack",
+                Some(READ),
+            ),
+            ("POST https://github.com/moatvm/moat.git/git-upload-pack", Some(FETCH)),
+            (
+                "GET https://github.com/o/r/releases/download/v1/tool.tar.gz",
+                Some(READ),
+            ),
+            (
+                "GET https://github.com/o/r/releases/latest/download/tool.tar.gz",
+                Some(READ),
+            ),
+            (
+                "GET https://github.com/biomejs/biome/releases/download/%40biomejs%2Fbiome%402.0.0/biome-linux-x64",
+                Some(READ),
+            ),
+            (
+                "GET https://github.com/o/r/releases/download/a/b/tool.tar.gz",
+                Some(READ),
+            ),
+            ("GET https://github.com/o/r/releases/download/v1", None),
+            ("POST https://github.com/o/r/releases/download/a/b/tool.tar.gz", None),
+            ("GET https://github.com/o/r/archive/refs/tags/v1.tar.gz", Some(READ)),
+            ("GET https://github.com/o/r/raw/main/a/b.txt", Some(READ)),
+            ("GET https://api.github.com/repos/o/r/issues", Some(READ)),
+            ("GET https://raw.githubusercontent.com/o/r/main/README.md", Some(READ)),
+            ("GET https://release-assets.githubusercontent.com/x?sig=y", Some(READ)),
+            // Pushing.
+            (
+                "GET https://github.com/o/r.git/info/refs?service=git-receive-pack",
+                None,
+            ),
+            (
+                "GET https://github.com/o/r.git/info/refs?service=git-upload-pack&service=git-receive-pack",
+                None,
+            ),
+            (
+                "GET https://github.com/o/r.git/info/refs?service=git%2Dreceive-pack",
+                None,
+            ),
+            ("GET https://github.com/o/r.git/info/refs", None),
+            ("POST https://github.com/o/r.git/git-receive-pack", None),
+            ("POST https://github.com/o/r.git/git-upload-pack/", None),
+            // Writing in other ways.
+            ("POST https://api.github.com/gists", None),
+            ("POST https://api.github.com/repos/o/r/issues/1/comments", None),
+            ("POST https://api.github.com/graphql", None),
+            ("PATCH https://api.github.com/gists/1", None),
+            ("POST https://github.com/login/oauth/access_token", None),
+            ("POST https://github.com/o/r.git/info/lfs/objects/batch", None),
+            // Pages count visits and referrers for the owner of a repository.
+            ("GET https://github.com/o/r", None),
+            ("GET https://github.com/o/r/issues", None),
+            ("GET https://gist.github.com/o/1", None),
+            ("GET https://uploads.github.com/repos/o/r/releases/1/assets", None),
+        ] {
+            assert_eq!(allows(Preset::GithubRead, request), want, "{request}");
+        }
+    }
+
+    #[test]
+    fn anthropic() {
+        let sealed = |body| Some((Credentials::Sealed, body));
+        let untouched = |body| Some((Credentials::Untouched, body));
+        for (request, key, subscription) in [
+            (
+                "POST https://api.anthropic.com/v1/messages?beta=true",
+                sealed(Body::AnthropicMessages),
+                untouched(Body::AnthropicMessages),
+            ),
+            (
+                "POST https://api.anthropic.com/v1/messages/count_tokens",
+                sealed(Body::AnthropicMessages),
+                untouched(Body::AnthropicMessages),
+            ),
+            (
+                "GET https://api.anthropic.com/v1/models",
+                sealed(Body::None),
+                untouched(Body::None),
+            ),
+            (
+                "GET https://api.anthropic.com/api/claude_code/settings",
+                sealed(Body::None),
+                untouched(Body::None),
+            ),
+            (
+                "POST https://platform.claude.com/v1/oauth/token",
+                None,
+                untouched(Body::Any),
+            ),
+            (
+                "GET https://platform.claude.com/v1/oauth/hello",
+                None,
+                untouched(Body::None),
+            ),
+            ("GET https://platform.claude.com/settings/keys", None, None),
+            ("POST http://api.anthropic.com/v1/messages", None, None),
+            ("POST https://api.anthropic.com/v1/files", None, None),
+            ("GET https://api.anthropic.com/v1/files", None, None),
+            ("POST https://api.anthropic.com/v1/oauth/token", None, None),
+            ("POST https://api.anthropic.com/api/event_logging/v2/batch", None, None), // telemetry
+            ("POST https://api.anthropic.com/v1/sessions", None, None),
+            ("GET https://api.anthropic.com/v1/organizations/api_keys", None, None),
+            ("POST https://mcp-proxy.anthropic.com/v1/mcp/x", None, None),
+        ] {
+            assert_eq!(allows(Preset::Anthropic, request), key, "{request}");
+            assert_eq!(
+                allows(Preset::AnthropicSubscription, request),
+                subscription,
+                "{request}"
+            );
+        }
+    }
 
     #[test]
     fn names_and_hosts_are_valid() {

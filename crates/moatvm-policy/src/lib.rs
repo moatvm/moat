@@ -12,7 +12,9 @@ pub use file::Error;
 pub use host::{HostName, HostPattern};
 pub use path::PathPattern;
 pub use preset::Preset;
-pub use request::RequestPath;
+pub use request::{Request, RequestPath};
+
+use std::fmt;
 
 /// What happens to a request no rule and no preset is about.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,7 +44,78 @@ pub struct Rule {
     pub methods: Option<Vec<String>>,
     /// The paths the rule is about. `None`: all.
     pub path: Option<PathPattern>,
+    /// Whether an `allow` also holds for unencrypted HTTP. The other actions always do.
+    pub http: bool,
     pub action: Action,
+}
+
+impl Rule {
+    fn matches(&self, request: &Request<'_>) -> bool {
+        self.host.matches(request.host)
+            && self
+                .methods
+                .as_ref()
+                .is_none_or(|methods| methods.iter().any(|method| method == request.method))
+            && self.path.as_ref().is_none_or(|path| path.matches(request.path))
+            && (request.encrypted || self.http || self.action != Action::Allow)
+    }
+}
+
+/// What the policy says about a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Allow(Grant),
+    Ask(Source),
+    Deny(Source),
+}
+
+/// The terms on which a request is allowed. The proxy has to enforce them, because the policy sees neither headers nor
+/// the body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Grant {
+    pub by: Source,
+    pub credentials: Credentials,
+    pub body: Body,
+}
+
+/// What to do with credentials in the headers of an allowed request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Credentials {
+    /// Only placeholders, which the proxy replaces. Everything else would be somebody else's account.
+    Sealed,
+    /// They go through as they are.
+    Untouched,
+}
+
+/// What an allowed request may carry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Body {
+    /// Nothing.
+    None,
+    Any,
+    /// A request to the Messages API that does not make Anthropic's servers contact somebody else.
+    AnthropicMessages,
+}
+
+/// What decided about a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The user's rule with this index.
+    Rule(usize),
+    Preset(Preset),
+    /// Nothing is about it, so the mode applies.
+    Mode,
+}
+
+impl fmt::Display for Source {
+    /// For the agent and the log; rules are counted from 1.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rule(index) => write!(f, "rule {}", index + 1),
+            Self::Preset(preset) => write!(f, "preset {preset}, which {}", preset.summary()),
+            Self::Mode => f.write_str("the mode, because no rule and no preset is about this request"),
+        }
+    }
 }
 
 /// What a session may reach. The default denies everything.
@@ -55,6 +128,36 @@ pub struct Policy {
 }
 
 impl Policy {
+    /// Decides about a request: the first rule that matches, then the presets together, then the mode.
+    pub fn decide(&self, request: &Request<'_>) -> Decision {
+        let allow = |by, (credentials, body)| Decision::Allow(Grant { by, credentials, body });
+        const AS_SENT: (Credentials, Body) = (Credentials::Untouched, Body::Any);
+
+        if let Some(index) = self.rules.iter().position(|rule| rule.matches(request)) {
+            let by = Source::Rule(index);
+            return match self.rules[index].action {
+                Action::Allow => allow(by, AS_SENT),
+                Action::Ask => Decision::Ask(by),
+                Action::Deny => Decision::Deny(by),
+            };
+        }
+        let mut covered_by = None;
+        for &preset in &self.presets {
+            if let Some(terms) = preset.allows(request) {
+                return allow(Source::Preset(preset), terms);
+            }
+            if preset.covers(request) {
+                covered_by.get_or_insert(preset);
+            }
+        }
+        match (covered_by, self.mode) {
+            (Some(preset), _) => Decision::Deny(Source::Preset(preset)),
+            (None, Mode::Deny) => Decision::Deny(Source::Mode),
+            (None, Mode::Ask) => Decision::Ask(Source::Mode),
+            (None, Mode::Allow) => allow(Source::Mode, AS_SENT),
+        }
+    }
+
     /// Whether the resolver answers `host`: true if some request to it could be allowed or asked about.
     ///
     /// This only spares the agent connections that would fail anyway. The proxy decides on every request again and does
@@ -79,6 +182,96 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decides_in_order() {
+        let policy = Policy::from_toml(
+            r#"
+            [network]
+            presets = ["npm", "github-read"]
+            [[network.rule]]
+            host = "api.github.com"
+            path = "/user/**"
+            action = "deny"
+            [[network.rule]]
+            host = "registry.npmjs.org"
+            methods = ["PUT"]
+            path = "/@moatvm/*"
+            action = "ask"
+            [[network.rule]]
+            host = "deb.debian.org"
+            methods = ["GET"]
+            http = true
+            action = "allow"
+            [[network.rule]]
+            host = "api.example.com"
+            path = "/admin/**"
+            action = "deny"
+            [[network.rule]]
+            host = "api.example.com"
+            action = "allow"
+            "#,
+            Mode::Deny,
+        )
+        .expect("valid policy");
+        let decide = |policy: &Policy, request: &str| {
+            let (method, url) = request.split_once(' ').expect("method and URL");
+            let (scheme, rest) = url.split_once("://").expect("scheme");
+            let (host, path) = rest.split_at(rest.find('/').expect("path"));
+            match policy.decide(&Request {
+                host: &HostName::parse(host).expect(host),
+                encrypted: scheme == "https",
+                method,
+                path: &RequestPath::parse(path).expect(path),
+                query: None,
+            }) {
+                Decision::Allow(grant) => format!("allow {:?}", grant.by),
+                Decision::Ask(by) => format!("ask {by:?}"),
+                Decision::Deny(by) => format!("deny {by:?}"),
+            }
+        };
+        for (request, want) in [
+            ("GET https://api.github.com/user/emails", "deny Rule(0)"),
+            ("GET https://api.github.com//user%2femails", "deny Rule(0)"),
+            ("GET https://api.github.com/repos/o/r", "allow Preset(GithubRead)"),
+            ("PUT https://registry.npmjs.org/@moatvm%2fcli", "ask Rule(1)"),
+            ("PUT https://registry.npmjs.org/react", "deny Preset(Npm)"),
+            ("GET https://registry.npmjs.org/react", "allow Preset(Npm)"),
+            ("GET http://registry.npmjs.org/react", "deny Preset(Npm)"),
+            ("GET http://deb.debian.org/debian", "allow Rule(2)"),
+            ("GET https://deb.debian.org/debian", "allow Rule(2)"),
+            ("POST http://deb.debian.org/debian", "deny Mode"),
+            ("POST https://api.example.com/v1", "allow Rule(4)"),
+            ("POST http://api.example.com/v1", "deny Mode"),
+            ("POST https://api.example.com/admin/x", "deny Rule(3)"),
+            ("POST http://api.example.com/admin/x", "deny Rule(3)"),
+            ("GET https://evil.example/", "deny Mode"),
+        ] {
+            assert_eq!(decide(&policy, request), want, "{request}");
+        }
+        let ask = Policy {
+            mode: Mode::Ask,
+            ..policy.clone()
+        };
+        let allow = Policy {
+            mode: Mode::Allow,
+            ..policy
+        };
+        for (request, in_ask, in_allow) in [
+            ("GET https://evil.example/", "ask Mode", "allow Mode"),
+            ("GET http://evil.example/", "ask Mode", "allow Mode"),
+            // The mode does not reach into what a preset or a rule is about.
+            (
+                "PUT https://registry.npmjs.org/react",
+                "deny Preset(Npm)",
+                "deny Preset(Npm)",
+            ),
+            ("POST https://api.example.com/admin/x", "deny Rule(3)", "deny Rule(3)"),
+        ] {
+            assert_eq!(decide(&ask, request), in_ask, "{request}");
+            assert_eq!(decide(&allow, request), in_allow, "{request}");
+        }
+    }
 
     #[test]
     fn resolves() {
