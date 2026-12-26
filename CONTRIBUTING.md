@@ -47,7 +47,8 @@ Signed-off-by: Jane Doe <jane@example.com>
 ```
 
 `git commit -s` adds it for you from `user.name` and `user.email`. To sign off commits you already made, use
-`git commit --amend -s` for the last one or `git rebase --signoff main` for a branch.
+`git commit --amend -s` for the last one or `git rebase --signoff main` for a branch. CI checks every commit of a pull
+request; `make signoff` does the same on your machine.
 
 ## License
 

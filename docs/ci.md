@@ -3,7 +3,11 @@
 [`ci.yml`](../.github/workflows/ci.yml) runs `make bootstrap check` (lint, tests, build) on pushes to `main` and on
 pull requests. `make check` on your own machine runs the same.
 
-The workflow follows the rules of the `moatvm` organization: only actions made by GitHub, pinned to a full commit
+[`signoff.yml`](../.github/workflows/signoff.yml) checks that every commit of a pull request, merges included, is
+[signed off](../CONTRIBUTING.md#sign-your-work). The sign-off need not name the author of the commit: what a coding
+agent wrote is signed off by the person who sends it. `make signoff` checks your branch the same way.
+
+The workflows follow the rules of the `moatvm` organization: only actions made by GitHub, pinned to a full commit
 SHA, and a read-only `GITHUB_TOKEN`.
 
 ## The runner
@@ -25,8 +29,8 @@ for this repository only, with the label `moat`.
 
 ## Pull requests from forks
 
-Code from a fork never runs on our own runner. The `runs-on` expression in `ci.yml` sends a pull request from a fork
-to a GitHub-hosted runner instead.
+Code from a fork never runs on our own runner. The `runs-on` expression in both workflows sends a pull request from
+a fork to a GitHub-hosted runner instead.
 
 That expression is not enough by itself: a pull request can change the workflow file it runs with. While the
 repository is private this does not matter, because it cannot be forked. **Before the repository becomes public**,

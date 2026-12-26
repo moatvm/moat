@@ -17,6 +17,8 @@ INIT_TARGET ?= x86_64-unknown-linux-musl
 DIST ?= target/dist
 # Where `sudo make install` puts it. All directories up to / have to be root's.
 PREFIX ?= /usr/local
+# Where the commits that signoff checks begin.
+BASE ?= origin/main
 # For test-init-vm; the kernel has no default.
 FIRECRACKER ?= $(shell command -v firecracker)
 BUSYBOX ?= $(shell command -v busybox)
@@ -24,7 +26,7 @@ BUSYBOX ?= $(shell command -v busybox)
 .DEFAULT_GOAL := help
 .PHONY: help bootstrap build build-init images mke2fs dist install uninstall installed test test-root test-vm \
 	test-init-vm test-vmd test-session test-red-team lint lint-versions lint-fmt lint-clippy fmt \
-	check clean
+	check signoff clean
 
 help: ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  %-13s %s\n", $$1, $$2}'
@@ -147,6 +149,9 @@ fmt: ## Format the code
 	$(CARGO) fmt --all
 
 check: lint test build ## Lint, tests and build: run before you say work is done
+
+signoff: ## Check that all commits since BASE (origin/main) are signed off, as CI does for a pull request
+	.github/scripts/check-signoff.sh "$(BASE)"
 
 clean: ## Remove build output
 	$(CARGO) clean
