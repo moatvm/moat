@@ -1,7 +1,7 @@
-# Runs `make check` (lint, tests, build) on pushes to main and on pull requests.
+# Runs `make check` (lint, tests, build) on pushes to main and on pull requests, on our own runner (docs/ci.md).
 #
 # Rules of the moatvm organization: only actions made by GitHub, pinned to a full commit SHA; GITHUB_TOKEN is
-# read-only; workflows that pull requests from forks can trigger run on GitHub-hosted runners only.
+# read-only; a workflow that a pull request from a fork can trigger never runs on a self-hosted runner.
 #
 # Linux only: a macOS runner follows with the macOS backend. Until then `make lint` checks the code for macOS too.
 name: CI
@@ -25,14 +25,15 @@ env:
 jobs:
   check:
     name: make check (Linux)
-    runs-on: ubuntu-26.04
+    # Our own runner, except for a pull request from a fork: that code never runs there (docs/ci.md).
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-26.04"' || '["self-hosted", "moat"]') }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # rustup is part of the runner image; the version, components and targets come from rust-toolchain.toml.
+      # rustup is on the runner; the version, components and targets come from rust-toolchain.toml.
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
 

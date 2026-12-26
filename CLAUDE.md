@@ -58,7 +58,9 @@ or let rustup install it on first use. To change the Rust version, edit both fil
 | Lint (pinned versions agree, `cargo fmt --check`, clippy `-D warnings` for Linux and macOS) | `make lint` |
 | Format | `make fmt` |
 
-CI (`.github/workflows/ci.yml`) runs `make check` on pushes to `main` and on pull requests.
+CI (`.github/workflows/ci.yml`) runs `make check` on pushes to `main` and on pull requests, on our own runner on the
+maintainer's server ([docs/ci.md](docs/ci.md)). Jobs there are not isolated from each other: what one leaves in the
+runner's home, the next one finds.
 
 Portability:
 
@@ -118,5 +120,5 @@ license, so nothing moves over verbatim unless the maintainer decides so. The ta
   [CONTRIBUTING.md](CONTRIBUTING.md#sign-your-work)); there is no CLA.
 - Rules of the `moatvm` organization for workflows: actions are pinned to a full commit SHA, only actions made by
   GitHub (`actions/*`, `github/*`) are allowed, `GITHUB_TOKEN` is read-only, and a workflow that a pull request from
-  a fork can trigger never runs on a self-hosted runner.
+  a fork can trigger never runs on a self-hosted runner ([docs/ci.md](docs/ci.md#pull-requests-from-forks)).
 - Never put real credentials in the repository.
