@@ -5,6 +5,8 @@ name: Sign-off
 
 on:
   pull_request:
+    # edited: a new base branch changes which commits belong to the pull request.
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
@@ -16,8 +18,9 @@ concurrency:
 jobs:
   signoff:
     name: All commits are signed off
-    # Our own runner, except for a pull request from a fork: that code never runs there (docs/ci.md).
-    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-26.04"' || '["self-hosted", "moat"]') }}
+    # Our own runner only for a branch of this repository: code from a fork, also a deleted one, never runs there
+    # (docs/ci.md).
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && '["self-hosted", "moat"]' || '"ubuntu-26.04"') }}
     timeout-minutes: 5
     steps:
       # GitHub's merge of the pull request into its base, with the history of both.

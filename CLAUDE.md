@@ -82,8 +82,7 @@ or let rustup install it on first use. To change the Rust version, edit both fil
 
 CI (`.github/workflows/ci.yml`) runs `make check` on pushes to `main` and on pull requests, on our own runner on the
 maintainer's server ([docs/ci.md](docs/ci.md)); `signoff.yml` checks there that all commits of a pull request are signed
-off. Jobs there are not isolated from each other: what one leaves in the
-runner's home, the next one finds.
+off. Jobs there are not isolated from each other: what one leaves in the runner's home, the next one finds.
 
 Portability:
 
