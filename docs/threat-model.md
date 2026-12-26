@@ -4,9 +4,9 @@ Moat lets a coding agent run unattended in a microVM. This document says what Mo
 countermeasure answers which attack. It is the reference for design and for review: a change that weakens a
 countermeasure listed here is a security change.
 
-**Status:** design, except for no. 10, which is implemented and tested in `crates/moatvm-proto`. The
-[phases](concept.md#phases) say when each of the others comes, and each phase ends with a test that tries to get around
-it.
+**Status:** mostly design. Implemented so far, as libraries that no command uses yet: the resolver (attack 3) and the
+host's side of the guest protocol (attack 10). The [phases](concept.md#phases) say when each countermeasure comes, and
+each phase ends with a test that tries to get around it.
 
 ## What Moat protects
 
@@ -46,7 +46,7 @@ Everything that crosses one of these boundaries is input from the adversary and 
 |---|---|---|---|
 | 1 | Leak data through an allowed domain | `npm publish`, creating a gist, an issue comment, an upload to PyPI | L7 rules per protocol: only reading methods and paths |
 | 2 | Leak through the model API | a prompt to an Anthropic or OpenAI account of the attacker | the proxy puts in the key; requests with another key are denied |
-| 3 | Leak through DNS | resolving `secret.attacker.tld` | the host's resolver answers only names from the policy and forwards nothing |
+| 3 | Leak through DNS | resolving `secret.attacker.tld` | the host's [resolver](dns.md) answers only names from the policy and forwards nothing |
 | 4 | Get around the host list | domain fronting, shared CDN addresses, forged DNS answers | the proxy resolves names itself and compares SNI, the `Host` header and the policy after terminating TLS |
 | 5 | Reach internal systems | router, NAS, metadata endpoint, tailnet, Docker networks, the host's `localhost` | no routing out of the VM; the proxy refuses private, link-local and Tailscale ranges after resolving |
 | 6 | Steal credentials | API keys, Git tokens, SSH keys from `~` | no secrets in the VM, only placeholders; the home directory is not mounted |
