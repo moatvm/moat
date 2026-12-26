@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use moatvm_proto::host::{Dial, Event, Guest, Stdin};
-use moatvm_proto::{Exec, Exit, WinSize};
+use moatvm_proto::{Exec, Exit, WinSize, printable};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::termios::{OptionalActions, Termios, tcgetattr, tcgetwinsize, tcsetattr};
 
@@ -16,9 +16,9 @@ use crate::signals::Signals;
 use crate::{Error, Result};
 
 /// SIGHUP, as the guest knows it: the program's output has nowhere to go any more.
-const HANGUP: u8 = 1;
+pub(crate) const HANGUP: u8 = 1;
 /// How soon the reader of the input notices that the program has ended.
-const INPUT_PAUSE: Timespec = Timespec {
+pub(crate) const INPUT_PAUSE: Timespec = Timespec {
     tv_sec: 0,
     tv_nsec: 50_000_000,
 };
@@ -39,11 +39,17 @@ pub(crate) fn size() -> WinSize {
     }
 }
 
+/// What a program can find out about the user's terminal from its environment.
+pub(crate) fn environment() -> Vec<(String, String)> {
+    let value = |name: &str| Some((name.to_owned(), std::env::var(name).ok()?));
+    ["TERM", "COLORTERM"].into_iter().filter_map(value).collect()
+}
+
 /// The terminal passes every key on as it is, until this is dropped.
-struct RawMode(Termios);
+pub(crate) struct RawMode(Termios);
 
 impl RawMode {
-    fn start() -> Result<Self> {
+    pub fn start() -> Result<Self> {
         let failed = |e: rustix::io::Errno| Error::io("set up the terminal", e.into());
         let before = tcgetattr(io::stdin()).map_err(failed)?;
         let mut raw = before.clone();
@@ -69,7 +75,8 @@ pub(crate) fn attach<D: Dial + Send + Sync + 'static>(
     exec: &Exec,
     signals: &Signals,
 ) -> Result<Exit> {
-    let failed = |e: moatvm_proto::Error| Error::Guest(format!("run the agent: {e}"));
+    let name = exec.args.first().map_or("", String::as_str);
+    let failed = |e: moatvm_proto::Error| Error::Guest(format!("run {}: {e}", printable(name)));
     let process = guest.exec(exec).map_err(failed)?;
     let (id, mut output) = (process.id, process.output);
     signals.watch(Arc::clone(guest), id, output.closer().map_err(failed)?);
@@ -98,7 +105,7 @@ pub(crate) fn attach<D: Dial + Send + Sync + 'static>(
             Ok(Event::Exit(exit)) => break Ok(exit),
             Err(_) if signals.gave_up() => {
                 break Err(Error::Guest(
-                    "the agent did not end, not even when it was killed".to_owned(),
+                    "the program did not end, not even when it was killed".to_owned(),
                 ));
             }
             Err(e) => break Err(failed(e)),
@@ -121,7 +128,7 @@ pub(crate) fn attach<D: Dial + Send + Sync + 'static>(
 }
 
 /// One of our output streams.
-struct Sink<W> {
+pub(crate) struct Sink<W> {
     to: W,
     filter: Option<Filter>,
     buffer: Vec<u8>,
@@ -129,7 +136,7 @@ struct Sink<W> {
 }
 
 impl<W: Write> Sink<W> {
-    fn new(to: W, filter: Option<Filter>) -> Self {
+    pub fn new(to: W, filter: Option<Filter>) -> Self {
         Self {
             to,
             filter,
@@ -139,7 +146,7 @@ impl<W: Write> Sink<W> {
     }
 
     /// Returns false once, when it turns out that nobody reads any more. After that everything is dropped.
-    fn write(&mut self, bytes: &[u8]) -> bool {
+    pub fn write(&mut self, bytes: &[u8]) -> bool {
         if self.broken {
             return true;
         }
@@ -155,12 +162,22 @@ impl<W: Write> Sink<W> {
         !self.broken
     }
 
-    fn reset(&mut self) {
+    pub fn reset(&mut self) {
         if let Some(filter) = &mut self.filter {
             let mut out = Vec::new();
             filter.reset(&mut out);
             let _ = self.to.write_all(&out).and_then(|()| self.to.flush());
         }
+    }
+
+    /// Writes something of our own.
+    pub fn write_plain(&mut self, bytes: &[u8]) {
+        let _ = self.to.write_all(bytes).and_then(|()| self.to.flush());
+    }
+
+    /// Whether the program has switched to the alternate screen.
+    pub fn alternate(&self) -> bool {
+        self.filter.as_ref().is_some_and(|filter| filter.modes.alternate)
     }
 }
 
@@ -189,7 +206,6 @@ fn forward_input(mut to: Stdin, nothing: bool, done: &AtomicBool) {
 #[cfg(test)]
 mod tests {
     use std::os::unix::net::UnixStream;
-    use std::path::Path;
     use std::time::{Duration, Instant};
 
     use moatvm_proto::{Reply, Request, frame};
@@ -234,7 +250,7 @@ mod tests {
         });
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let grace = Duration::from_millis(200);
-        let signals = Signals::start_with(runtime.handle(), Path::new("/nowhere"), (grace, grace)).expect("signals");
+        let signals = Signals::start_with(runtime.handle(), &[], (grace, grace)).expect("signals");
         thread::spawn(|| {
             thread::sleep(Duration::from_millis(100));
             kill_process(getpid(), Signal::TERM).expect("signal");
@@ -257,15 +273,10 @@ mod tests {
 /// because the code works on the standard streams of its process.
 #[cfg(all(test, target_os = "linux"))]
 mod pty_tests {
-    use std::fs::File;
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-
-    use rustix::process::{Pid, Signal, getegid, geteuid, kill_process};
-    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
-    use rustix::termios::{LocalModes, Winsize, tcsetwinsize};
+    use rustix::process::{getegid, geteuid};
 
     use super::*;
+    use crate::pty::Pty;
     use crate::workspace::tests::guest;
 
     const SCRIPT: &str = r#"printf '\033]52;c;AAAA\007'; stty size; stty raw -echo
@@ -279,7 +290,7 @@ mod pty_tests {
             return;
         }
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let signals = Signals::start(runtime.handle(), std::path::Path::new("/nowhere")).expect("signals");
+        let signals = Signals::start(runtime.handle(), &[]).expect("signals");
         let exec = Exec {
             args: ["sh", "-c", SCRIPT].map(str::to_owned).to_vec(),
             user: format!("{}:{}", geteuid(), getegid()),
@@ -292,72 +303,20 @@ mod pty_tests {
 
     #[test]
     fn a_terminal_from_end_to_end() {
-        let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("openpt");
-        grantpt(&ours).expect("grantpt");
-        unlockpt(&ours).expect("unlockpt");
-        let name = ptsname(&ours, Vec::new())
-            .expect("ptsname")
-            .into_string()
-            .expect("name");
-        let theirs = File::options().read(true).write(true).open(name).expect("open");
-        let resize = |rows, cols| {
-            let size = Winsize {
-                ws_row: rows,
-                ws_col: cols,
-                ws_xpixel: 0,
-                ws_ypixel: 0,
-            };
-            tcsetwinsize(&ours, size).expect("resize");
-        };
-        resize(30, 100);
-        let end = || Stdio::from(theirs.try_clone().expect("clone"));
-        let mut child = Command::new(std::env::current_exe().expect("this program"))
-            .args(["--exact", "--ignored", "--nocapture"])
-            .arg("terminal::pty_tests::attached_process")
-            .stdin(end())
-            .stdout(end())
-            .stderr(end())
-            .spawn()
-            .expect("start");
-        let canonical = || {
-            tcgetattr(&theirs)
-                .expect("tcgetattr")
-                .local_modes
-                .contains(LocalModes::ICANON)
-        };
-
-        let mut screen = File::from(ours);
-        let (mut seen, mut buf) = (String::new(), [0; 4096]);
-        let start = Instant::now();
-        let mut wait_for = |screen: &mut File, text: &str| {
-            while !seen.contains(text) {
-                assert!(
-                    start.elapsed() < Duration::from_secs(30),
-                    "waiting for {text:?}: {seen:?}"
-                );
-                let n = screen.read(&mut buf).expect("read");
-                seen += &String::from_utf8_lossy(&buf[..n]);
-            }
-            seen.clone()
-        };
-        wait_for(&mut screen, "30 100");
-        assert!(!canonical(), "keys are passed on one by one");
+        let mut pty = Pty::new(30, 100);
+        let mut child = pty.run("terminal::pty_tests::attached_process", &[]);
+        pty.wait_for("30 100");
+        assert!(!pty.canonical(), "keys are passed on one by one");
         // Ctrl-C is a key like any other.
-        std::thread::sleep(Duration::from_millis(300));
-        screen.write_all(b"\x03").expect("type");
-        wait_for(&mut screen, "key  03");
-        let size = Winsize {
-            ws_row: 50,
-            ws_col: 132,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        tcsetwinsize(&screen, size).expect("resize");
-        kill_process(Pid::from_child(&child), Signal::WINCH).expect("signal");
-        let seen = wait_for(&mut screen, "<exit 4>");
-        assert!(!seen.contains("]52;"), "{seen:?}");
-        assert!(seen.contains("bye\x1b[?1049l"), "the screen is put back: {seen:?}");
-        assert!(canonical(), "the terminal is as it was");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        pty.type_in(b"\x03");
+        pty.wait_for("key  03");
+        pty.resize(50, 132, &child);
+        pty.wait_for("<exit 4>");
+        assert!(!pty.seen.contains("]52;"), "{:?}", pty.seen);
+        let end = "bye\x1b[<99u\x1b[=0u\x1b[?1049l";
+        assert!(pty.seen.contains(end), "the screen is put back: {:?}", pty.seen);
+        assert!(pty.canonical(), "the terminal is as it was");
         assert!(child.wait().expect("wait").success());
     }
 }

@@ -34,7 +34,7 @@ pub(crate) struct Signals {
 struct Shared {
     phase: Mutex<Phase>,
     /// What has to be removed if this process ends at once. The VM's watchdog takes care of the rest.
-    cleanup: PathBuf,
+    cleanup: Vec<PathBuf>,
     /// [`GRACE`] and [`LAST_GRACE`], except in tests.
     graces: (Duration, Duration),
     /// Whether the connection to the agent was closed because the guest did not say that it has ended.
@@ -59,11 +59,11 @@ enum Action {
 }
 
 impl Signals {
-    pub fn start(runtime: &Handle, cleanup: &Path) -> Result<Self> {
+    pub fn start(runtime: &Handle, cleanup: &[&Path]) -> Result<Self> {
         Self::start_with(runtime, cleanup, (GRACE, LAST_GRACE))
     }
 
-    pub(crate) fn start_with(runtime: &Handle, cleanup: &Path, graces: (Duration, Duration)) -> Result<Self> {
+    pub(crate) fn start_with(runtime: &Handle, cleanup: &[&Path], graces: (Duration, Duration)) -> Result<Self> {
         let _context = runtime.enter();
         let on = |kind| signal(kind).map_err(|e| Error::io("receive signals", e));
         let (interrupt, terminate, hangup, resize) = (
@@ -74,7 +74,7 @@ impl Signals {
         );
         let shared = Arc::new(Shared {
             phase: Mutex::new(Phase::Starting),
-            cleanup: cleanup.to_owned(),
+            cleanup: cleanup.iter().map(|&path| path.to_owned()).collect(),
             graces,
             gave_up: AtomicBool::new(false),
         });
@@ -185,7 +185,9 @@ impl Shared {
             }
             (_, Action::Send(number)) => *number,
         };
-        workspace::remove(&self.cleanup);
+        for path in &self.cleanup {
+            workspace::remove(path);
+        }
         std::process::exit(128 + i32::from(number));
     }
 }

@@ -16,12 +16,15 @@ use crate::{Error, Result, workspace};
 /// | `images/` | converted images |
 /// | `vms/` | the jails of the VMs |
 /// | `work/<name>/` | the session's files, gone with it |
+/// | `run/<name>` | the socket of a running session |
 /// | `sessions/<name>.jsonl` | its log |
+/// | `sessions/<name>.txt` | what it said to the user |
 pub(crate) struct SessionDir {
     /// The session's name.
     pub name: String,
     pub work: PathBuf,
     pub log: PathBuf,
+    pub socket: PathBuf,
     /// Held as long as the session lives, so that another one can tell what was left behind.
     _lock: File,
 }
@@ -37,7 +40,14 @@ pub(crate) fn prepare(state: &Path) -> Result<()> {
     }
     // Nobody else needs to know which sessions there are.
     make(&state.join("work"), 0o711)?;
+    // The user looks for sessions here. Each socket belongs to its user.
+    make(&sockets(state), 0o755)?;
     make(&state.join("sessions"), 0o755)
+}
+
+/// Where the sockets of the running sessions are, each under the name of its session.
+pub(crate) fn sockets(state: &Path) -> PathBuf {
+    state.join("run")
 }
 
 /// Makes a directory with exactly this mode, or gives it that mode. The umask can take away what the user needs: with
@@ -69,7 +79,7 @@ impl SessionDir {
         // One at a time: a directory without a lock is one that was left behind.
         let all = lock_file(&work.join(".lock")).map_err(failed)?;
         all.lock().map_err(failed)?;
-        sweep(&work).map_err(failed)?;
+        sweep(&work, &sockets(state)).map_err(failed)?;
 
         loop {
             let name = random_name().map_err(failed)?;
@@ -84,10 +94,12 @@ impl SessionDir {
             make_dir(&work, 0o711).map_err(failed)?;
             let lock = lock_file(&work.join("lock")).map_err(failed)?;
             lock.lock().map_err(failed)?;
+            let socket = sockets(state).join(&name);
             let dir = Self {
                 name,
                 work,
                 log,
+                socket,
                 _lock: lock,
             };
             // Better now than when the agent has done its work.
@@ -102,15 +114,27 @@ impl SessionDir {
             return Ok((dir, file));
         }
     }
+
+    /// Makes the file for what the session says to the user, who can read it later.
+    pub fn words(&self, user: &User) -> Result<File> {
+        let path = self.log.with_extension("txt");
+        let failed = |e| Error::io(&format!("create {}", path.display()), e);
+        let mut options = OpenOptions::new();
+        let file = options.append(true).create_new(true).mode(0o600).open(&path);
+        let file = file.map_err(failed)?;
+        user.give_file(&file).map_err(failed)?;
+        Ok(file)
+    }
 }
 
 impl Drop for SessionDir {
     fn drop(&mut self) {
+        let _ = fs::remove_file(&self.socket);
         workspace::remove(&self.work);
     }
 }
 
-fn sweep(work: &Path) -> io::Result<()> {
+fn sweep(work: &Path, sockets: &Path) -> io::Result<()> {
     for entry in fs::read_dir(work)? {
         let path = entry?.path();
         if !path.is_dir() {
@@ -122,6 +146,12 @@ fn sweep(work: &Path) -> io::Result<()> {
         };
         if dead {
             workspace::remove(&path);
+        }
+    }
+    for entry in fs::read_dir(sockets)? {
+        let entry = entry?;
+        if !work.join(entry.file_name()).is_dir() {
+            fs::remove_file(entry.path())?;
         }
     }
     Ok(())
@@ -149,15 +179,22 @@ mod tests {
         fs::create_dir(&dead).expect("mkdir");
         fs::write(dead.join("lock"), "").expect("write");
         fs::create_dir(state.join("work/deader")).expect("mkdir");
+        for name in ["dead", "gone", &alive.name] {
+            fs::write(sockets(&state).join(name), "").expect("write");
+        }
 
         let (other, _log) = SessionDir::create(&state, &user).expect("create");
         assert_ne!(alive.name, other.name);
         assert!(alive.work.is_dir() && other.work.is_dir());
         assert!(!dead.exists() && !state.join("work/deader").exists());
 
+        let left: Vec<_> = fs::read_dir(sockets(&state)).expect("read").flatten().collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(alive.socket.exists());
+
         let (work, log) = (alive.work.clone(), alive.log.clone());
         drop(alive);
-        assert!(!work.exists());
+        assert!(!work.exists() && fs::read_dir(sockets(&state)).expect("read").next().is_none());
         assert!(log.exists(), "the log stays");
         fs::remove_dir_all(&state).expect("clean up");
     }

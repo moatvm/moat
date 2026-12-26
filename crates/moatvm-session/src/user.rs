@@ -43,6 +43,10 @@ impl User {
         })
     }
 
+    pub fn uid(&self) -> u32 {
+        self.switch_to.map_or_else(|| Uid::effective().as_raw(), |(uid, _)| uid)
+    }
+
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn with_home(self, home: &Path) -> Self {
         Self {
