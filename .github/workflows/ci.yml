@@ -25,8 +25,9 @@ env:
 jobs:
   check:
     name: make check (Linux)
-    # Our own runner, except for a pull request from a fork: that code never runs there (docs/ci.md).
-    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-26.04"' || '["self-hosted", "moat"]') }}
+    # Our own runner, for a pull request only if it comes from a branch of this repository: code from a fork, also a
+    # deleted one, never runs there (docs/ci.md).
+    runs-on: ${{ fromJSON((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted", "moat"]' || '"ubuntu-26.04"') }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
