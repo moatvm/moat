@@ -37,7 +37,7 @@ denied.
 | Field | Meaning |
 |---|---|
 | `host` | A host name, or `*.` and a host name for every name below it, at any depth but without the name itself. `*` alone and `*.com` are errors: for everything there is `mode`. |
-| `methods` | HTTP methods in upper case, from a fixed list (HTTP and WebDAV). A misspelled one is an error, because a `deny` rule with it would never match. Left out: all, also methods that are not in the list. |
+| `methods` | HTTP methods in upper case, from a fixed list (HTTP and WebDAV, without `CONNECT` and `TRACE`, which the proxy never passes on). A misspelled one is an error, because a `deny` rule with it would never match. Left out: all, also methods that are not in the list. |
 | `path` | A path in which `*` stands for one segment; `/**` at the end stands for everything below. Upper and lower case differ. Matched against the [decoded path](#paths) without the query. Left out: all. |
 | `http` | `true`: an `allow` rule also holds for unencrypted HTTP on port 80. Left out: only for HTTPS. `deny` and `ask` rules always hold for both. |
 | `action` | `allow`, `deny` or `ask` |

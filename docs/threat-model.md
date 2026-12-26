@@ -49,7 +49,7 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | 2 | Leak through the model API | a prompt to an Anthropic or OpenAI account of the attacker; an image by URL, which Anthropic fetches from the attacker's server | the proxy puts in the key; requests with another key are denied, and so are requests that make the provider's servers contact another server |
 | 3 | Leak through DNS | resolving `secret.attacker.tld` | the host's [resolver](dns.md) answers only names from the policy and forwards nothing |
 | 4 | Get around the host list | domain fronting, shared CDN addresses, forged DNS answers | the proxy resolves names itself and compares SNI, the `Host` header and the policy after terminating TLS |
-| 5 | Reach internal systems | router, NAS, metadata endpoint, tailnet, Docker networks, the host's `localhost` | no routing out of the VM; the proxy refuses private, link-local and Tailscale ranges after resolving |
+| 5 | Reach internal systems | router, NAS, metadata endpoint, tailnet, Docker networks, the host's `localhost` | no routing out of the VM; the proxy refuses private, link-local and Tailscale ranges and the networks of the host's own interfaces after resolving |
 | 6 | Steal credentials | API keys, Git tokens, SSH keys from `~` | no secrets in the VM, only placeholders; the home directory is not mounted |
 | 7 | Change the host | files outside the project, Git hooks, `.envrc` | the workspace is a copy; the result comes back as a branch or a patch, and nothing from it runs on the host |
 | 8 | Break out of the VM | a bug in the kernel or the VMM | hardware virtualization, the Firecracker jailer or the hypervisor's sandbox, a user of its own, seccomp |
@@ -75,6 +75,12 @@ What Moat does not protect against, by design:
   can see it: the service itself, and an attacker who watches the public download counter of a package or a release of
   their own. The presets leave out what shows more, such as pages with visitor statistics. Web search in the Messages
   API stays allowed; its queries go to the search provider.
+- **Credentials are recognized by the name of their header.** Foreign ones in an unusual header, the query or the body
+  of an allowed request pass, and a host that sends back what it got shows the guest the session's key
+  ([proxy.md](proxy.md#what-a-preset-can-demand)).
+- **Networks the host cannot see.** The proxy refuses private addresses and the networks of the host's interfaces. A
+  device with a public address in another network, which trusts the host for its address (behind a VPN or a firewall
+  rule), can be reached if the policy allows a name that resolves to it.
 - **Pass-through hosts get only an SNI check.** For hosts with certificate pinning the proxy cannot terminate TLS, so
   there are no path rules and no check of the `Host` header for them. Pass-through is off unless the policy names the
   host, and it is marked in the log.

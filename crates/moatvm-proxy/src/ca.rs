@@ -10,7 +10,7 @@ use std::time::Duration;
 use moatvm_policy::HostName;
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
-    KeyUsagePurpose,
+    KeyUsagePurpose, SerialNumber,
 };
 use rustls::ServerConfig;
 use rustls::crypto::CryptoProvider;
@@ -74,6 +74,14 @@ impl SessionCa {
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         params.use_authority_key_identifier_extension = true;
+        // Without one of its own, rcgen derives it from the key, which all hosts share. Clients such as Firefox do not
+        // take two certificates of one issuer with the same number.
+        let mut serial = [0; 16];
+        self.provider
+            .secure_random
+            .fill(&mut serial)
+            .map_err(|_| Error::Tls(rustls::Error::FailedToGetRandomBytes))?;
+        params.serial_number = Some(SerialNumber::from_slice(&serial));
         let certificate = params.signed_by(&self.key, &self.issuer).map_err(Error::Certificate)?;
         let key = PrivateKeyDer::Pkcs8(self.key.serialize_der().into());
         let mut config = ServerConfig::builder_with_provider(Arc::clone(&self.provider))

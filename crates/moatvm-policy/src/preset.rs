@@ -127,7 +127,8 @@ fn github_read(request: &Request<'_>) -> Option<Terms> {
         ("GET", ["info", "refs"]) => (request.query == Some("service=git-upload-pack")).then_some(READ),
         // Fetching sends the commits the client wants and has, to GitHub and nobody else.
         ("POST", ["git-upload-pack"]) => Some((Credentials::Sealed, Body::Any)),
-        ("GET" | "HEAD", ["releases", "download", _, _] | ["releases", "latest", "download", _]) => Some(READ),
+        // A tag can have slashes in it: `@biomejs/biome@2.0.0`.
+        ("GET" | "HEAD", ["releases", "download", _, .., _] | ["releases", "latest", "download", _]) => Some(READ),
         ("GET" | "HEAD", ["archive" | "raw", _, ..]) => Some(READ),
         _ => None,
     }
@@ -202,6 +203,16 @@ mod tests {
                 "GET https://github.com/o/r/releases/latest/download/tool.tar.gz",
                 Some(READ),
             ),
+            (
+                "GET https://github.com/biomejs/biome/releases/download/%40biomejs%2Fbiome%402.0.0/biome-linux-x64",
+                Some(READ),
+            ),
+            (
+                "GET https://github.com/o/r/releases/download/a/b/tool.tar.gz",
+                Some(READ),
+            ),
+            ("GET https://github.com/o/r/releases/download/v1", None),
+            ("POST https://github.com/o/r/releases/download/a/b/tool.tar.gz", None),
             ("GET https://github.com/o/r/archive/refs/tags/v1.tar.gz", Some(READ)),
             ("GET https://github.com/o/r/raw/main/a/b.txt", Some(READ)),
             ("GET https://api.github.com/repos/o/r/issues", Some(READ)),

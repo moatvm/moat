@@ -61,8 +61,9 @@ impl std::error::Error for Error {
 }
 
 /// The methods a rule can name: those of HTTP (RFC 9110, PATCH, QUERY) and WebDAV. A closed list, because a `deny` rule
-/// with a misspelled method would never match. `CONNECT` is not one of them: the proxy takes it for itself.
-const METHODS: [&str; 18] = [
+/// with a misspelled method would never match. `CONNECT` and `TRACE` are not in it: the proxy takes the first for
+/// itself and never lets the second through.
+const METHODS: [&str; 17] = [
     "GET",
     "HEAD",
     "POST",
@@ -70,7 +71,6 @@ const METHODS: [&str; 18] = [
     "PATCH",
     "DELETE",
     "OPTIONS",
-    "TRACE",
     "QUERY",
     "PROPFIND",
     "PROPPATCH",

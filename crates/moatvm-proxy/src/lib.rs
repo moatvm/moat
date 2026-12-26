@@ -39,10 +39,10 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_rustls::LazyConfigAcceptor;
 
-use crate::body::{Counted, Exchange, RequestBody, ResponseBody, Watched};
+use crate::body::{Checked, Counted, Exchange, RequestBody, ResponseBody, Watched};
 use crate::ca::SessionCa;
 use crate::secret::Secrets;
-use crate::upstream::{Connection, Upstream};
+use crate::upstream::{Connection, Failure, Upstream};
 
 pub use secret::Secret;
 
@@ -59,7 +59,8 @@ const MAX_TARGET: usize = 8 * 1024;
 /// A body that is read before it is sent on. The Messages API takes at most 32 MB.
 const MAX_INSPECTED: usize = 32 * 1024 * 1024;
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(120);
-/// How many of those there can be at a time, so that the guest cannot fill the memory of the host.
+/// How many of those there can be at a time, from the first byte until the destination has taken the last one, so that
+/// the guest cannot fill the memory of the host.
 const MAX_INSPECTIONS: usize = 8;
 
 /// Headers with which a client can ask some servers for another method, path or host than the one the policy saw.
@@ -110,7 +111,7 @@ pub struct Proxy {
     ca: SessionCa,
     upstream: Upstream,
     requests: AtomicU64,
-    inspections: Semaphore,
+    inspections: Arc<Semaphore>,
 }
 
 /// How the guest reached us, as far as a request can rely on it.
@@ -195,7 +196,7 @@ impl Proxy {
             ca: SessionCa::new(Arc::clone(&provider))?,
             upstream: Upstream::new(provider, roots)?,
             requests: AtomicU64::new(0),
-            inspections: Semaphore::new(MAX_INSPECTIONS),
+            inspections: Arc::new(Semaphore::new(MAX_INSPECTIONS)),
         })
     }
 
@@ -363,7 +364,10 @@ impl Proxy {
             return log_failed().response();
         }
         match (decided, target) {
-            (Ok((request, _)), Ok(target)) => self.forward(id, session, target.host, request).await,
+            (Ok((request, grant)), Ok(target)) => {
+                let sealed = self.sealed(&target.host, &grant);
+                self.forward(id, session, target.host, request, sealed).await
+            }
             (Err(refusal), Ok(target)) => {
                 let (scheme, host, path) = (session.channel.scheme(), target.host, target.path.as_str());
                 let reason = format!("{method} {scheme}://{host}{path} is denied: {}", refusal.reason);
@@ -410,6 +414,11 @@ impl Proxy {
         Response::new(empty())
     }
 
+    /// Whether requests to `host` may hold no credentials but the session's.
+    fn sealed(&self, host: &HostName, grant: &Grant) -> bool {
+        self.secrets.has(host) || grant.credentials == Credentials::Sealed
+    }
+
     /// Decides about a request and makes the one that is sent instead.
     async fn check(
         &self,
@@ -436,10 +445,9 @@ impl Proxy {
         for name in OVERRIDES {
             headers.remove(name);
         }
-        // hyper sets the length from the body it sends, so the destination cannot see another one than we do.
-        headers.remove(header::CONTENT_LENGTH);
+        let has_length = headers.remove(header::CONTENT_LENGTH).is_some();
         headers.remove(header::EXPECT);
-        if self.secrets.has(&target.host) || grant.credentials == Credentials::Sealed {
+        if self.sealed(&target.host, &grant) {
             if !encrypted {
                 return Err(Refusal::denied("credentials for this host are only used over HTTPS"));
             }
@@ -452,6 +460,18 @@ impl Proxy {
             Body::None => return Err(Refusal::denied(format!("{}; it may not have a body", grant.by))),
             Body::AnthropicMessages => self.inspect(&headers, body).await?,
         };
+
+        // Set from the body that is sent, so the destination cannot see another length than we do. Without it, hyper
+        // would leave out the length of an empty body, which some servers insist on, and the body of a GET in chunks.
+        match body.size_hint().exact() {
+            Some(0) if !has_length => {}
+            Some(length) => {
+                headers.insert(header::CONTENT_LENGTH, length.into());
+            }
+            None => {
+                headers.insert(header::TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+            }
+        }
 
         let path_and_query = head.uri.path_and_query().map_or("/", |path| path.as_str());
         let host = HeaderValue::from_str(target.host.as_str()).map_err(|_| Refusal::invalid("invalid host"))?;
@@ -475,9 +495,8 @@ impl Proxy {
                 "the body is compressed and cannot be checked (Claude Code: set CLAUDE_CODE_GZIP_REQUEST_BODIES=0)",
             ));
         }
-        let _permit = self
-            .inspections
-            .acquire()
+        let permit = Arc::clone(&self.inspections)
+            .acquire_owned()
             .await
             .map_err(|_| Refusal::invalid("the proxy is stopping"))?;
         let body = match timeout(INSPECT_TIMEOUT, Limited::new(body, MAX_INSPECTED).collect()).await {
@@ -491,7 +510,7 @@ impl Proxy {
             Ok(Err(_)) | Err(_) => return Err(Refusal::invalid("the body did not arrive")),
         };
         messages::check(&body).map_err(Refusal::denied)?;
-        Ok(Full::new(body).map_err(|never| match never {}).boxed_unsync())
+        Ok(Checked::new(body, permit).boxed_unsync())
     }
 
     /// Sends a request that was allowed and passes on the response.
@@ -501,6 +520,7 @@ impl Proxy {
         session: &Session,
         host: HostName,
         request: Request<RequestBody>,
+        sealed: bool,
     ) -> Response<ResponseBody> {
         let (sent, received) = (Arc::default(), Arc::default());
         let mut exchange = Exchange {
@@ -519,8 +539,8 @@ impl Proxy {
                 remove_hop_by_hop(&mut head.headers);
                 // It would offer the client HTTP/3, which cannot get out.
                 head.headers.remove(header::ALT_SVC);
-                if self.secrets.has(&host) {
-                    // The client would send it back, and a cookie is a credential.
+                if sealed {
+                    // The client would send it back and be refused, because a cookie is a credential.
                     head.headers.remove(header::SET_COOKIE);
                 }
                 let body = Watched {
@@ -532,13 +552,13 @@ impl Proxy {
                 };
                 Response::from_parts(head, body.boxed_unsync())
             }
-            Err(reason) => {
-                let refusal = Refusal {
+            Err(Failure { reason, detail }) => {
+                exchange.error = Some(detail.unwrap_or_else(|| reason.clone()));
+                Refusal {
                     status: StatusCode::BAD_GATEWAY,
-                    reason: reason.clone(),
-                };
-                exchange.error = Some(reason);
-                refusal.response()
+                    reason,
+                }
+                .response()
             }
         }
     }
@@ -548,7 +568,7 @@ impl Proxy {
         session: &Session,
         host: &HostName,
         mut request: Request<RequestBody>,
-    ) -> Result<Response<Incoming>, String> {
+    ) -> Result<Response<Incoming>, Failure> {
         let encrypted = matches!(session.channel, Channel::Tls(_));
         let mut upstream = session.upstream.lock().await;
         // The destination may have closed the connection since the last request. Then the request comes back unsent.
@@ -559,7 +579,7 @@ impl Proxy {
                 Ok(response) => return Ok(response),
                 Err(mut err) => match err.take_message() {
                     Some(unsent) => request = unsent,
-                    None => return Err(format!("{host}: {}", err.into_error())),
+                    None => return Err(format!("{host}: {}", err.into_error()).into()),
                 },
             }
         }
@@ -569,7 +589,7 @@ impl Proxy {
             .sender
             .send_request(request)
             .await
-            .map_err(|err| format!("{host}: {err}"))
+            .map_err(|err| format!("{host}: {err}").into())
     }
 }
 
@@ -592,6 +612,10 @@ fn target(channel: &Channel, request: &Request<Incoming>) -> Result<Target, Refu
         .all(|b| b.is_ascii_uppercase() || b == b'-')
     {
         return Err(Refusal::invalid("the method is not in upper case"));
+    }
+    // A server that answers these sends the request back, with the real credentials in it.
+    if matches!(request.method().as_str(), "TRACE" | "TRACK") {
+        return Err(Refusal::denied("the methods TRACE and TRACK are never allowed"));
     }
     let uri = request.uri();
     if uri

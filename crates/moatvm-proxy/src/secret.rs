@@ -2,26 +2,30 @@
 
 use std::fmt;
 
-use hyper::header::{AUTHORIZATION, COOKIE, HeaderMap, HeaderName, HeaderValue};
+use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use moatvm_policy::HostName;
 
-const API_KEY: HeaderName = HeaderName::from_static("x-api-key");
 const BEARER: &[u8] = b"Bearer ";
 
-/// A credential for one host. The VM has the placeholder, the proxy puts in the value.
+/// A credential for one header of the requests to one host. The VM has the placeholder, the proxy puts in the value.
 #[derive(Clone)]
 pub struct Secret {
     host: HostName,
+    header: HeaderName,
     placeholder: String,
     value: String,
 }
 
 impl Secret {
-    /// `None` if the placeholder is empty or one of the two cannot be in a header.
-    pub fn new(host: HostName, placeholder: String, value: String) -> Option<Self> {
+    /// `header` is where the host expects it, such as `x-api-key` or `authorization`. A host that takes it in more than
+    /// one gets a secret for each. `None` if that is not the name of a header, the placeholder is empty or one of the
+    /// two cannot be in a header.
+    pub fn new(host: HostName, header: &str, placeholder: String, value: String) -> Option<Self> {
+        let header = header.parse().ok()?;
         let valid = |text: &str| !text.is_empty() && HeaderValue::from_str(text).is_ok();
         (valid(&placeholder) && valid(&value)).then_some(Self {
             host,
+            header,
             placeholder,
             value,
         })
@@ -45,6 +49,7 @@ impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Secret")
             .field("host", &self.host)
+            .field("header", &self.header)
             .finish_non_exhaustive()
     }
 }
@@ -56,21 +61,26 @@ impl Secrets {
         self.0.iter().any(|secret| secret.host == *host)
     }
 
-    /// Replaces the placeholders for `host` in the headers that carry credentials. An error if one of them holds
-    /// anything else: that would be a credential from inside the VM, for an account that is not the user's.
+    /// Replaces the placeholders for `host`, each in the header of its secret. An error if one of these headers, or
+    /// another one that carries credentials, holds anything else: that would be a credential from inside the VM, for an
+    /// account that is not the user's.
     pub fn seal(&self, headers: &mut HeaderMap, host: &HostName) -> Result<(), String> {
-        for name in [AUTHORIZATION, API_KEY, COOKIE] {
+        let of_host = || self.0.iter().filter(|secret| secret.host == *host);
+        let names: Vec<_> = headers
+            .keys()
+            .filter(|name| is_credential(name) || of_host().any(|secret| secret.header == **name))
+            .cloned()
+            .collect();
+        for name in names {
             let mut values = headers.get_all(&name).iter();
             let Some(value) = values.next() else {
                 continue;
             };
             let filled = match values.next() {
                 Some(_) => None,
-                None => self
-                    .0
-                    .iter()
-                    .filter(|secret| secret.host == *host)
-                    .find_map(|s| s.fill(value.as_bytes())),
+                None => of_host()
+                    .filter(|secret| secret.header == name)
+                    .find_map(|secret| secret.fill(value.as_bytes())),
             };
             match filled {
                 Some(filled) => headers.insert(&name, filled),
@@ -85,6 +95,20 @@ impl Secrets {
     }
 }
 
+/// Whether a header carries a credential, by its name: `Authorization`, `Cookie`, and what services make up themselves,
+/// such as `PRIVATE-TOKEN` (GitLab), `X-Goog-Api-Key` or `X-Auth-Key` (Cloudflare). There is no complete list, so this
+/// can miss one with an unusual name.
+fn is_credential(name: &HeaderName) -> bool {
+    // Many servers take an underscore for a dash.
+    let name = name.as_str().replace('_', "-");
+    matches!(name.as_str(), "authorization" | "cookie")
+        || ["token", "key", "secret", "password", "credential", "credentials"]
+            .iter()
+            .any(|end| name.ends_with(end))
+            // Not a credential, but a number a client makes up to repeat a request safely.
+            && name != "idempotency-key"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,12 +116,13 @@ mod tests {
     #[test]
     fn seals_headers() {
         let host = |name: &str| HostName::parse(name).expect(name);
-        let secret = |name: &str, placeholder: &str, value: &str| {
-            Secret::new(host(name), placeholder.into(), value.into()).expect("valid secret")
+        let secret = |name: &str, header: &str, placeholder: &str, value: &str| {
+            Secret::new(host(name), header, placeholder.into(), value.into()).expect("valid secret")
         };
         let secrets = Secrets(vec![
-            secret("api.anthropic.com", "moat-placeholder", "sk-real"),
-            secret("api.example.com", "moat-other", "real-other"),
+            secret("api.anthropic.com", "x-api-key", "moat-placeholder", "sk-real"),
+            secret("api.anthropic.com", "Authorization", "moat-placeholder", "sk-real"),
+            secret("api.example.com", "x-custom", "moat-other", "real-other"),
         ]);
         for (on, headers, want) in [
             ("api.anthropic.com", &[][..], Some(&[][..])),
@@ -134,6 +159,24 @@ mod tests {
                 None,
             ),
             ("api.anthropic.com", &[("cookie", "session=attacker")], None),
+            // Other headers for credentials, also with the placeholder, which belongs into the header of its secret.
+            ("api.example.com", &[("private-token", "attacker")], None),
+            ("api.example.com", &[("private_token", "attacker")], None),
+            ("api.example.com", &[("x-goog-api-key", "attacker")], None),
+            ("api.example.com", &[("x-auth-key", "attacker")], None),
+            ("api.example.com", &[("x-api-key", "moat-other")], None),
+            ("api.example.com", &[("x-custom", "attacker")], None),
+            (
+                "api.example.com",
+                &[("x-custom", "moat-other"), ("idempotency-key", "1")],
+                Some(&[("x-custom", "real-other"), ("idempotency-key", "1")]),
+            ),
+            // Headers of Claude Code and npm that only sound like it.
+            (
+                "api.anthropic.com",
+                &[("x-claude-code-session-id", "1"), ("npm-auth-type", "web")],
+                Some(&[("x-claude-code-session-id", "1"), ("npm-auth-type", "web")]),
+            ),
             // A placeholder of another host is as foreign as any other key.
             ("api.anthropic.com", &[("x-api-key", "moat-other")], None),
             (
@@ -169,13 +212,15 @@ mod tests {
     #[test]
     fn invalid_secrets() {
         let host = HostName::parse("api.example.com").expect("host");
-        for (placeholder, value) in [
-            ("", "value"),
-            ("placeholder", ""),
-            ("placeholder", "a\nb"),
-            ("a\nb", "value"),
+        for (header, placeholder, value) in [
+            ("", "placeholder", "value"),
+            ("x api key", "placeholder", "value"),
+            ("x-api-key", "", "value"),
+            ("x-api-key", "placeholder", ""),
+            ("x-api-key", "placeholder", "a\nb"),
+            ("x-api-key", "a\nb", "value"),
         ] {
-            assert!(Secret::new(host.clone(), placeholder.into(), value.into()).is_none());
+            assert!(Secret::new(host.clone(), header, placeholder.into(), value.into()).is_none());
         }
     }
 }
