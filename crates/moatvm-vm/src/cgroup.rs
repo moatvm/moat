@@ -10,6 +10,9 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 const ROOT: &str = "/sys/fs/cgroup";
 /// The group all VMs are in.
 const PARENT: &str = "moat";
+/// The group of the processes that end a VM when its session dies. They are not in the session's own group, because
+/// whoever stops that (systemd, for example) kills everything in it at once.
+const WATCHDOGS: &str = "watchdogs";
 /// Threads of Firecracker: one per CPU and a few of its own.
 const MAX_THREADS: &str = "128";
 
@@ -34,10 +37,15 @@ impl Cgroup {
         &self.dir
     }
 
+    /// The file through which a process joins the watchdogs. The group is there once a VM's was created.
+    pub fn watchdogs() -> PathBuf {
+        Path::new(ROOT).join(PARENT).join(WATCHDOGS).join("cgroup.procs")
+    }
+
     pub fn create(&self, cpu_max: &str, memory_max: u64) -> io::Result<()> {
         let parent = Path::new(ROOT).join(PARENT);
         write(Path::new(ROOT), "cgroup.subtree_control", "+cpu +memory +pids")?;
-        fs::create_dir_all(&parent)?;
+        fs::create_dir_all(parent.join(WATCHDOGS))?;
         write(&parent, "cgroup.subtree_control", "+cpu +memory +pids")?;
         fs::create_dir(&self.dir)?;
         write(&self.dir, "cpu.max", cpu_max)?;

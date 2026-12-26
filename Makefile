@@ -31,10 +31,11 @@ test-root test-vm: export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER = $(AS_RO
 test-root: ## Firewall and network tests, on Linux as root (AS_ROOT=env if you are root)
 	$(CARGO) test -p moatvm-vm --lib --locked -- --ignored
 
+# One at a time: a test looks at what a VM leaves behind, under a name that the next VM gets.
 test-vm: ## Tests with real microVMs, on Linux with KVM as root; builds the guest kernel once
 	deploy/fetch-firecracker.sh "$(ARTIFACTS)"
 	deploy/kernel/build.sh "$(ARTIFACTS)"
-	MOAT_TEST_ARTIFACTS="$(ARTIFACTS)" $(CARGO) test -p moatvm-vm --test microvm --locked -- --ignored
+	MOAT_TEST_ARTIFACTS="$(ARTIFACTS)" $(CARGO) test -p moatvm-vm --test microvm --locked -- --ignored --test-threads=1
 
 lint: lint-versions lint-fmt lint-clippy ## Pinned versions agree, cargo fmt --check, clippy for Linux and macOS
 

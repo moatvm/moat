@@ -114,7 +114,8 @@ of the VM's user, and connects to exactly the file it checked. Otherwise a broke
 All connections go from the host to the guest: `connect(port)` does Firecracker's `CONNECT` handshake and returns a
 `UnixStream`. The runtime makes no socket the guest could connect to, so code in the VM has nothing on the host to talk
 to. While the guest's init is not listening yet, `connect` fails at once; a guest that does not answer gets about a
-second. Retrying is up to the caller.
+second. The same limit counts for connecting to Firecracker's socket: a Firecracker that was taken over and stops
+accepting cannot hold up the session. Retrying is up to the caller.
 
 The init process and its protocol are a crate of their own.
 
@@ -140,7 +141,8 @@ The guest's kernel command line says only what is not a secret:
 `init=/sbin/moat-init moat.ip=198.18.0.2/30 moat.gw=198.18.0.1 moat.dns=198.18.0.1 moat.hostname=<name>`
 
 Commands, environment and the session's CA go over vsock. Additional disks are `/dev/vdb`, `/dev/vdc` and so on, in
-the order the caller gives them.
+the order the caller gives them. There can be at most eight: every device takes an interrupt line, and without PCI
+Firecracker has only a few.
 
 ## Lifetime and crashes
 
@@ -150,12 +152,21 @@ A VM lives as long as the session process that made it. There is no daemon.
   empty. It does not look at process ids, so there is nothing to confuse.
 - **The session ends:** dropping the VM kills the cgroup, then removes the namespace, the cgroup and the jail.
 - **The session process dies**, also by `SIGKILL`: a watchdog, a small shell process that waits on a pipe from the
-  session, kills the cgroup. The files that are left are removed by the next `Host::open`.
+  session, kills the cgroup and removes it. The files that are left are removed by the next `Host::open`.
+
+The watchdog has to outlive whatever ends the session. So it ignores the signals that go to a whole service or terminal,
+and is in a cgroup of its own (`moat/watchdogs`), because systemd kills everything in a service's cgroup at once. The
+jailer is put into the VM's cgroup before it runs: if the session dies while Firecracker starts, the watchdog either
+reaches it there, or has removed the cgroup and nothing starts.
 
 Every running VM holds a slot: a number `n` and a lock on `/run/moat/slots/<n>`. The number names everything the VM has,
 so a later session finds what is left without being told. The lock goes away with the process that held it: a slot
 that can be locked has no live session, and only those are cleaned up. The slots are the machine's, not a
-directory's, because namespaces, cgroups and user ids are too.
+directory's, because namespaces, cgroups and user ids are too. Only root can enter `/run/moat`: who can open a lock
+file can also hold its lock.
+
+If what is left under a number cannot be removed, for example a process that does not end, new VMs take the next
+number, and `Host::problems` says what is wrong.
 
 | What | Name |
 |---|---|
@@ -165,7 +176,8 @@ directory's, because namespaces, cgroups and user ids are too.
 | Chroot | `<dir>/jail/firecracker/moat-<n>/root` |
 
 `<dir>` is `HostConfig::dir`. The root file system is moved into the chroot and goes away with the VM; additional disks
-are linked there and stay. So all of them have to be on the file system of `<dir>`.
+are linked there and stay. So all of them have to be on the file system of `<dir>`. A writable disk belongs to the VM's
+user afterwards. If it is read-only for a later VM, it goes back to root first, because that VM can have the same user.
 
 ## Privileges
 

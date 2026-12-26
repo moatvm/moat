@@ -11,11 +11,11 @@ use std::net::TcpListener;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use moatvm_rootfs::{Image, Store, StoreConfig};
-use moatvm_vm::{Disk, Host, HostConfig, NewVm, Reason, Vm, VmSpec};
+use moatvm_vm::{Disk, Host, HostConfig, MAX_DISKS, NewVm, Reason, Vm, VmSpec};
 
 const IMAGE: &str = "docker.io/alpine/socat@sha256:c20bdf9720e300a0bf4995b28f795e45ff76ad1ad154a659e8e5f4e8e91e9ef6";
 
@@ -433,13 +433,86 @@ sleep 60
     }
 }
 
-/// The session process is killed, so it cannot clean up. The VM ends nevertheless, and the next session removes the rest.
+/// Every device takes one of the few interrupt lines.
 #[test]
 #[ignore = "needs root and KVM: make test-vm"]
-fn a_killed_session_leaves_no_vm() {
+fn the_most_disks() {
+    let (_, mut spec) = guest(
+        "most-disks",
+        "for d in /dev/vd[b-z]; do echo \"DISK $(head -c 8 $d)\"; done\ntry network wget -T 5 -q -O- http://198.18.0.1/\n\
+         echo DONE\nsleep 60\n",
+    );
+    let dir = artifacts().join("vms");
+    for i in 0..MAX_DISKS {
+        let path = dir.join(format!("most-{}-{i}.img", std::process::id()));
+        let mut content = format!("number {i}").into_bytes();
+        content.resize(1 << 20, 0);
+        fs::write(&path, content).expect("write a disk");
+        spec.disks.push(Disk { path, read_only: false });
+    }
+    let NewVm { vm, sockets, .. } = host().prepare(&spec).expect("prepare");
+    serve(sockets.http);
+    let vm = vm.boot().expect("boot");
+    wait_for(&vm, "DONE");
+    let text = console(&vm);
+    let found: Vec<_> = text.lines().filter_map(|l| l.strip_prefix("DISK ")).collect();
+    let want: Vec<_> = (0..MAX_DISKS).map(|i| format!("number {i}")).collect();
+    assert_eq!(found, want, "{text}");
+    assert!(text.contains("RESULT network yes\n"), "{text}");
+    let error = vm.connect(9).expect_err("nobody listens on port 9");
+    assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused, "vsock works: {error}");
+    drop(vm);
+
+    // An earlier VM owns the disk. Read-only for the next one, it must not be that VM's any more: it can have the
+    // same user.
+    let path = spec.disks[0].path.clone();
+    assert!(fs::metadata(&path).expect("metadata").uid() >= 430_000);
+    fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o644)).expect("set the mode");
+    let (_, mut second) = guest("most-disks-again", "");
+    second.disks = vec![Disk {
+        path: path.clone(),
+        read_only: true,
+    }];
+    drop(host().prepare(&second).expect("prepare"));
+    assert_eq!(fs::metadata(&path).expect("metadata").uid(), 0);
+    for disk in spec.disks {
+        fs::remove_file(disk.path).expect("remove");
+    }
+}
+
+/// What is left of one VM and cannot be removed does not stop the next one.
+#[test]
+#[ignore = "needs root and KVM: make test-vm"]
+fn a_broken_slot_is_skipped() {
+    let prepare = |name: &str| {
+        let (_, spec) = guest(name, "sleep 60\n");
+        host().prepare(&spec).expect("prepare").vm.boot().expect("boot")
+    };
+    let first = prepare("broken");
+    let broken = first.name();
+    let cgroup = Path::new("/sys/fs/cgroup/moat").join(&broken);
+    // A group with another one in it cannot be removed.
+    fs::create_dir(cgroup.join("stuck")).expect("create a cgroup");
+    first.kill().expect_err("the cgroup cannot be removed");
+
+    let host = host();
+    assert!(
+        host.problems().iter().any(|p| p.to_string().contains(&broken)),
+        "{:?}",
+        host.problems()
+    );
+    let second = prepare("not-broken");
+    assert_ne!(second.name(), broken);
+    second.kill().expect("kill");
+    fs::remove_dir(cgroup.join("stuck")).expect("remove");
+    fs::remove_dir(&cgroup).expect("remove");
+}
+
+/// Starts another process that runs a VM. Returns it when it has said `line`, with what follows on that line.
+fn session(role: &str, line: &str) -> (Child, String) {
     let mut session = Command::new(std::env::current_exe().expect("this test"))
         .args(["--ignored", "--exact", "--nocapture", "session_that_gets_killed"])
-        .env("MOAT_TEST_SESSION", "1")
+        .env("MOAT_TEST_SESSION", role)
         .stdout(Stdio::piped())
         .spawn()
         .expect("start another session");
@@ -447,31 +520,78 @@ fn a_killed_session_leaves_no_vm() {
     let name = output
         .lines()
         .map_while(io::Result::ok)
-        .find_map(|l| l.split_once("RUNNING ").map(|(_, name)| name.to_owned()))
-        .expect("the VM runs");
-    assert_eq!(processes(&name).len(), 1);
-    session.kill().expect("kill the session");
-    session.wait().expect("wait for the session");
+        .find_map(|l| l.split_once(line).map(|(_, name)| name.trim().to_owned()))
+        .expect("the session says so");
+    (session, name)
+}
 
+/// Waits until nothing runs in the VM's cgroup.
+fn wait_for_end(name: &str) {
     let deadline = Instant::now() + Duration::from_secs(5);
-    let events = Path::new("/sys/fs/cgroup/moat").join(&name).join("cgroup.events");
-    // Another test's session may already have removed it.
+    let events = Path::new("/sys/fs/cgroup/moat").join(name).join("cgroup.events");
     while fs::read_to_string(&events).is_ok_and(|text| text.contains("populated 1")) {
         assert!(Instant::now() < deadline, "the VM outlives its session");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// The session process is killed, so it cannot clean up. The VM ends nevertheless, and the next session removes the rest.
+#[test]
+#[ignore = "needs root and KVM: make test-vm"]
+fn a_killed_session_leaves_no_vm() {
+    let (mut session, name) = session("run", "RUNNING ");
+    assert_eq!(processes(&name).len(), 1);
+    // Like systemd, which first asks everything to end that belongs to a service.
+    let watchdogs = fs::read_to_string("/sys/fs/cgroup/moat/watchdogs/cgroup.procs").expect("read");
+    assert_eq!(watchdogs.lines().count(), 1, "{watchdogs}");
+    let status = Command::new("kill").args(["-TERM", watchdogs.trim()]).status();
+    assert!(status.expect("run kill").success());
+    session.kill().expect("kill the session");
+    session.wait().expect("wait for the session");
+    wait_for_end(&name);
     host();
     assert_gone(&name);
 }
 
+/// The session process is killed at different moments while the jailer starts Firecracker.
 #[test]
-#[ignore = "the other half of a_killed_session_leaves_no_vm"]
-fn session_that_gets_killed() {
-    if std::env::var_os("MOAT_TEST_SESSION").is_none() {
-        return;
+#[ignore = "needs root and KVM: make test-vm"]
+fn a_session_killed_while_starting_leaves_no_vm() {
+    for delay in (0..40).map(|i| Duration::from_millis(i * 2)) {
+        let (mut session, name) = session("boot", "BOOTING ");
+        std::thread::sleep(delay);
+        session.kill().expect("kill the session");
+        session.wait().expect("wait for the session");
+        // Whatever was about to start has done so by then.
+        std::thread::sleep(Duration::from_millis(100));
+        wait_for_end(&name);
+        let uid = 430_000
+            + name
+                .strip_prefix("moat-")
+                .and_then(|n| n.parse::<u32>().ok())
+                .expect("a slot");
+        let left = fs::read_dir("/proc").expect("list processes").flatten();
+        let left: Vec<_> = left
+            .filter(|p| p.metadata().is_ok_and(|m| m.uid() == uid))
+            .map(|p| p.path())
+            .collect();
+        assert!(left.is_empty(), "killed after {delay:?}, but {left:?} runs");
+        host();
+        assert_gone(&name);
     }
+}
+
+#[test]
+#[ignore = "the other half of the tests that kill a session"]
+fn session_that_gets_killed() {
+    let Ok(role) = std::env::var("MOAT_TEST_SESSION") else {
+        return;
+    };
     let (_, spec) = guest("killed", "echo DONE\nsleep 600\n");
     let NewVm { vm, .. } = host().prepare(&spec).expect("prepare");
+    if role == "boot" {
+        println!("BOOTING {}", vm.name());
+    }
     let vm = vm.boot().expect("boot");
     wait_for(&vm, "DONE");
     println!("RUNNING {}", vm.name());

@@ -22,6 +22,10 @@ pub const KERNEL: &str = "vmlinux";
 pub const CONFIG: &str = "vm.json";
 pub const ROOTFS: &str = "rootfs.ext4";
 
+/// The most disks a VM can have besides the root file system. Every device takes an interrupt line, and Firecracker has
+/// only a few of them.
+pub const MAX_DISKS: usize = 8;
+
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
 
@@ -67,7 +71,8 @@ pub struct VmSpec {
 #[derive(Clone, Debug)]
 pub struct Disk {
     /// The image file, on the file system of [`HostConfig::dir`]. A writable one belongs to the VM's user afterwards; a
-    /// read-only one keeps its owner and has to be readable for everybody.
+    /// read-only one has to be readable for everybody and keeps its owner, unless that is the user of an earlier VM:
+    /// then it belongs to root afterwards.
     pub path: PathBuf,
     /// Whether the guest can only read it.
     pub read_only: bool,
@@ -99,8 +104,10 @@ impl VmSpec {
         if self.memory_mib < 128 {
             return bad("a VM needs at least 128 MiB of memory");
         }
-        if self.disks.len() > 24 {
-            return bad("a VM has at most 24 disks besides the root file system");
+        if self.disks.len() > MAX_DISKS {
+            return Err(Error::Invalid(format!(
+                "a VM has at most {MAX_DISKS} disks besides the root file system"
+            )));
         }
         let label = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
         if self.hostname.is_empty() || self.hostname.len() > 63 || !self.hostname.bytes().all(label) {
@@ -305,6 +312,16 @@ mod tests {
                 change(|s| s.init = "/x console=ttyS0".to_owned()),
             ),
             ("a relative init path", change(|s| s.init = "bin/sh".to_owned())),
+            (
+                "too many disks",
+                change(|s| {
+                    let disk = Disk {
+                        path: "/x".into(),
+                        read_only: true,
+                    };
+                    s.disks = vec![disk; MAX_DISKS + 1];
+                }),
+            ),
             ("no bandwidth", change(|s| s.network_bandwidth = 0)),
         ] {
             assert!(spec.check().is_err(), "{name} must be refused");

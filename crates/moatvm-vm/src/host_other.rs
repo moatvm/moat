@@ -17,6 +17,11 @@ impl Host {
     }
 
     /// See the Linux version.
+    pub fn problems(&self) -> &[Error] {
+        match *self {}
+    }
+
+    /// See the Linux version.
     pub fn prepare(&self, _: &VmSpec) -> Result<NewVm> {
         match *self {}
     }
@@ -27,6 +32,11 @@ impl Host {
 pub enum Prepared {}
 
 impl Prepared {
+    /// See the Linux version.
+    pub fn name(&self) -> String {
+        match *self {}
+    }
+
     /// See the Linux version.
     pub fn boot(self) -> Result<Vm> {
         match self {}

@@ -27,7 +27,7 @@ mod slot;
 
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 
-pub use config::{Disk, HostConfig, VmSpec};
+pub use config::{Disk, HostConfig, MAX_DISKS, VmSpec};
 pub use denial::Denial;
 pub use error::Error;
 pub use firewall::Counters;

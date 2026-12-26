@@ -11,13 +11,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rustix::fs::{FileType, Mode, OFlags};
+use rustix::net::sockopt::{Timeout, set_socket_timeout};
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
 use crate::cgroup::Cgroup;
 use crate::config::{self, HostConfig, VmSpec};
 use crate::error::Context;
 use crate::firewall::Counters;
 use crate::net::{self, Namespace};
-use crate::slot::Slot;
+use crate::slot::{self, Slot};
 use crate::vsock;
 use crate::{Error, NewVm, Result};
 
@@ -27,11 +29,14 @@ pub use crate::net::Denials;
 const CONSOLE: usize = 64 << 10;
 /// How long Firecracker and the guest have to accept a vsock connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+/// How many slots with leftovers that cannot be removed a new VM skips.
+const MAX_BROKEN_SLOTS: usize = 16;
 
 /// This machine as a place for VMs.
 #[derive(Debug)]
 pub struct Host {
     config: HostConfig,
+    problems: Vec<Error>,
 }
 
 impl Host {
@@ -50,7 +55,10 @@ impl Host {
         if !Path::new("/sys/fs/cgroup/cgroup.controllers").exists() {
             return missing("microVMs need cgroup v2 at /sys/fs/cgroup");
         }
-        let mut host = Self { config };
+        let mut host = Self {
+            config,
+            problems: Vec::new(),
+        };
         for path in [
             &mut host.config.firecracker,
             &mut host.config.jailer,
@@ -65,9 +73,17 @@ impl Host {
         fs::set_permissions(host.config.dir.join("jail"), fs::Permissions::from_mode(0o700))
             .context(|| format!("restrict {}", jails.display()))?;
         for slot in Slot::unused().context(|| "look for crashed sessions".to_owned())? {
-            Resources::of(&host, slot)?.release()?;
+            if let Err(e) = Resources::of(&host, slot)?.clean() {
+                host.problems.push(e);
+            }
         }
         Ok(host)
+    }
+
+    /// What earlier sessions left behind and [`Host::open`] could not remove, in the worst case a VM that cannot be
+    /// ended. It does not get in the way of new VMs, but the user should know.
+    pub fn problems(&self) -> &[Error] {
+        &self.problems
     }
 
     fn jails(&self) -> Result<PathBuf> {
@@ -79,10 +95,7 @@ impl Host {
     /// `spec.rootfs` may be gone.
     pub fn prepare(&self, spec: &VmSpec) -> Result<NewVm> {
         spec.check()?;
-        let slot = Slot::claim().context(|| "find a slot for the VM".to_owned())?;
-        let resources = Resources::of(self, slot)?;
-        // Whatever a crashed session left under this number.
-        resources.release()?;
+        let resources = self.free_slot()?;
         let network = &resources.network;
         resources
             .cgroup
@@ -107,6 +120,18 @@ impl Host {
             sockets,
             denials,
         })
+    }
+
+    /// A slot with nothing in it. If what a crashed session left under a number cannot be removed, it takes the next.
+    fn free_slot(&self) -> Result<Resources> {
+        let mut broken = 0;
+        loop {
+            let slot = Slot::claim().context(|| "find a slot for the VM".to_owned())?;
+            match Resources::of(self, slot)?.clean() {
+                Err(_) if broken < MAX_BROKEN_SLOTS => broken += 1,
+                other => return other,
+            }
+        }
     }
 
     /// Puts the kernel, the disks and the configuration into the chroot. Returns the size of the largest disk.
@@ -137,6 +162,10 @@ impl Host {
             fs::hard_link(&disk.path, &path).context(|| what(&disk.path))?;
             largest = largest.max(size(&path)?);
             if disk.read_only {
+                // A disk that an earlier VM could write to belongs to that VM's user, and a later VM can have the same.
+                if slot::is_vm_user(owner(&path)?) {
+                    lchown(&path, Some(0), Some(0)).context(|| format!("take {} back", path.display()))?;
+                }
                 readable(&path)?
             } else {
                 give(&path, uid)?
@@ -156,6 +185,11 @@ fn size(path: &Path) -> Result<u64> {
         return Err(Error::Invalid(format!("{} is not a regular file", path.display())));
     }
     Ok(metadata.len())
+}
+
+fn owner(path: &Path) -> Result<u32> {
+    let metadata = fs::symlink_metadata(path).context(|| path.display().to_string())?;
+    Ok(metadata.uid())
 }
 
 /// Makes a file the VM's.
@@ -206,6 +240,18 @@ impl Resources {
         })
     }
 
+    /// Removes what is left under this number from before. If that fails, the number stays taken until this process
+    /// ends: every later VM would run into the same, and get the same user as what is left.
+    fn clean(self) -> Result<Self> {
+        match self.release() {
+            Ok(()) => Ok(self),
+            Err(e) => {
+                std::mem::forget(self);
+                Err(e)
+            }
+        }
+    }
+
     /// Ends the VM and removes everything. What is not there is fine.
     fn release(&self) -> Result<()> {
         let name = self.slot.name();
@@ -244,12 +290,24 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    /// See [`Vm::name`].
+    pub fn name(&self) -> String {
+        self.resources.slot.name()
+    }
+
     /// Starts Firecracker. Returns when the guest begins to boot.
     pub fn boot(self) -> Result<Vm> {
-        let watchdog = Watchdog::start(self.resources.cgroup.dir()).context(|| "start the watchdog".to_owned())?;
+        let cgroup = self.resources.cgroup.dir();
+        let watchdog = Watchdog::start(&cgroup.join("cgroup.kill"), cgroup, &Cgroup::watchdogs())
+            .context(|| "start the watchdog".to_owned())?;
         let uid = self.resources.slot.uid().to_string();
-        let mut command = Command::new(&self.jailer);
+        // The jailer is in the cgroup before it does anything, so the watchdog also reaches it while it starts. If the
+        // cgroup is gone already, nothing starts.
+        let mut command = Command::new("/bin/sh");
         command
+            .args(["-c", r#"echo $$ > "$1" && shift && exec "$@""#, "moat-jailer"])
+            .arg(cgroup.join("cgroup.procs"))
+            .arg(&self.jailer)
             .args(["--id", &self.resources.slot.name(), "--uid", &uid, "--gid", &uid])
             .arg("--exec-file")
             .arg(&self.firecracker)
@@ -257,7 +315,7 @@ impl Prepared {
             .arg(&self.jails)
             .arg("--netns")
             .arg(self.resources.network.path())
-            // The cgroup exists already, with its limits; the jailer only moves itself there.
+            // Where it already is. Otherwise the jailer would look for a place of its own.
             .args(["--cgroup-version", "2", "--parent-cgroup", &self.resources.cgroup.name])
             .args(["--resource-limit", "no-file=1024"])
             .args(["--resource-limit", &format!("fsize={}", self.largest_disk)])
@@ -351,7 +409,14 @@ fn connect_owned(path: &Path, uid: u32) -> io::Result<UnixStream> {
             "the vsock socket is not the one Firecracker makes",
         ));
     }
-    UnixStream::connect(format!("/proc/self/fd/{}", file.as_raw_fd()))
+    let address = SocketAddrUnix::new(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+    let socket = rustix::net::socket_with(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::CLOEXEC, None)?;
+    // Also for connecting: that waits as long as the other side does not accept what is in its queue.
+    set_socket_timeout(&socket, Timeout::Send, Some(CONNECT_TIMEOUT))?;
+    match rustix::net::connect(&socket, &address) {
+        Err(rustix::io::Errno::AGAIN) => Err(io::ErrorKind::TimedOut.into()),
+        other => Ok(other.map(|()| socket.into())?),
+    }
 }
 
 /// Ends the VM when this process dies without doing it, for example by SIGKILL.
@@ -361,16 +426,23 @@ struct Watchdog {
 }
 
 impl Watchdog {
-    fn start(cgroup: &Path) -> io::Result<Self> {
-        // `read` returns when the other end of the pipe closes, which the kernel does when this process ends. The file
-        // is opened before, so it is this cgroup's, even if another one gets its name later.
-        let process = Command::new("sh")
-            .args([
-                "-c",
-                r#"exec 3>"$1/cgroup.kill" && echo && read -r _; echo 1 >&3"#,
-                "moat-watchdog",
-            ])
-            .arg(cgroup)
+    /// `kill` is the file that ends everything in the cgroup `dir`, `home` the one through which the watchdog joins a
+    /// cgroup of its own.
+    ///
+    /// It ignores the signals that end the session with everything around it. `read` returns when the other end of the
+    /// pipe closes, which the kernel does when the session's process ends. The file is opened before, so it is this
+    /// cgroup's, even if another one gets its name later: once the cgroup is gone, writing to it fails. Removing the
+    /// cgroup keeps out a jailer that was about to join.
+    fn start(kill: &Path, dir: &Path, home: &Path) -> io::Result<Self> {
+        const SCRIPT: &str = r#"
+            trap '' HUP INT TERM
+            echo $$ > "$3" && exec 3> "$1" && echo || exit 1
+            read -r _
+            while echo 1 >&3 && ! rmdir "$2"; do sleep 0.1; done
+        "#;
+        let process = Command::new("/bin/sh")
+            .args(["-c", SCRIPT, "moat-watchdog"])
+            .args([kill, dir, home])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -446,6 +518,8 @@ mod tests {
     use std::os::unix::fs::symlink;
     use std::os::unix::net::UnixListener;
 
+    use rustix::process::{Pid, Signal};
+
     use super::*;
 
     /// Needs no root: the test's own user plays the VM's.
@@ -476,18 +550,69 @@ mod tests {
     }
 
     #[test]
+    fn a_full_queue_does_not_block() {
+        let dir = std::env::temp_dir().join(format!("moat-queue-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create");
+        let path = dir.join("socket");
+        let listener = UnixListener::bind(&path).expect("listen");
+        rustix::net::listen(&listener, 1).expect("shorten the queue");
+        let uid = rustix::process::geteuid().as_raw();
+        let started = Instant::now();
+        // Nobody accepts.
+        let mut waiting = Vec::new();
+        let error = loop {
+            match connect_owned(&path, uid) {
+                Ok(stream) => waiting.push(stream),
+                Err(e) => break e,
+            }
+            assert!(waiting.len() < 10, "the queue is never full");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < 5 * CONNECT_TIMEOUT, "{:?}", started.elapsed());
+        fs::remove_dir_all(&dir).expect("remove");
+    }
+
+    #[test]
     fn watchdog_acts_when_the_pipe_closes() {
         let dir = std::env::temp_dir().join(format!("moat-watchdog-{}", std::process::id()));
-        fs::create_dir_all(&dir).expect("create");
-        let kill = dir.join("cgroup.kill");
-        let watchdog = Watchdog::start(&dir).expect("start");
+        let cgroup = dir.join("cgroup");
+        fs::create_dir_all(&cgroup).expect("create");
+        let (kill, home) = (dir.join("cgroup.kill"), dir.join("cgroup.procs"));
+        let watchdog = Watchdog::start(&kill, &cgroup, &home).expect("start");
+        let pid = watchdog.process.id();
+        assert_eq!(fs::read_to_string(&home).expect("read"), format!("{pid}\n"));
+        // What reaches everything that belongs to the session, when somebody ends it.
+        for signal in [Signal::TERM, Signal::HUP, Signal::INT] {
+            let pid = Pid::from_child(&watchdog.process);
+            rustix::process::kill_process(pid, signal).expect("send a signal");
+        }
+        std::thread::sleep(Duration::from_millis(100));
         assert_eq!(fs::read_to_string(&kill).expect("read"), "", "it must wait");
         drop(watchdog);
         assert_eq!(fs::read_to_string(&kill).expect("read"), "1\n");
+        assert!(!cgroup.exists(), "nothing may join the cgroup any more");
         fs::remove_dir_all(&dir).expect("remove");
         assert!(
-            Watchdog::start(&dir).is_err(),
+            Watchdog::start(&kill, &cgroup, &home).is_err(),
             "without a cgroup there is nothing to watch"
         );
+    }
+
+    /// The processes are ended before the cgroup can be removed.
+    #[test]
+    fn watchdog_tries_until_the_cgroup_is_empty() {
+        let dir = std::env::temp_dir().join(format!("moat-retry-{}", std::process::id()));
+        let process = dir.join("cgroup/process");
+        fs::create_dir_all(&process).expect("create");
+        let (kill, home) = (dir.join("cgroup.kill"), dir.join("cgroup.procs"));
+        let watchdog = Watchdog::start(&kill, &dir.join("cgroup"), &home).expect("start");
+        std::thread::scope(|s| {
+            s.spawn(|| drop(watchdog));
+            std::thread::sleep(Duration::from_millis(300));
+            fs::remove_dir(&process).expect("remove");
+        });
+        assert!(fs::read_to_string(&kill).expect("read").lines().count() > 1);
+        assert!(!dir.join("cgroup").exists());
+        fs::remove_dir_all(&dir).expect("remove");
     }
 }
