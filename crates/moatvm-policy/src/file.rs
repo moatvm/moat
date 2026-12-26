@@ -13,8 +13,8 @@ pub enum Error {
     Syntax(toml::de::Error),
     /// A name in `presets` that is not a preset.
     Preset(String),
-    /// `anthropic` and `anthropic:subscription` together: one replaces credentials, the other leaves them alone.
-    BothAnthropic,
+    /// Two presets that exclude each other, such as `anthropic` and `anthropic:subscription`.
+    Both(Preset, Preset),
     /// A `host` that is neither a host name nor `*.` and a host name.
     Host(String),
     /// A `methods` that is empty or holds something that is not in [`METHODS`].
@@ -31,9 +31,8 @@ impl fmt::Display for Error {
                 let known: Vec<_> = Preset::ALL.iter().map(|preset| preset.name()).collect();
                 write!(f, "policy: unknown preset {name:?} (known: {})", known.join(", "))
             }
-            Self::BothAnthropic => {
-                let (key, subscription) = (Preset::Anthropic, Preset::AnthropicSubscription);
-                write!(f, "policy: use either the preset {key} or {subscription}, not both")
+            Self::Both(one, other) => {
+                write!(f, "policy: use either the preset {one} or {other}, not both")
             }
             Self::Host(host) => write!(f, "policy: {host:?} is not a host name or *.<host name>"),
             Self::Methods(host) => {
@@ -140,8 +139,8 @@ impl Policy {
             .into_iter()
             .map(|name| Preset::parse(&name).ok_or(Error::Preset(name)))
             .collect::<Result<_, _>>()?;
-        if presets.contains(&Preset::Anthropic) && presets.contains(&Preset::AnthropicSubscription) {
-            return Err(Error::BothAnthropic);
+        if let Some((one, other)) = Preset::conflict(&presets) {
+            return Err(Error::Both(one, other));
         }
         Ok(Self {
             mode: match mode {
@@ -243,6 +242,10 @@ mod tests {
             ),
             (
                 "[network]\npresets = [\"anthropic\", \"anthropic:subscription\"]".into(),
+                "not both",
+            ),
+            (
+                "[network]\npresets = [\"openai:subscription\", \"npm\", \"openai\"]".into(),
                 "not both",
             ),
             (rule("action = \"allow\""), "missing field `host`"),

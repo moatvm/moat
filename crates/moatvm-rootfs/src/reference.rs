@@ -18,7 +18,7 @@ pub enum Reference {
         /// The digest the reference pins.
         digest: Option<Digest>,
     },
-    /// An OCI layout, a directory on this machine: `oci:/path/to/layout`.
+    /// An OCI layout, a directory on this machine: `oci:/path/to/layout`, or only the path if it begins with `/` or `.`.
     Layout(PathBuf),
 }
 
@@ -34,6 +34,10 @@ impl FromStr for Reference {
             } else {
                 Ok(Reference::Layout(path.into()))
             };
+        }
+        // No name of an image begins like this.
+        if s.starts_with(['/', '.']) {
+            return Ok(Reference::Layout(s.into()));
         }
         let (name, digest) = match s.split_once('@') {
             Some((name, digest)) => match digest.parse() {
@@ -126,6 +130,10 @@ mod tests {
             ("localhost:5000/a/b/c", "localhost:5000/a/b/c:latest".to_owned()),
             ("localhost/x:y", "localhost/x:y".to_owned()),
             ("oci:/tmp/layout", "oci:/tmp/layout".to_owned()),
+            ("oci:layout", "oci:layout".to_owned()),
+            ("/tmp/layout", "oci:/tmp/layout".to_owned()),
+            ("./layout", "oci:./layout".to_owned()),
+            ("..", "oci:..".to_owned()),
             (
                 &format!("debian:13@{digest}"),
                 format!("docker.io/library/debian@{digest}"),
