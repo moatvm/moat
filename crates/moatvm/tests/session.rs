@@ -5,16 +5,22 @@
 
 #![cfg(target_os = "linux")]
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use moatvm_policy::{Mode, Preset};
 use moatvm_session::agent::{self, Access, Agent};
-use moatvm_session::{Machine, Outcome, Repository, Session, Spec, User};
+use moatvm_session::{Machine, Outcome, Repository, Server, Session, Spec, User};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+use rustix::termios::{Winsize, tcsetwinsize};
 
 /// It looks like a key, but Anthropic does not know it.
 const KEY: &str = "sk-ant-api03-this-is-not-a-real-key";
@@ -70,7 +76,8 @@ impl Project {
             policy: agent::policy(None, &[Preset::Npm, Preset::GithubRead], Mode::Deny, &access).expect("policy"),
             repository: Repository::open(&self.0, User::current().expect("user")).expect("repository"),
         };
-        Session::start(&machine, spec, &|step| eprintln!("{step}")).expect("start")
+        let server = Arc::new(Server::foreground());
+        Session::start(&machine, spec, &server, &|step| eprintln!("{step}")).expect("start")
     }
 
     fn show(&self, outcome: &Outcome, file: &str) -> String {
@@ -94,6 +101,7 @@ fn assert_clean() {
         .filter(|name| name != ".lock")
         .collect();
     assert!(work.is_empty(), "{work:?}");
+    assert_eq!(fs::read_dir(state.join("run")).expect("run").count(), 0);
     let jails = fs::read_dir(state.join("vms/jail/firecracker")).expect("jails").count();
     assert_eq!(jails, 0);
 }
@@ -302,5 +310,140 @@ fn claude_code_reaches_the_api() {
     assert!(log.contains(r#""path":"/v1/messages","decision":"allow""#), "{log}");
     assert!(log.contains(r#""status":401"#), "{log}");
     assert!(!log.contains(KEY) && !out.contains(KEY) && !err.contains(KEY));
+    assert_clean();
+}
+
+/// A terminal with a person at it.
+struct Terminal {
+    screen: File,
+    program: Child,
+    seen: String,
+}
+
+impl Terminal {
+    fn new(rows: u16, cols: u16, mut command: Command) -> Self {
+        let screen = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC).expect("openpt");
+        grantpt(&screen).expect("grantpt");
+        unlockpt(&screen).expect("unlockpt");
+        let name = ptsname(&screen, Vec::new()).expect("ptsname");
+        let name = name.into_string().expect("name");
+        let end = || File::options().read(true).write(true).open(&name).expect("open");
+        let size = Winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        tcsetwinsize(&screen, size).expect("size");
+        let program = command.stdin(end()).stdout(end()).stderr(end()).spawn().expect("start");
+        Self {
+            screen: screen.into(),
+            program,
+            seen: String::new(),
+        }
+    }
+
+    fn type_in(&mut self, keys: &[u8]) {
+        self.screen.write_all(keys).expect("type");
+    }
+
+    fn wait_for(&mut self, text: &str) {
+        let until = Instant::now() + Duration::from_secs(90);
+        while !self.seen.contains(text) {
+            assert!(Instant::now() < until, "waiting for {text:?}: {:?}", self.seen);
+            let pause = Timespec {
+                tv_sec: 0,
+                tv_nsec: 100_000_000,
+            };
+            if poll(&mut [PollFd::new(&self.screen.as_fd(), PollFlags::IN)], Some(&pause)).expect("poll") > 0 {
+                let mut buf = [0; 4096];
+                let n = self.screen.read(&mut buf).expect("read");
+                self.seen += &String::from_utf8_lossy(&buf[..n]);
+            }
+        }
+    }
+}
+
+/// Runs `moat` as the user, without root.
+fn moat(args: &[&str]) -> Output {
+    let mut command = User::current().expect("user").command(from_env("MOAT"));
+    let command = command.args(args).env("MOAT_STATE_DIR", from_env("MOAT_STATE_DIR"));
+    command.output().expect("moat")
+}
+
+/// Claude Code goes on when the terminal it was started in is closed. After that everything goes without root.
+#[test]
+#[ignore = "needs root, KVM and make dist: make test-session"]
+fn claude_code_is_left_and_shown_again() {
+    let project = Project::new("detach");
+    let mut command = Command::new(from_env("MOAT"));
+    command.args(["run", "claude"]).current_dir(&project.0);
+    command.env("ANTHROPIC_API_KEY", KEY).env("TERM", "xterm-256color");
+    let mut first = Terminal::new(30, 100, command);
+    // The end of the line below its input.
+    first.wait_for("for shortcuts");
+    first.type_in(b"a draft");
+    first.wait_for("draft");
+    first.type_in(b"\x11");
+    first.wait_for("leave: the agent goes on");
+    first.type_in(b"d");
+    first.wait_for("Come back with: moat attach");
+    assert!(first.program.wait().expect("wait").success());
+    drop(first);
+
+    let text = |output: &Output| {
+        let out = [output.stdout.as_slice(), output.stderr.as_slice()].concat();
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    let list = moat(&["ls"]);
+    assert!(text(&list).contains("detached"), "{list:?}");
+    assert!(text(&list).contains(&project.0.display().to_string()), "{list:?}");
+    let script = "id -u; test ! -t 0; echo hello >new; git add new; git commit -qm new; echo more >more; exit 6";
+    let done = moat(&["exec", "--", "sh", "-c", script]);
+    assert_eq!((done.status.code(), text(&done).trim()), (Some(6), "1000"), "{done:?}");
+    let pulled = moat(&["pull"]);
+    assert!(text(&pulled).contains("1 commit on the branch moat/"), "{pulled:?}");
+    assert!(text(&pulled).contains("not committed yet"), "{pulled:?}");
+    let branch = project.sh("git for-each-ref --format='%(refname:short)' refs/heads/moat");
+    assert_eq!(project.sh(&format!("git show {branch}:new")), "hello");
+    assert_eq!(moat(&["attach"]).status.code(), Some(125), "without a terminal");
+    // With sudo it is still the user who does it.
+    let mut again = Command::new(from_env("MOAT"));
+    let again = again.arg("pull").output().expect("moat");
+    assert!(
+        again.status.success() && text(&again).contains("as before"),
+        "{again:?}"
+    );
+    let cache = "find ~/.cache/moat -maxdepth 1 -name 'pull.*'";
+    assert_eq!(project.sh(cache), "", "nothing is left");
+
+    let mut command = User::current().expect("user").command(from_env("MOAT"));
+    command.arg("attach").env("MOAT_STATE_DIR", from_env("MOAT_STATE_DIR"));
+    let mut second = Terminal::new(40, 120, command);
+    second.wait_for("a draft");
+    let stopped = moat(&["stop", &branch]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    assert!(
+        text(&stopped).contains(&format!("2 commits on the branch {branch}")),
+        "{stopped:?}"
+    );
+    second.wait_for("2 commits on the branch");
+    second.program.wait().expect("wait");
+
+    // Whoever comes too late still gets to know it.
+    let late = moat(&["attach", &branch]);
+    assert!(
+        text(&late).contains("has ended") && text(&late).contains("2 commits"),
+        "{late:?}"
+    );
+    assert_eq!(project.sh(&format!("git show {branch}:more")), "more");
+    assert_eq!(late.status.code(), Some(0));
+    assert_eq!(
+        moat(&["exec", &branch, "--", "true"]).status.code(),
+        Some(125),
+        "nothing has run"
+    );
+    assert_eq!(project.sh("find .git ! -user \"$(id -u)\""), "");
+    assert_eq!(text(&moat(&["ls"])).lines().count(), 1);
     assert_clean();
 }

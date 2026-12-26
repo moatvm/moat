@@ -54,7 +54,11 @@ fn guest_process() {
 
 /// The guest of the tests, also for other modules.
 pub(crate) fn guest() -> Guest<impl Dial + Send + Sync + 'static> {
-    Guest::new(|_| UnixStream::connect(&*GUEST))
+    Guest::new(|_| UnixStream::connect(guest_socket()))
+}
+
+pub(crate) fn guest_socket() -> &'static Path {
+    &GUEST
 }
 
 /// A directory with the user's repository, the place of the guest's workspace, and one for the import.
@@ -158,6 +162,93 @@ impl Drop for Setup {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+/// The agent goes on meanwhile, so nothing in its workspace may change.
+#[test]
+fn commits_come_back_while_the_agent_works() {
+    let setup = Setup::new("so-far");
+    setup.send();
+    let pull = || {
+        let mut file = File::create(setup.bundle()).expect("create");
+        let repository = &setup.repository;
+        let collected = repository
+            .collect_so_far(&guest(), &setup.agent, &mut file)
+            .expect("collect");
+        let _ = fs::remove_dir_all(setup.dir.join("import/quarantine"));
+        let imported = collected.any.then(|| setup.import().expect("import").expect("commits"));
+        (imported, collected.left_behind)
+    };
+    // Left behind by a pull that was killed.
+    setup.in_guest("touch -t 202001010000 ../transfer/so-far-1.bundle");
+    assert_eq!(pull(), (None, Vec::new()));
+
+    setup.in_guest(
+        "echo three >file; git commit -qam three; echo four >file; echo new >new; git add new; touch .git/x.lock",
+    );
+    let before = setup.in_guest("git status --porcelain; git rev-parse HEAD; ls .git");
+    let (imported, notes) = pull();
+    let imported = imported.expect("commits");
+    assert_eq!(
+        (imported.branch.as_str(), imported.commits, imported.unchanged),
+        (BRANCH, 1, false)
+    );
+    assert!(notes[0].contains("not committed yet"), "{notes:?}");
+    assert_eq!(setup.user("git show moat/test:file"), "three");
+    assert_eq!(
+        setup.in_guest("git status --porcelain; git rev-parse HEAD; ls .git"),
+        before
+    );
+    assert_eq!(sh(&setup.dir.join("transfer"), "ls"), "", "nothing is left there");
+
+    // One that is interrupted before Git writes something.
+    setup.repository.abandon_so_far(&guest(), &setup.agent);
+    let mut file = File::create(setup.bundle()).expect("create");
+    let interrupted = setup.repository.collect_so_far(&guest(), &setup.agent, &mut file);
+    assert!(interrupted.is_err(), "{interrupted:?}");
+    assert_eq!(sh(&setup.dir.join("transfer"), "find . -type f"), "");
+    setup.in_guest("rmdir ../transfer/*.lock");
+
+    // Nothing new, then something more. The end of the session brings the rest onto the same branch.
+    assert!(pull().0.expect("commits").unchanged);
+    setup.in_guest("git commit -qam four");
+    assert_eq!(pull().0.expect("commits").commits, 2);
+    setup.in_guest("echo five >file");
+    assert!(setup.collect().expect("collect"));
+    let _ = fs::remove_dir_all(setup.dir.join("import/quarantine"));
+    let imported = setup.import().expect("import").expect("commits");
+    assert_eq!((imported.branch.as_str(), imported.commits), (BRANCH, 3));
+    assert_eq!(
+        setup.user("git show moat/test:file; git show moat/test:new"),
+        "five\nnew"
+    );
+}
+
+/// What the user has already is never lost: not when the agent rewrites its commits, and not when the user works there.
+#[test]
+fn a_branch_that_cannot_move_forward_stays_and_another_one_is_made() {
+    let setup = Setup::new("names");
+    setup.send();
+    let import = |script: &str| {
+        setup.in_guest(script);
+        assert!(setup.collect().expect("collect"));
+        let _ = fs::remove_dir_all(setup.dir.join("import/quarantine"));
+        setup.import().expect("import").expect("commits").branch
+    };
+    assert_eq!(import("echo a >file; git commit -qam first"), "moat/test");
+    assert_eq!(import("git commit -q --amend -m rewritten"), "moat/test-2");
+    assert_eq!(import("echo b >file; git commit -qam more"), "moat/test-2");
+    assert_eq!(setup.user("git log -1 --format=%s moat/test"), "first");
+    assert_eq!(setup.user("git log -1 --format=%s moat/test-2"), "more");
+    setup.user("git checkout -qf moat/test-2");
+    assert_eq!(import("echo c >file; git commit -qam last"), "moat/test-3");
+    assert_eq!(
+        setup.user("git log -1 --format=%s; git status --porcelain --untracked-files=no"),
+        "more"
+    );
+    // Also in a second worktree.
+    setup.user("git worktree add -q ../tree moat/test-3");
+    assert_eq!(import("echo d >file; git commit -qam end"), "moat/test-4");
 }
 
 #[test]

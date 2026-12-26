@@ -16,6 +16,7 @@ use moatvm_proto::{Exec, printable};
 use rustix::fs::OFlags;
 
 use crate::user::{self, User};
+use crate::wire::Info;
 use crate::{Error, Result};
 
 /// Where the workspace is in the VM.
@@ -69,6 +70,24 @@ const STOP: &str = "kill -KILL -1 2>/dev/null; rm -f /.moat-reserve";
 /// Packs what is new. What it prints is for [`note`].
 const COLLECT: &str = include_str!("collect.sh");
 
+/// Packs what is new so far, while the agent goes on, and changes nothing in its workspace. Arguments: bundle, base
+/// commit, the most bytes the bundle may have. What it prints is for [`note`].
+const COLLECT_SO_FAR: &str = r#"set -eu
+find "$(dirname "$1")" -maxdepth 1 -name 'so-far-*' -mmin +30 -exec rm -rf {} + || :
+if [ -n "$(git --no-optional-locks status --porcelain | head -n 1)" ]; then echo "pending yes"; fi
+new=$(git rev-list -n 1 HEAD "^$2")
+if [ -z "$new" ]; then exit 3; fi
+git bundle create -q "$1" HEAD "^$2"
+if [ "$(wc -c <"$1")" -gt "$3" ]; then
+  rm -f "$1"
+  echo "the result is larger than $3 bytes" >&2
+  exit 1
+fi
+"#;
+
+/// How many names a branch can get when those before are taken.
+const MAX_NAMES: u32 = 100;
+
 /// The repository the session works on.
 #[derive(Clone, Debug)]
 pub struct Repository {
@@ -99,7 +118,10 @@ pub struct Collected {
 /// What a session has brought.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Imported {
+    /// Another one than was asked for if that could not take the commits without losing some.
     pub branch: String,
+    /// Whether the branch was already like this.
+    pub unchanged: bool,
     pub commit: String,
     /// How many commits the branch has that the base does not.
     pub commits: u64,
@@ -150,9 +172,32 @@ impl Repository {
         Ok(repository)
     }
 
+    /// The repository of a session that runs in another process.
+    pub(crate) fn of(session: &Info, user: User) -> Self {
+        Self {
+            root: session.repository.clone(),
+            user,
+            base: session.base.clone(),
+            object_format: session.object_format.clone(),
+            author: Default::default(),
+            guest_dir: GUEST_DIR.to_owned(),
+            guest_transfer: GUEST_TRANSFER.to_owned(),
+            max_result: MAX_RESULT,
+            dirty: false,
+        }
+    }
+
     /// The commit the agent starts from.
     pub fn base(&self) -> &str {
         &self.base
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn object_format(&self) -> &str {
+        &self.object_format
     }
 
     /// Whose repository it is, or who called `sudo`.
@@ -228,13 +273,43 @@ impl Repository {
         Ok(())
     }
 
-    /// Fetches what is new in the guest into `to`, a bundle.
+    /// Fetches what is new in the guest into `to`, a bundle. The agent has ended.
     pub fn collect<D: Dial>(&self, guest: &Guest<D>, agent: &Exec, to: &mut File) -> Result<Collected> {
+        self.collect_with(COLLECT, "result", guest, agent, to)
+    }
+
+    /// Fetches the new commits in the guest into `to`, a bundle, while the agent goes on.
+    pub(crate) fn collect_so_far<D: Dial>(&self, guest: &Guest<D>, agent: &Exec, to: &mut File) -> Result<Collected> {
+        let collected = self.collect_with(COLLECT_SO_FAR, &so_far(), guest, agent, to);
+        // It is only in the way, and the space is the agent's.
+        let _ = run(guest, agent, "/", r#"rm -f "$1""#, &[&self.so_far_bundle()], SHORT);
+        collected
+    }
+
+    /// Removes what [`Repository::collect_so_far`] is writing in the guest. It goes on until this process ends, so a
+    /// directory takes the place of the file that Git would write next.
+    pub(crate) fn abandon_so_far<D: Dial>(&self, guest: &Guest<D>, agent: &Exec) {
+        let script = r#"rm -f "$1" "$1.lock"; mkdir -p "$1.lock""#;
+        let _ = run(guest, agent, "/", script, &[&self.so_far_bundle()], SHORT);
+    }
+
+    fn so_far_bundle(&self) -> String {
+        format!("{}/{}.bundle", self.guest_transfer, so_far())
+    }
+
+    fn collect_with<D: Dial>(
+        &self,
+        script: &str,
+        name: &str,
+        guest: &Guest<D>,
+        agent: &Exec,
+        to: &mut File,
+    ) -> Result<Collected> {
         let failed = |e: String| Error::Workspace(format!("fetch the result from the VM: {e}"));
-        let outbox = format!("{}/result.bundle", self.guest_transfer);
+        let outbox = format!("{}/{name}.bundle", self.guest_transfer);
         let most = self.max_result.to_string();
         let args = [outbox.as_str(), &self.base, &most];
-        let done = run(guest, agent, &self.guest_dir, COLLECT, &args, LONG).map_err(failed)?;
+        let done = run(guest, agent, &self.guest_dir, script, &args, LONG).map_err(failed)?;
         if done.any {
             let limits = Limits {
                 bytes: self.max_result,
@@ -248,8 +323,9 @@ impl Repository {
         })
     }
 
-    /// Takes the commits in `bundle` over as the branch `branch`. `dir` is an empty directory of the user's. Returns
-    /// `None` if they are all in the base already.
+    /// Takes the commits in `bundle` over as the branch `branch`. If there is one already it only moves forward; if that
+    /// is not possible, or if the user works on it, the commits get a branch `<branch>-2` and so on. `dir` is an empty
+    /// directory of the user's. Returns `None` if they are all in the base already.
     pub fn import(&self, bundle: &Path, dir: &Path, branch: &str) -> Result<Option<Imported>> {
         let failed = |e: String| Error::Workspace(format!("take over the result: {e}"));
         let quarantine = dir.join("quarantine");
@@ -301,6 +377,41 @@ impl Repository {
             return Ok(None);
         }
 
+        let mut names = (1..=MAX_NAMES).map(|n| {
+            if n == 1 {
+                branch.to_owned()
+            } else {
+                format!("{branch}-{n}")
+            }
+        });
+        let (branch, unchanged) = loop {
+            let Some(name) = names.next() else {
+                return Err(failed(format!("there are too many branches like {branch}")));
+            };
+            let reference = format!("refs/heads/{name}");
+            let there = self
+                .ask(&["for-each-ref", "--format=%(objectname) %(worktreepath)", &reference])
+                .map_err(failed)?;
+            let Some((old, worktree)) = there.split_once(' ') else {
+                break (name, false);
+            };
+            if old == commit {
+                break (name, true);
+            }
+            if worktree.is_empty() && checked(&quarantine, &["merge-base", "--is-ancestor", old, commit]).is_ok() {
+                break (name, false);
+            }
+        };
+        let done = |commits| Imported {
+            branch: branch.clone(),
+            unchanged,
+            commit: commit.to_owned(),
+            commits,
+        };
+        if unchanged {
+            return Ok(Some(done(new(&self.root)?)));
+        }
+
         const RESULT: &str = "refs/moat/result";
         checked(&quarantine, &["update-ref", RESULT, commit])?;
         let from = quarantine
@@ -312,11 +423,7 @@ impl Repository {
             "fetch", "-q", "--no-tags", "--no-prune", "--no-write-fetch-head", "--no-recurse-submodules",
             "--no-auto-maintenance", from, &format!("{RESULT}:refs/heads/{branch}"),
         ])?;
-        Ok(Some(Imported {
-            branch: branch.to_owned(),
-            commit: commit.to_owned(),
-            commits: new(&self.root)?,
-        }))
+        Ok(Some(done(new(&self.root)?)))
     }
 }
 
@@ -344,6 +451,7 @@ fn note(line: &str) -> Option<String> {
         "uncommitted" => format!("not everything that was uncommitted is on the branch: {what}"),
         "nested" => format!("{what} was a Git repository of its own: its files are on the branch, its history is not"),
         "submodule" => format!("the submodule {what} had changes that did not come back"),
+        "pending" => "there are changes that are not committed yet. They come back when the session ends".to_owned(),
         "worktree" => format!("the worktree {what} had changes that did not come back"),
         _ => return None,
     })
@@ -388,6 +496,11 @@ fn run<D: Dial>(
     }
 }
 
+/// Several commands can do this at the same time.
+fn so_far() -> String {
+    format!("so-far-{}", std::process::id())
+}
+
 /// Makes the directory for the workspace, for the user of `agent`.
 pub(crate) fn make_dir<D: Dial>(guest: &Guest<D>, agent: &Exec) -> Result<()> {
     prepare(guest, &Exec::default(), MAKE_DIR, &[GUEST_DIR, &agent.user])
@@ -407,9 +520,11 @@ pub(crate) fn prepare<D: Dial>(guest: &Guest<D>, agent: &Exec, script: &str, arg
         .map_err(|e| Error::Guest(format!("prepare the guest: {e}")))
 }
 
-/// Removes a directory with everything in it, if it is there.
-pub(crate) fn remove(dir: &Path) {
-    let _ = fs::remove_dir_all(dir);
+/// Removes a file, or a directory with everything in it, if it is there.
+pub(crate) fn remove(path: &Path) {
+    if fs::remove_dir_all(path).is_err() {
+        let _ = fs::remove_file(path);
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
