@@ -246,8 +246,8 @@ fn a_hostile_init_cannot_hold_or_harm_the_host() {
     let world = World::new();
     for (mode, limit, say, work) in [
         // The real moat-init still runs after these two, and the work comes back although the agent failed.
-        ("garbage", 60, "run the agent", true),
-        ("too-large", 60, "run the agent", true),
+        ("garbage", 60, "run claude", true),
+        ("too-large", 60, "run claude", true),
         ("bundle", 60, "take over the result", false),
         ("endless", 120, "more than", false),
         // The host has to be told to end, and then waits for the agent, for what it left behind and for the result.
