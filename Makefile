@@ -21,7 +21,7 @@ FIRECRACKER ?= $(shell command -v firecracker)
 BUSYBOX ?= $(shell command -v busybox)
 
 .DEFAULT_GOAL := help
-.PHONY: help bootstrap build build-init image-claude mke2fs dist test test-root test-vm test-init-vm test-session test-red-team lint lint-versions lint-fmt lint-clippy fmt \
+.PHONY: help bootstrap build build-init image-claude mke2fs dist test test-root test-vm test-init-vm test-session test-red-team test-sleep lint lint-versions lint-fmt lint-clippy fmt \
 	check clean
 
 help: ## List targets
@@ -97,6 +97,11 @@ test-session: dist ## Tests of whole sessions against npm, GitHub and Anthropic,
 test-red-team: dist ## Attacks from inside of whole sessions, all of which have to fail, on Linux with KVM as root or on macOS
 	MOAT_LIB_DIR="$(CURDIR)/$(DIST)/lib/moat" MOAT_STATE_DIR="$(ARTIFACTS)/sessions" MOAT="$(CURDIR)/$(DIST)/bin/moat" \
 	$(CARGO) test -p moatvm --test red_team --locked -- --ignored --test-threads=1
+
+# Not one of the others: somebody has to put the Mac to sleep.
+test-sleep: dist ## What a session does when the Mac sleeps, on macOS: says when to put it to sleep
+	MOAT_LIB_DIR="$(CURDIR)/$(DIST)/lib/moat" MOAT_STATE_DIR="$(ARTIFACTS)/sessions" MOAT="$(CURDIR)/$(DIST)/bin/moat" \
+	$(CARGO) test -p moatvm --test sleep --locked -- --ignored --nocapture
 
 # Unprivileged: in a user and network namespace of its own the test may have a tap device. On Debian
 # mkfs.ext4 is in /usr/sbin, which is not in the PATH of a normal user.

@@ -102,7 +102,10 @@ supported. Images for `linux/arm64` only: Rosetta would need a shared directory 
 
 ## Open
 
-- **Sleep:** what the guest's clock and its connections do when the Mac wakes up.
+- **Sleep:** what the guest's clock and its connections do when the Mac wakes up. `make test-sleep` finds out: it runs
+  Claude Code, requests, a download and a command, says when to put the Mac to sleep, and writes down what still works.
+  Nothing sets the guest's clock after it has booted. If it is more than a day behind, the guest takes the proxy's new
+  certificates for ones that are not valid yet.
 - **Memory** that the guest has freed does not come back to the host. Several sessions can fill a Mac.
 - **Snapshots** pay off only if there is more in them than a booted VM: a VM boots in 0.3 s, and to restore one took
   0.5 s.
