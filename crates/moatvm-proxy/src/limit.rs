@@ -74,10 +74,11 @@ impl Budget {
         }
     }
 
-    /// Makes room for `bytes` and the same amount as in the beginning.
+    /// Counts `bytes` and makes room for the same amount as in the beginning.
     pub fn extend(&self, bytes: u64) {
         let mut state = self.lock();
-        state.limit = state.used.saturating_add(bytes).saturating_add(self.portion);
+        state.used = state.used.saturating_add(bytes);
+        state.limit = state.used.saturating_add(self.portion);
     }
 
     /// Nothing fits any more. Without this, small requests would go on for a long time next to a body that was cut off,
@@ -174,12 +175,9 @@ mod tests {
         assert!(budget.take(40));
         assert!(!budget.take(1));
         budget.extend(500);
-        assert!(budget.take(500));
+        assert_eq!(budget.used(), 600);
         assert!(budget.take(100));
         assert!(!budget.take(1));
-        assert_eq!(budget.used(), 700);
-        budget.extend(u64::MAX);
-        assert!(budget.take(1));
     }
 
     #[test]

@@ -595,7 +595,7 @@ fn an_approved_rule_goes_to_the_end_of_the_users_policy() {
     let dir = std::env::temp_dir().join(format!("moat-add-rule-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("a directory");
-    let rule = |host: &str| Rule::allowing(&moatvm_policy::HostName::parse(host).expect("a host"), true, true);
+    let rule = |host: &str| Rule::allowing(&moatvm_policy::HostName::parse(host).expect("a host"), true);
     let policy = dir.join(POLICY);
 
     // The first rule makes the file.

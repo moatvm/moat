@@ -111,6 +111,13 @@ pub fn policy(file: Option<&str>, presets: &[Preset], mode: Mode, access: &Acces
     // The two ways to Anthropic exclude each other, and `access` has decided which one it is.
     let ours = |preset: &Preset| !matches!(preset, Preset::Anthropic | Preset::AnthropicSubscription);
     policy.presets.retain(ours);
+    // So does the limit the file has for one of them.
+    let limits = &mut policy.uploads.presets;
+    if !limits.iter().any(|(preset, _)| *preset == access.preset()) {
+        for (preset, _) in limits.iter_mut().filter(|(preset, _)| !ours(preset)) {
+            *preset = access.preset();
+        }
+    }
     for preset in presets.iter().copied().filter(ours).chain([access.preset()]) {
         if !policy.presets.contains(&preset) {
             policy.presets.push(preset);
@@ -127,6 +134,8 @@ pub fn wants_subscription(file: Option<&str>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use moatvm_policy::{Limit, Source};
+
     use super::*;
 
     fn key() -> Access {
@@ -174,6 +183,16 @@ mod tests {
         for (file, more, access, want) in cases {
             let got = policy(file, &more, Mode::Deny, &access).expect("policy");
             assert_eq!(got.presets, want, "{file:?} {more:?}");
+        }
+        // A limit for the other way to Anthropic holds, unless there is one for this way.
+        for (limits, want) in [
+            ("anthropic = \"1 MB\"", 1_000_000),
+            ("anthropic = \"1 MB\"\n\"anthropic:subscription\" = \"2 MB\"", 2_000_000),
+        ] {
+            let file = format!("[network.upload]\n{limits}");
+            let policy = policy(Some(&file), &[], Mode::Deny, &Access::Subscription).expect("policy");
+            let limit = policy.upload(Source::Preset(AnthropicSubscription));
+            assert_eq!(limit, Limit::Bytes(want), "{limits}");
         }
         assert!(wants_subscription(Some(subscription)));
         assert!(!wants_subscription(None));

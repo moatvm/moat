@@ -3,21 +3,23 @@
 use std::fmt::Write;
 
 use moatvm_policy::Size;
+use moatvm_proto::WinSize;
 use moatvm_proxy::{About, Answer, Question};
 
 use crate::keys::Key;
 
 /// What a key means as an answer to `question`, if it means anything.
 pub(crate) fn answer(question: &Question, key: u8) -> Option<Answer> {
-    let destination = match &question.about {
-        About::Destination { rule, .. } => Some(rule),
-        About::Upload { .. } => None,
+    let (is_destination, can_be_a_rule) = match question.about {
+        // Not if a rule asks, because it is there already, and not without encryption, because the rule would hold with it
+        // as well.
+        About::Destination { encrypted, rule, .. } => (true, encrypted && rule.is_none()),
+        About::Upload { .. } => (false, false),
     };
     match key.to_ascii_lowercase() {
         b'y' => Some(Answer::Session),
-        b'o' if destination.is_some() && question.request.is_some() => Some(Answer::Once),
-        // A rule that asks is there already.
-        b'p' if destination.is_some_and(Option::is_none) => Some(Answer::Policy),
+        b'o' if is_destination && question.request.is_some() => Some(Answer::Once),
+        b'p' if can_be_a_rule => Some(Answer::Policy),
         b'n' => Some(Answer::Deny),
         b'x' => Some(Answer::Never),
         _ => None,
@@ -34,10 +36,37 @@ pub(crate) fn title(key: Key) -> String {
 
 /// The menu, with the first of the open questions if there are any. Everything the agent has a part in is printable
 /// ASCII, see [`Question`].
-pub(crate) fn draw(session: &str, key: Key, questions: &[Question]) -> String {
+///
+/// The agent chooses how long the URL is, and must not push the question out of the terminal with it. So the URL gets the
+/// room that everything else leaves.
+pub(crate) fn draw(session: &str, key: Key, questions: &[Question], size: WinSize) -> String {
+    let full = lay_out(session, key, questions, usize::MAX);
+    let (rows, cols) = (usize::from(size.rows), usize::from(size.cols).max(1));
+    // After the last line the cursor needs one, too.
+    let too_many = height(&full, cols).saturating_sub(rows);
+    let Some(question) = questions.first().filter(|_| too_many > 0) else {
+        return full;
+    };
+    let target = INDENT + question.method.len() + 1 + question.url.len();
+    let room = target.div_ceil(cols).saturating_sub(too_many).max(1) * cols;
+    let url = room.saturating_sub(INDENT + question.method.len() + 1 + CUT.len());
+    lay_out(session, key, questions, url)
+}
+
+const INDENT: usize = 2;
+/// Stands for the rest of a URL.
+const CUT: &str = "...";
+
+/// How many lines `menu` takes in a terminal that is `cols` wide.
+fn height(menu: &str, cols: usize) -> usize {
+    let plain = menu.replace("\x1b[H", "").replace("\x1b[1m", "").replace("\x1b[0m", "");
+    plain.split("\r\n").map(|line| line.len().div_ceil(cols).max(1)).sum()
+}
+
+fn lay_out(session: &str, key: Key, questions: &[Question], url: usize) -> String {
     let mut out = format!("\x1b[H\r\n  \x1b[1mMoat\x1b[0m  session {session}\r\n\r\n");
     if let Some(question) = questions.first() {
-        ask(&mut out, question, questions.len());
+        ask(&mut out, question, questions.len(), url);
     }
     let key = key.to_string();
     for (name, what) in [
@@ -58,15 +87,16 @@ fn choice(out: &mut String, key: &str, what: &str) {
     let _ = write!(out, "  \x1b[1m{key}\x1b[0m  {what}\r\n");
 }
 
-fn ask(out: &mut String, question: &Question, open: usize) {
+/// At most `url` characters of the URL are shown.
+fn ask(out: &mut String, question: &Question, open: usize, url: usize) {
     let (what, yes) = match &question.about {
         About::Destination { host, sends: false, .. } => (
             format!("May the agent read from \x1b[1m{host}\x1b[0m?"),
-            format!("yes, for this session: read everything at {host}"),
+            "yes, for this session: read everything there".to_owned(),
         ),
         About::Destination { host, sends: true, .. } => (
             format!("May the agent send data to \x1b[1m{host}\x1b[0m?"),
-            format!("yes, for this session: send and read everything at {host}"),
+            "yes, for this session: send and read everything there".to_owned(),
         ),
         About::Upload { by, sent, more } => (
             format!(
@@ -81,7 +111,15 @@ fn ask(out: &mut String, question: &Question, open: usize) {
     } else {
         String::new()
     };
-    let _ = write!(out, "  {what}{count}\r\n\r\n  {} {}\r\n", question.method, question.url);
+    let _ = write!(out, "  {what}{count}\r\n\r\n  {} ", question.method);
+    match question.url.get(..url) {
+        Some(start) => {
+            let _ = write!(out, "{start}{CUT}\r\n");
+        }
+        None => {
+            let _ = write!(out, "{}\r\n", question.url);
+        }
+    }
     match question.length {
         Some(0) => {}
         Some(length) => {
@@ -141,7 +179,11 @@ mod tests {
 
     /// The menu without the bold print.
     fn text(questions: &[Question]) -> String {
-        draw("3f9a2c", Key::default(), questions)
+        text_on(24, questions)
+    }
+
+    fn text_on(rows: u16, questions: &[Question]) -> String {
+        draw("3f9a2c", Key::default(), questions, WinSize { rows, cols: 80 })
             .replace("\x1b[1m", "")
             .replace("\x1b[0m", "")
     }
@@ -163,6 +205,7 @@ mod tests {
             (destination(false, None), "yopnx"),
             (destination(true, None), "yopnx"),
             (gone(destination(false, None)), "ypnx"),
+            // Not encrypted, see below.
             (destination(false, Some(3)), "yonx"),
             (upload(), "ynx"),
         ] {
@@ -209,17 +252,34 @@ mod tests {
     #[test]
     fn it_fits_on_a_small_terminal() {
         let host = format!("{}.example", ["x".repeat(60).as_str(); 4].join("."));
-        let longest = Question {
-            method: "X".repeat(23),
-            url: format!("https://{host}/{} (99999 more characters)", "x".repeat(300)),
-            length: None,
-            ..destination(true, None)
+        let start = format!("https://{host}/");
+        let longest = |rule| {
+            let mut question = Question {
+                method: "X".repeat(23),
+                url: format!("{start}{} (99999 more characters)", "y".repeat(900)),
+                length: None,
+                ..destination(true, rule)
+            };
+            if let About::Destination { host: shown, .. } = &mut question.about {
+                shown.clone_from(&host);
+            }
+            question
         };
-        let menu = text(&[longest]);
-        let lines: usize = menu.split("\r\n").map(|line| line.len().div_ceil(80).max(1)).sum();
-        // The one with everything can be a bit longer, but the question itself stays on the screen.
-        assert!(lines <= 34, "{lines}: {menu}");
+        for (question, rows) in [(longest(None), 24), (longest(None), 30), (longest(Some(1)), 27)] {
+            let menu = text_on(rows, std::slice::from_ref(&question));
+            assert!(height(&menu, 80) <= rows.into(), "{menu}");
+            assert!(menu.contains(&format!("send data to {host}?")), "{menu}");
+            assert!(
+                menu.contains("...\r\n  with data") && menu.contains("\n  n  no"),
+                "{menu}"
+            );
+        }
+        let wide = text_on(60, &[longest(None)]);
+        assert!(wide.contains("(99999 more characters)\r\n"), "{wide}");
         let usual = text(&[destination(false, None)]);
-        assert!(usual.split("\r\n").count() <= 24, "{usual}");
+        assert!(
+            usual.contains("GET https://docs.rs/serde\r\n") && height(&usual, 80) <= 24,
+            "{usual}"
+        );
     }
 }

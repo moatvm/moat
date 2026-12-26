@@ -5,13 +5,14 @@ use std::fmt::Write;
 use crate::{Action, Error, HostName, HostPattern, Mode, Policy, Rule};
 
 impl Rule {
-    /// What a yes of the user to a destination means as a rule.
-    pub fn allowing(host: &HostName, encrypted: bool, only_reading: bool) -> Self {
+    /// What a yes of the user to a destination means as a rule. It is only for encrypted ones: a rule with `http` holds
+    /// for both, and the user was asked about one.
+    pub fn allowing(host: &HostName, only_reading: bool) -> Self {
         Self {
             host: HostPattern::Exact(host.clone()),
             methods: only_reading.then(|| ["GET", "HEAD"].map(str::to_owned).to_vec()),
             path: None,
-            http: !encrypted,
+            http: false,
             action: Action::Allow,
             upload: None,
         }
@@ -36,9 +37,6 @@ pub fn with_rule(text: &str, rule: &Rule, comment: &str) -> Result<String, Error
     if let Some(methods) = &rule.methods {
         let _ = writeln!(out, "methods = [\"{}\"]", methods.join("\", \""));
     }
-    if rule.http {
-        out.push_str("http = true\n");
-    }
     out.push_str("action = \"allow\"\n");
 
     if Policy::from_toml(&out, Mode::Deny)? == want {
@@ -53,30 +51,30 @@ mod tests {
     use super::*;
     use crate::Limit;
 
-    fn rule(encrypted: bool, only_reading: bool) -> Rule {
-        Rule::allowing(&HostName::parse("docs.rs").expect("host"), encrypted, only_reading)
+    fn rule(only_reading: bool) -> Rule {
+        Rule::allowing(&HostName::parse("docs.rs").expect("host"), only_reading)
     }
 
     #[test]
     fn a_rule_is_added_and_the_rest_stays() {
         let read = "# From a session\n[[network.rule]]\nhost = \"docs.rs\"\nmethods = [\"GET\", \"HEAD\"]\naction = \"allow\"\n";
-        let send = "# From a session\n[[network.rule]]\nhost = \"docs.rs\"\nhttp = true\naction = \"allow\"\n";
+        let send = "# From a session\n[[network.rule]]\nhost = \"docs.rs\"\naction = \"allow\"\n";
         let file = "# Ours\n[network]\npresets = [ \"npm\" ]  # packages\n";
         for (text, rule, want) in [
-            ("", rule(true, true), read.to_owned()),
-            (file, rule(true, true), format!("{file}\n{read}")),
-            (file.trim_end(), rule(false, false), format!("{file}\n{send}")),
+            ("", rule(true), read.to_owned()),
+            (file, rule(true), format!("{file}\n{read}")),
+            (file.trim_end(), rule(false), format!("{file}\n{send}")),
             // Below another table.
             (
                 "[network.upload]\nnpm = \"1 MB\"\n",
-                rule(true, true),
+                rule(true),
                 format!("[network.upload]\nnpm = \"1 MB\"\n\n{read}"),
             ),
-            (read, rule(false, false), format!("{read}\n{send}")),
+            (read, rule(false), format!("{read}\n{send}")),
         ] {
             assert_eq!(with_rule(text, &rule, "From a session").expect(text), want);
         }
-        let comment = with_rule("", &rule(true, true), "a\n[network]\r\nmode = \"allow\"").expect("one line");
+        let comment = with_rule("", &rule(true), "a\n[network]\r\nmode = \"allow\"").expect("one line");
         assert!(comment.starts_with("# a[network]mode = \"allow\"\n"), "{comment}");
     }
 
@@ -90,21 +88,25 @@ mod tests {
             "network = { presets = [\"npm\"] }\n",
             "[network]\npresets = [\"npm\"]\nx = \"\"\"",
         ] {
-            assert!(with_rule(text, &rule(true, true), "x").is_err(), "{text:?}");
+            assert!(with_rule(text, &rule(true), "x").is_err(), "{text:?}");
         }
         // Something that would not be written must not get lost.
         for rule in [
             Rule {
                 action: Action::Deny,
-                ..rule(true, true)
+                ..rule(true)
+            },
+            Rule {
+                http: true,
+                ..rule(true)
             },
             Rule {
                 upload: Some(Limit::None),
-                ..rule(true, true)
+                ..rule(true)
             },
             Rule {
                 path: crate::PathPattern::parse("/a"),
-                ..rule(true, true)
+                ..rule(true)
             },
         ] {
             assert!(matches!(with_rule("", &rule, "x"), Err(Error::NotAppended)), "{rule:?}");

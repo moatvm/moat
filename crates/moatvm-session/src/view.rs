@@ -71,6 +71,8 @@ struct Display {
     answered: Vec<(Question, Answer)>,
     /// Since when the menu shows the first question as it is.
     since: Instant,
+    /// Since when it is the first one, whatever request it shows.
+    first_since: Instant,
     /// The last question for which the terminal has rung.
     rung: u64,
 }
@@ -89,6 +91,7 @@ pub(crate) fn view(stream: UnixStream, key: Key) -> Result<Viewed> {
             questions: Vec::new(),
             answered: Vec::new(),
             since: Instant::now(),
+            first_since: Instant::now(),
             rung: 0,
         }),
         left: Mutex::new(None),
@@ -290,7 +293,7 @@ impl Display {
     fn open_menu(&mut self, key: Key) {
         self.sink.reset();
         self.menu = true;
-        self.since = Instant::now();
+        self.shows_another();
         self.sink.write_plain(b"\x1b[?1049h");
         self.draw_menu(key);
     }
@@ -299,8 +302,13 @@ impl Display {
         if !self.menu {
             return;
         }
-        let menu = menu::draw(&self.session, key, &self.questions);
+        let menu = menu::draw(&self.session, key, &self.questions, terminal::size());
         self.sink.write_plain(format!("\x1b[2J{menu}").as_bytes());
+    }
+
+    fn shows_another(&mut self) {
+        self.since = Instant::now();
+        self.first_since = self.since;
     }
 
     /// The session has other questions now.
@@ -317,10 +325,13 @@ impl Display {
             return;
         }
         let first_changed = open.first() != self.questions.first();
+        let is_another = open.first().map(|question| question.id) != self.questions.first().map(|question| question.id);
         self.questions = open;
         self.hint(key);
         if self.menu {
-            if first_changed {
+            if is_another {
+                self.shows_another();
+            } else if first_changed {
                 self.since = Instant::now();
             }
             self.draw_menu(key);
@@ -342,7 +353,13 @@ impl Display {
 
     /// Takes the first question off the list. `None` if the user cannot have read it yet.
     fn answer(&mut self, answer: Answer) -> Option<Question> {
-        if self.since.elapsed() < READING {
+        // A no is about the destination and not the request. An agent that shows another request all the time must not be
+        // able to prevent it.
+        let since = match answer {
+            Answer::Deny | Answer::Never => self.first_since,
+            Answer::Once | Answer::Session | Answer::Policy => self.since,
+        };
+        if since.elapsed() < READING {
             return None;
         }
         let question = self.questions.remove(0);
@@ -350,7 +367,7 @@ impl Display {
             self.questions.clear();
         }
         self.answered.push((question.clone(), answer));
-        self.since = Instant::now();
+        self.shows_another();
         Some(question)
     }
 

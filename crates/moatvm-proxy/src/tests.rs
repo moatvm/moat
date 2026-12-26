@@ -1150,7 +1150,7 @@ async fn a_question_stays_when_nobody_waits_any_more() {
     // The answer comes later, and holds.
     let open = world.asked(1).await;
     let rule = world.answer(&open[0], Answer::Policy).expect("a rule");
-    let reading = moatvm_policy::Rule::allowing(&name("evil.example.com"), true, true);
+    let reading = moatvm_policy::Rule::allowing(&name("evil.example.com"), true);
     assert_eq!(rule, reading);
     assert_eq!(
         status(&world.send("GET evil.example.com/now", "").await.expect("response")),
@@ -1190,8 +1190,12 @@ async fn an_answer_holds_for_nothing_else() {
         matches!(open[1].about, About::Destination { encrypted: false, .. }),
         "{open:?}"
     );
-    let rule = world.answer(&open[1], Answer::Policy).expect("a rule");
-    assert!(rule.http);
+    assert_eq!(
+        world.answer(&open[1], Answer::Policy),
+        None,
+        "a rule would hold for both"
+    );
+    world.answer(&open[1], Answer::Session);
     assert_eq!(status(&plain.await.expect("response")), "200");
 
     // What a preset refuses is not asked about.
@@ -1315,6 +1319,13 @@ async fn more_than_the_limit_does_not_leave() {
         status(&world.https("evil.example.com", &post("evil.example.com", 1000)).await),
         "403"
     );
+    // Nor does a length that makes no sense get further.
+    let odd = format!(
+        "POST / HTTP/1.1\r\nHost: evil.example.com\r\nContent-Length: {}\r\n\r\n",
+        u64::MAX - 2
+    );
+    let refused = world.https("evil.example.com", &odd).await;
+    assert!(refused.contains("no request is that large"), "{refused}");
     // In chunks nobody knows in advance how long it is.
     let chunk = format!("{:x}\r\n{}\r\n", 500, "x".repeat(500));
     let chunked = format!(
@@ -1363,10 +1374,8 @@ async fn the_user_can_allow_more() {
     world.answer(&open[0], Answer::Session);
     let open = world.until(|open| matches!(open, [Question { id: 3, .. }])).await;
     world.answer(&open[0], Answer::Deny);
-    let responses = [first.await.expect("response"), second.await.expect("response")];
-    let mut codes = responses.each_ref().map(|response| status(response));
-    codes.sort_unstable();
-    assert_eq!(codes, ["200", "403"]);
+    assert_eq!(status(&first.await.expect("response")), "200");
+    assert_eq!(status(&second.await.expect("response")), "403");
     assert_eq!(world.arrived().len(), 1);
     // No more questions about it. What fits still goes.
     assert_eq!(

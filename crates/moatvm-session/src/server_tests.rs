@@ -483,22 +483,32 @@ fn only_the_user_gets_in_and_nonsense_does_no_harm() {
 /// An agent that sends requests, one for each line it gets, and says how they went. Between them it draws what it likes:
 /// here a menu that looks like Moat's, and a title.
 const ASKING: &str = r#"stty raw -echo; exec python3 -u -c '
-import os, socket, sys, threading
-def send(method, host, path, body=""):
-    s = socket.create_connection(("127.0.0.1", int(os.environ["PROXY"])))
+import os, socket, ssl, sys, threading, time
+def connect():
+    return socket.create_connection(("127.0.0.1", int(os.environ["PROXY"])))
+def send(method, host, path, body="", tls=False):
+    s = connect()
+    if tls: s = ssl._create_unverified_context().wrap_socket(s, server_hostname=host)
     s.sendall(f"{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n{body}".encode())
     status = s.makefile("rb").readline().decode().split()[1]
     print(f"<{method} {path} {status}>", end="\r\n")
+def busy():
+    for i in range(100):
+        s = connect()
+        s.sendall(f"GET /{i} HTTP/1.1\r\nHost: busy.invalid\r\n\r\n".encode())
+        time.sleep(0.1)
+        s.close()
 def start(*request):
     threading.Thread(target=send, args=request, daemon=True).start()
 print("\033]2;first title\007ready", end="\r\n")
 while True:
     key = os.read(0, 1).decode()
     print(f"\033]2;title {key}\007[{key}]", end="\r\n")
-    if key == "1": start("GET", "docs.invalid", "/one")
-    if key == "2": start("GET", "docs.invalid", "/two")
+    if key == "1": start("GET", "docs.invalid", "/one", "", True)
+    if key == "2": start("GET", "docs.invalid", "/two", "", True)
     if key == "3": start("POST", "docs.invalid", "/three", "loot")
     if key == "4": start("GET", "other.invalid", "/four")
+    if key == "5": threading.Thread(target=busy, daemon=True).start()
     if key == "0": sys.exit(0)
 '"#;
 
@@ -536,14 +546,15 @@ fn the_user_is_asked_in_the_menu_and_nowhere_else() {
     read();
     assert_eq!(setup.session().info().expect("info").questions, 1);
     assert!(!pty.seen.contains("<GET"), "{:?}", pty.seen);
-    assert!(pty.seen.contains("GET http://docs.invalid/one"), "{:?}", pty.seen);
+    assert!(pty.seen.contains("GET https://docs.invalid/one"), "{:?}", pty.seen);
 
     // Yes. The name does not exist, so the request gets no further than that.
     pty.forget();
     pty.type_in(b"p");
     pty.wait_for("<GET /one 502>");
     pty.wait_for("\x1b]2;title o\x07");
-    let rule = "# From a test\n[[network.rule]]\nhost = \"docs.invalid\"\nmethods = [\"GET\", \"HEAD\"]\nhttp = true\n";
+    let rule =
+        "# From a test\n[[network.rule]]\nhost = \"docs.invalid\"\nmethods = [\"GET\", \"HEAD\"]\naction = \"allow\"\n";
     let file = fs::read_to_string(setup.state.join("moat.toml")).expect("a policy");
     assert!(file.starts_with(rule), "{file}");
     pty.type_in(b"2");
@@ -568,6 +579,15 @@ fn the_user_is_asked_in_the_menu_and_nowhere_else() {
     pty.wait_for("<GET /four 502>");
     assert!(pty.seen.contains("<POST /three 403>"), "{:?}", pty.seen);
     assert_eq!(setup.session().info().expect("info").questions, 0);
+
+    // An agent that shows another request all the time cannot keep the user from saying no.
+    pty.type_in(b"5");
+    pty.wait_for(TITLE);
+    pty.type_in(b"\x11");
+    pty.wait_for("read from \x1b[1mbusy.invalid");
+    read();
+    pty.type_in(b"n");
+    setup.wait_for("no question", || setup.session().info().expect("info").questions == 0);
 
     pty.type_in(b"0");
     pty.wait_for("moat.toml has a new rule that allows docs.invalid");

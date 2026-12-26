@@ -159,6 +159,8 @@ pub(crate) enum Verdict {
     Allowed(&'static str),
     /// There is room for more. Whether it is enough for this request has to be seen.
     Extended,
+    /// There is room for more, and this request, which the user has seen, already counts.
+    Counted,
     /// For the guest: why not.
     Denied(String),
 }
@@ -321,7 +323,7 @@ impl Questions {
         let makes_sense = match (&entry.subject, answer) {
             (_, Answer::Deny | Answer::Never | Answer::Session) => true,
             (Subject::Destination { .. }, Answer::Once) => once.is_some(),
-            (Subject::Destination { to, .. }, Answer::Policy) => to.by == Source::Mode,
+            (Subject::Destination { to, .. }, Answer::Policy) => to.by == Source::Mode && to.encrypted,
             (Subject::Upload(_), Answer::Once | Answer::Policy) => false,
         };
         let logged = makes_sense
@@ -356,7 +358,7 @@ impl Questions {
             (yes, Subject::Destination { to, sends }) => {
                 let yes = yes != Answer::Deny;
                 if answer == Answer::Policy {
-                    rule = Some(Rule::allowing(&to.host, to.encrypted, !sends));
+                    rule = Some(Rule::allowing(&to.host, !sends));
                 }
                 let settled = inner.settled.entry(to).or_default();
                 // Who may send may read, and who may not read may not send.
@@ -369,13 +371,16 @@ impl Questions {
                 inner.settle();
             }
             (yes, Subject::Upload(budget)) => {
-                let entry = inner.open.remove(at);
+                let mut entry = inner.open.remove(at);
                 if yes == Answer::Deny {
                     budget.close();
                 } else {
-                    // For the request that was shown, if it is still there.
-                    let size = entry.waiting.iter().find(|waiting| Some(waiting.shown.id) == request);
-                    budget.extend(size.map_or(0, |waiting| waiting.shown.size));
+                    // The request that was shown counts here, or the others that wait could take its room.
+                    let shown = once.map(|once| entry.waiting.remove(once));
+                    budget.extend(shown.as_ref().map_or(0, |waiting| waiting.shown.size));
+                    if let Some(waiting) = shown {
+                        let _ = waiting.tell.send(Verdict::Counted);
+                    }
                 }
                 for waiting in entry.waiting {
                     let _ = waiting.tell.send(match yes {

@@ -4,8 +4,8 @@ use std::error::Error;
 use std::future::Future;
 use std::io::{self, IoSlice};
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
@@ -23,44 +23,15 @@ use crate::limit::Budget;
 pub type RequestBody = UnsyncBoxBody<Bytes, Box<dyn Error + Send + Sync>>;
 pub type ResponseBody = UnsyncBoxBody<Bytes, hyper::Error>;
 
-/// Counts the bytes of a body as they are sent on.
-pub struct Counted<B> {
-    pub inner: B,
-    pub bytes: Arc<AtomicU64>,
-}
-
-impl<B: Body<Data = Bytes> + Unpin> Body for Counted<B> {
-    type Data = Bytes;
-    type Error = B::Error;
-
-    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, B::Error>>> {
-        let polled = Pin::new(&mut self.inner).poll_frame(cx);
-        if let Poll::Ready(Some(Ok(frame))) = &polled
-            && let Some(data) = frame.data_ref()
-        {
-            self.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
-        }
-        polled
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.inner.is_end_stream()
-    }
-
-    fn size_hint(&self) -> SizeHint {
-        self.inner.size_hint()
-    }
-}
-
-/// A body that does not say how long it is, and ends where the upload limit is.
-pub struct Metered {
+/// The body of a request on its way out. It counts what is sent on, and ends where the upload limit is.
+pub struct Sending {
     pub inner: RequestBody,
-    pub budget: Arc<Budget>,
-    /// Set if that has happened.
-    pub cut_off: Arc<AtomicBool>,
+    pub exchange: Arc<Exchange>,
+    /// For a body that does not say how long it is: what it counts for.
+    pub budget: Option<Arc<Budget>>,
 }
 
-impl Body for Metered {
+impl Body for Sending {
     type Data = Bytes;
     type Error = Box<dyn Error + Send + Sync>;
 
@@ -68,11 +39,15 @@ impl Body for Metered {
         let polled = Pin::new(&mut self.inner).poll_frame(cx);
         if let Poll::Ready(Some(Ok(frame))) = &polled
             && let Some(data) = frame.data_ref()
-            && !self.budget.take(data.len() as u64)
         {
-            self.budget.use_up();
-            self.cut_off.store(true, Ordering::Relaxed);
-            return Poll::Ready(Some(Err("the upload limit is reached".into())));
+            let length = data.len() as u64;
+            if let Some(budget) = self.budget.as_ref().filter(|budget| !budget.take(length)) {
+                budget.use_up();
+                self.exchange.fail(budget.reason());
+                self.exchange.cut_off.store(true, Ordering::Relaxed);
+                return Poll::Ready(Some(Err("the upload limit is reached".into())));
+            }
+            self.exchange.sent.fetch_add(length, Ordering::Relaxed);
         }
         polled
     }
@@ -208,14 +183,40 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for NoStall<S> {
     }
 }
 
-/// The response to a request that was let through. Writes its event when the body has ended, in whatever way.
+/// What became of a request that was let through. Both bodies keep it, because the destination may answer before it has
+/// got everything: the event is written when both have ended, in whatever way.
 pub struct Exchange {
-    pub log: Arc<Log>,
-    pub id: u64,
-    pub status: Option<u16>,
-    pub sent: Arc<AtomicU64>,
-    pub received: Arc<AtomicU64>,
-    pub error: Option<String>,
+    log: Arc<Log>,
+    id: u64,
+    status: OnceLock<u16>,
+    sent: AtomicU64,
+    received: AtomicU64,
+    /// The first thing that went wrong.
+    error: OnceLock<String>,
+    /// The body was longer than the upload limit.
+    pub cut_off: AtomicBool,
+}
+
+impl Exchange {
+    pub fn new(log: Arc<Log>, id: u64) -> Self {
+        Self {
+            log,
+            id,
+            status: OnceLock::new(),
+            sent: AtomicU64::new(0),
+            received: AtomicU64::new(0),
+            error: OnceLock::new(),
+            cut_off: AtomicBool::new(false),
+        }
+    }
+
+    pub fn answered(&self, status: u16) {
+        let _ = self.status.set(status);
+    }
+
+    pub fn fail(&self, error: String) {
+        let _ = self.error.set(error);
+    }
 }
 
 impl Drop for Exchange {
@@ -223,18 +224,18 @@ impl Drop for Exchange {
         // If this fails, the log stays failed and the next request is refused.
         let _ = self.log.record(&Event::Response {
             id: self.id,
-            status: self.status,
+            status: self.status.get().copied(),
             sent: self.sent.load(Ordering::Relaxed),
             received: self.received.load(Ordering::Relaxed),
-            error: self.error.as_deref(),
+            error: self.error.get().map(String::as_str),
         });
     }
 }
 
-/// The body of a response, which keeps its [`Exchange`] until the end.
+/// The body of a response.
 pub struct Watched {
-    pub body: Counted<Incoming>,
-    pub exchange: Exchange,
+    pub inner: Incoming,
+    pub exchange: Arc<Exchange>,
 }
 
 impl Body for Watched {
@@ -242,19 +243,24 @@ impl Body for Watched {
     type Error = hyper::Error;
 
     fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
-        let polled = Pin::new(&mut self.body).poll_frame(cx);
-        if let Poll::Ready(Some(Err(err))) = &polled {
-            self.exchange.error = Some(format!("the response broke off: {err}"));
+        let polled = Pin::new(&mut self.inner).poll_frame(cx);
+        match &polled {
+            Poll::Ready(Some(Ok(frame))) => {
+                let length = frame.data_ref().map_or(0, Bytes::len);
+                self.exchange.received.fetch_add(length as u64, Ordering::Relaxed);
+            }
+            Poll::Ready(Some(Err(err))) => self.exchange.fail(format!("the response broke off: {err}")),
+            _ => {}
         }
         polled
     }
 
     fn is_end_stream(&self) -> bool {
-        self.body.is_end_stream()
+        self.inner.is_end_stream()
     }
 
     fn size_hint(&self) -> SizeHint {
-        self.body.size_hint()
+        self.inner.size_hint()
     }
 }
 
@@ -265,6 +271,37 @@ mod tests {
     use tokio::sync::Semaphore;
 
     use super::*;
+    use crate::limit::{Allowed, Budgets};
+
+    /// A destination that answers at once must not hide from the log what still goes there.
+    #[tokio::test]
+    async fn the_event_waits_for_both_bodies() {
+        let file = std::env::temp_dir().join(format!("moat-exchange-{}", std::process::id()));
+        let read = || std::fs::read_to_string(&file).expect("read");
+        let output = std::fs::File::create(&file).expect("create");
+        let policy = moatvm_policy::Policy::from_toml("[network.upload]\ndefault = \"1 kB\"", moatvm_policy::Mode::Ask);
+        let budgets = Budgets::new(Arc::new(policy.expect("policy")));
+        let exchange = Arc::new(Exchange::new(Arc::new(Log::new(output, u64::MAX)), 7));
+        let part = |length| http_body_util::Full::new(Bytes::from(vec![0; length])).map_err(|never| match never {});
+        let sending = |length| Sending {
+            inner: part(length).boxed_unsync(),
+            exchange: Arc::clone(&exchange),
+            budget: budgets.of(&Allowed::Policy(moatvm_policy::Source::Mode)),
+        };
+        let (mut fits, mut more) = (sending(900), sending(200));
+        exchange.answered(200);
+        drop(exchange);
+        fits.frame().await.expect("a frame").expect("it fits");
+        drop(fits);
+        assert_eq!(read(), "");
+        more.frame().await.expect("a frame").expect_err("too much");
+        drop(more);
+        let log = read();
+        std::fs::remove_file(&file).expect("remove");
+        for part in [r#""status":200"#, r#""sent":900"#, "more than the 1 kB"] {
+            assert!(log.contains(part), "{part}: {log}");
+        }
+    }
 
     #[tokio::test]
     async fn keeps_its_place_until_the_last_piece_is_gone() {

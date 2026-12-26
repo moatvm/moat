@@ -21,7 +21,7 @@ itself.** Ctrl-Q opens the menu, and with a question it looks like this:
 
   GET https://docs.rs/serde/latest/serde/
 
-  y  yes, for this session: read everything at docs.rs
+  y  yes, for this session: read everything there
   o  yes, but only this request
   p  yes, and add a rule to moat.toml
   n  no, not in this session
@@ -50,10 +50,11 @@ library is not a yes to a form on the same host. A yes to sending includes readi
 
 What a preset or a `deny` rule refuses is never asked about ([policy.md](policy.md#order)): `npm publish` is not one more
 question that somebody might click away. A rule with `action = "ask"` asks in every mode; its answer holds for that rule
-and that host, and there is no `p`, because the rule already says what the user wants.
+and that host, and there is no `p`, because the rule already says what the user wants. There is none for a destination
+that is not encrypted either: a rule with `http = true` holds for the encrypted one as well, and nobody asked about that.
 
 **`p` writes to a file of the user's.** Moat appends a `[[network.rule]]` with the host, `GET` and `HEAD` if it was about
-reading, and `http = true` if it was not encrypted. It does so only if the file is still a policy that Moat understands
+reading. It does so only if the file is still a policy that Moat understands
 and is the same one plus this rule afterwards. The host is the only thing in it that comes from the agent, and it is a valid
 host name. If it does not work, the answer counts as `y`, and Moat says at the end of the session what was not written.
 The change is not committed: it shows up in `git diff`.
@@ -75,9 +76,9 @@ The agent draws the screen the user looks at, and it chooses what is asked.
 | Attack | Countermeasure |
 |---|---|
 | Draw a question that looks like Moat's | An answer counts only behind the Moat key, which the agent never gets. In a drawn menu `y` is a key for the agent and allows nothing |
-| Bring up a question just when the user types | Questions do not open by themselves. In the menu, a key counts as an answer only after the question has been on the screen for half a second, also if it has just changed |
+| Bring up a question just when the user types | Questions do not open by themselves. In the menu, a key counts as an answer only after the question has been on the screen for half a second, also if it has just changed. Only a no counts whatever request is shown, so that the agent cannot prevent it by changing that all the time |
 | Swap the request between looking and answering | An answer names the question and the request it was shown with; `o` is good for that request only |
-| Hide what is asked | The host is shown whole. The URL is shown as it was sent, in printable ASCII, and says how much was cut off |
+| Hide what is asked | The host is shown whole. The URL is shown as it was sent, in printable ASCII, as long as there is room for it: it cannot push the question out of the terminal |
 | Overwhelm the user with questions | One question per destination, 16 open at a time and 128 requests that wait; more is refused. `x` ends it. Changes reach the terminal five times a second at most |
 | Hide the hint | While a question is open, the title is Moat's; the agent's comes back afterwards. A faked hint only leads to a menu without a question |
 | Use the question itself as a channel | While it is open nothing has left: no DNS query, no connection |
@@ -116,6 +117,9 @@ For comparison: installing a thousand npm packages sends less than 1 MB.
 
 A request whose length is known counts before it is sent, as a whole, and is refused if it does not fit. A body that comes
 in chunks is cut off where the limit is. What was counted stays counted, also if the request fails.
+
+The limit for one of the two Anthropic presets holds for the other one as well, if that has none: which of them a session
+has depends on how the user pays.
 
 In `ask` mode, a request that does not fit is a question as well: a yes allows this request and the same amount once
 more, a no is final. In the other modes it is refused, and the response says which limit it was.

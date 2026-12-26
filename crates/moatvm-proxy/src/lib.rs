@@ -21,7 +21,7 @@ use std::convert::Infallible;
 use std::fmt;
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -43,7 +43,7 @@ use tokio::time::timeout;
 use tokio_rustls::LazyConfigAcceptor;
 
 use crate::ask::{Destination, Shown, Subject, Verdict};
-use crate::body::{Checked, Counted, Exchange, Metered, RequestBody, ResponseBody, Watched};
+use crate::body::{Checked, Exchange, RequestBody, ResponseBody, Sending, Watched};
 use crate::ca::SessionCa;
 use crate::limit::{Allowed, Budget, Budgets, head_size};
 use crate::secret::Secrets;
@@ -51,6 +51,9 @@ use crate::upstream::{Connection, Failure, Upstream};
 
 pub use ask::{About, Answer, Question, Questions};
 pub use secret::Secret;
+
+/// What no request comes near. Whoever announces more only wants a limit to overflow.
+const MAX_SIZE: u64 = 1 << 40;
 
 /// Connections of the guest at a time, on each listener. More have to wait.
 const MAX_CONNECTIONS: usize = 512;
@@ -185,8 +188,8 @@ struct Cleared {
     reason: String,
     /// Whether it may hold no credentials but the session's.
     sealed: bool,
-    /// If its length was not known in advance: what it counts for, and whether it was more than that.
-    metered: Option<(Arc<Budget>, Arc<AtomicBool>)>,
+    /// What the body counts for if its length was not known in advance.
+    metered: Option<Arc<Budget>>,
 }
 
 /// Where a request goes.
@@ -478,7 +481,9 @@ impl Proxy {
                 let how = match questions.ask(Subject::Destination { to, sends: !reads }, shown()).await {
                     Verdict::Allowed(how) => how,
                     Verdict::Denied(why) => return Err(Refusal::denied(why)),
-                    Verdict::Extended => return Err(Refusal::denied("the answer was about something else")),
+                    Verdict::Extended | Verdict::Counted => {
+                        return Err(Refusal::denied("the answer was about something else"));
+                    }
                 };
                 let allowed = match by {
                     Source::Mode => Allowed::User(target.host.clone()),
@@ -533,7 +538,8 @@ impl Proxy {
             .parse::<Uri>()
             .map_err(|_| Refusal::invalid("invalid URL"))?;
         *request.headers_mut() = headers;
-        let (request, metered) = self.count(request, &allowed, shown).await?;
+        let length = request.body().size_hint().exact();
+        let metered = self.count(head_size(&request), length, &allowed, shown).await?;
         Ok(Cleared {
             request,
             reason,
@@ -545,32 +551,31 @@ impl Proxy {
     /// Counts a request for the limit of what has `allowed` it. If it does not fit, the user may allow more.
     async fn count(
         &self,
-        request: Request<RequestBody>,
+        head: u64,
+        length: Option<u64>,
         allowed: &Allowed,
         shown: Shown,
-    ) -> Result<(Request<RequestBody>, Option<(Arc<Budget>, Arc<AtomicBool>)>), Refusal> {
+    ) -> Result<Option<Arc<Budget>>, Refusal> {
         let Some(budget) = self.budgets.of(allowed) else {
-            return Ok((request, None));
+            return Ok(None);
         };
-        let length = request.body().size_hint().exact();
-        let size = head_size(&request).saturating_add(length.unwrap_or(0));
+        let size = head.saturating_add(length.unwrap_or(0));
+        if size > MAX_SIZE {
+            return Err(Refusal::denied("no request is that large"));
+        }
         while !budget.take(size) {
             let asking = self.questions.as_ref().filter(|_| self.policy.mode == Mode::Ask);
             let Some(questions) = asking else {
                 return Err(Refusal::denied(budget.reason()));
             };
             let subject = Subject::Upload(Arc::clone(&budget));
-            if let Verdict::Denied(why) = questions.ask(subject, shown.clone().with_size(size)).await {
-                return Err(Refusal::denied(format!("{}: {why}", budget.reason())));
+            match questions.ask(subject, shown.clone().with_size(size)).await {
+                Verdict::Denied(why) => return Err(Refusal::denied(format!("{}: {why}", budget.reason()))),
+                Verdict::Counted => break,
+                Verdict::Extended | Verdict::Allowed(_) => {}
             }
         }
-        if length.is_some() {
-            return Ok((request, None));
-        }
-        let cut_off = Arc::new(AtomicBool::new(false));
-        let metered = (Arc::clone(&budget), Arc::clone(&cut_off));
-        let request = request.map(|inner| Metered { inner, budget, cut_off }.boxed_unsync());
-        Ok((request, Some(metered)))
+        Ok(length.is_none().then_some(budget))
     }
 
     /// Reads a body to the end and checks it before any of it is sent.
@@ -609,19 +614,18 @@ impl Proxy {
             metered,
             ..
         } = cleared;
-        let (sent, received) = (Arc::default(), Arc::default());
-        let mut exchange = Exchange {
-            log: Arc::clone(&self.log),
-            id,
-            status: None,
-            sent: Arc::clone(&sent),
-            received: Arc::clone(&received),
-            error: None,
-        };
-        let request = request.map(|inner| Counted { inner, bytes: sent }.boxed_unsync());
+        let exchange = Arc::new(Exchange::new(Arc::clone(&self.log), id));
+        let request = request.map(|inner| {
+            let sending = Sending {
+                inner,
+                exchange: Arc::clone(&exchange),
+                budget: metered.clone(),
+            };
+            sending.boxed_unsync()
+        });
         match self.send(session, &host, request).await {
             Ok(response) => {
-                exchange.status = Some(response.status().as_u16());
+                exchange.answered(response.status().as_u16());
                 let (mut head, body) = response.into_parts();
                 remove_hop_by_hop(&mut head.headers);
                 // It would offer the client HTTP/3, which cannot get out.
@@ -630,25 +634,17 @@ impl Proxy {
                     // The client would send it back and be refused, because a cookie is a credential.
                     head.headers.remove(header::SET_COOKIE);
                 }
-                let body = Watched {
-                    body: Counted {
-                        inner: body,
-                        bytes: received,
-                    },
-                    exchange,
-                };
+                let body = Watched { inner: body, exchange };
                 Response::from_parts(head, body.boxed_unsync())
             }
             Err(_)
-                if let Some((budget, cut_off)) = &metered
-                    && cut_off.load(Ordering::Relaxed) =>
+                if let Some(budget) = &metered
+                    && exchange.cut_off.load(Ordering::Relaxed) =>
             {
-                let refusal = Refusal::denied(budget.reason());
-                exchange.error = Some(refusal.reason.clone());
-                refusal.response()
+                Refusal::denied(budget.reason()).response()
             }
             Err(Failure { reason, detail }) => {
-                exchange.error = Some(detail.unwrap_or_else(|| reason.clone()));
+                exchange.fail(detail.unwrap_or_else(|| reason.clone()));
                 Refusal {
                     status: StatusCode::BAD_GATEWAY,
                     reason,
