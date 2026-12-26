@@ -7,6 +7,8 @@
 //! What comes out of the VM, and out of Firecracker's own directory, counts as written by an attacker.
 
 mod config;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod copy;
 mod denial;
 mod error;
 mod firewall;
@@ -39,6 +41,7 @@ pub use host::Sockets;
 pub use host::{Denials, Host, Prepared, Vm};
 pub use moatvm_log::PacketReason as Reason;
 pub use moatvm_net::{Counters, Denial};
+pub use vsock::connect as connect_port;
 
 /// The result of everything in this crate.
 pub type Result<T> = std::result::Result<T, Error>;

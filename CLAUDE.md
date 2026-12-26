@@ -43,6 +43,7 @@ the maintainer before implementing it.
 | `crates/moatvm-proxy` | the policy proxy ([docs/proxy.md](docs/proxy.md)) |
 | `crates/moatvm-rootfs` | OCI images to ext4 root file systems ([docs/rootfs.md](docs/rootfs.md)) |
 | `crates/moatvm-vm` | the Firecracker microVM, its jail and its network ([docs/vm.md](docs/vm.md)), and the backend for macOS ([docs/vm-macos.md](docs/vm-macos.md)) |
+| `crates/moatvm-vmd` | on Linux the only part with root: makes one VM per connection, binary `moat-vmd`, and its client ([docs/vmd.md](docs/vmd.md)) |
 
 ## Platforms
 
@@ -73,7 +74,9 @@ or let rustup install it on first use. To change the Rust version, edit both fil
 | Tests with real microVMs, on Linux with KVM as root, or on macOS on Apple silicon | `make test-vm` |
 | The pinned `mke2fs` for the tests of `moatvm-rootfs` (`make test` runs it) | `make mke2fs` |
 | `moat` with kernel, image and on Linux Firecracker, into `target/dist` | `make dist` |
-| Tests of whole sessions against the real services, on Linux with KVM as root, or on macOS on Apple silicon | `make test-session` |
+| On Linux: install that with the service `moat-vmd` ([docs/vmd.md](docs/vmd.md)), before the next three | `sudo make install` |
+| Attacks on `moat-vmd` by a user in the group `moat`, on Linux with KVM | `make test-vmd` |
+| Tests of whole sessions against the real services, on Linux with KVM as that user, or on macOS on Apple silicon | `make test-session` |
 | Attacks from inside of whole sessions ([docs/red-team.md](docs/red-team.md)), on Linux with KVM as root, or on macOS on Apple silicon | `make test-red-team` |
 | A session while the Mac sleeps: somebody has to put it to sleep | `make test-sleep` |
 | Format | `make fmt` |
@@ -109,6 +112,8 @@ These hold for every change. If a change needs an exception, stop and ask.
 - **The agent is hostile, and so is everything in the VM.** Whatever comes out of the guest (packets, DNS queries,
   vsock messages, HTTP requests, Git data, file names) is untrusted input: validate it, bound its size, never panic
   on it.
+- **Only `moat-vmd` has root**, and it gets numbers and open files: no paths, no commands, nothing that comes from a guest.
+  Whatever parses the guest's data runs as the user.
 - **The VM has no route out.** No forwarding, no masquerading, no network device that reaches the LAN. The VM reaches
   the proxy, the resolver and its vsock channel, nothing else.
 - **Only the proxy opens connections to the outside.** It takes the name from SNI and `Host`, resolves it itself and

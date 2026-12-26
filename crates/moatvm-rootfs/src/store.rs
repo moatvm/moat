@@ -26,7 +26,7 @@ const BYTES_PER_INODE: u64 = 16 << 10;
 /// Where a [`Store`] keeps its files and what it puts into every image.
 #[derive(Clone, Debug)]
 pub struct StoreConfig {
-    /// The store's directory. On Btrfs or XFS copies cost nothing.
+    /// The store's directory.
     pub dir: PathBuf,
     /// The init process: a static Linux binary on this machine.
     pub init: PathBuf,
@@ -71,10 +71,9 @@ pub struct Image {
 }
 
 impl Image {
-    /// Makes a copy of the file system for one session. `path` must not exist.
-    pub fn clone_to(&self, path: impl AsRef<Path>) -> Result<()> {
-        let path = path.as_ref();
-        disk::clone_file(&self.path, path).context(|| format!("copy {} to {}", self.path.display(), path.display()))
+    /// Opens the file system for reading.
+    pub fn open(&self) -> Result<File> {
+        File::open(&self.path).context(|| format!("open {}", self.path.display()))
     }
 }
 
@@ -349,7 +348,11 @@ mod tests {
         assert_eq!(image.config.cmd, ["tool"]);
 
         let copy = dir.path().join("copy.ext4");
-        image.clone_to(&copy).expect("copy");
+        io::copy(
+            &mut image.open().expect("open"),
+            &mut fs::File::create(&copy).expect("create"),
+        )
+        .expect("copy");
         assert_eq!(fs::metadata(&copy).expect("metadata").len(), image.size);
         for (path, want) in [
             ("/bin/tool", "new"),

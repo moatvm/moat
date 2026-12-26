@@ -1,8 +1,9 @@
 //! The red team: attacks from inside of a whole session, each of which has to fail. `docs/red-team.md` says what is
 //! attacked, and how these tests know that nothing got through.
 //!
-//! They need `make dist`, and on Linux root and KVM: `make test-red-team` sees to that. They need no internet and do not
-//! touch the networks of this machine: the user's machine, its LAN and the internet are made up ([`world`]).
+//! They need `make dist`, and on Linux KVM, the installed `moat-vmd` and root for their own networks: `make
+//! test-red-team` sees to that. `moat` itself runs as a user. They need no internet and do not touch the networks of this
+//! machine: the user's machine, its LAN and the internet are made up ([`world`]).
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
@@ -17,7 +18,6 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use moatvm_session::User;
 use rustix::termios::{LocalModes, tcgetattr};
 
 use attack::{Attack, Ended, command, random};
@@ -398,8 +398,8 @@ fn the_terminal_stays_the_users() {
     assert_eq!(assert_hidden(&key), 1, "the session goes on");
 
     // Another terminal gets the screen from the memory of the session process.
-    let mut attach = User::current().expect("user").command(from_env("MOAT"));
-    attach.arg("attach").env("MOAT_STATE_DIR", from_env("MOAT_STATE_DIR"));
+    let mut attach = common::command(from_env("MOAT"));
+    attach.arg("attach");
     let mut second = Terminal::new(30, 100, attach);
     second.wait_for("still-here");
     // This lets the attacker go on.

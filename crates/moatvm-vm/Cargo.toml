@@ -23,6 +23,8 @@ tokio = { workspace = true, features = ["net"] }
 rustix = { version = "1.1", features = ["event", "fs", "net", "process", "thread"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Clones of files, and lseek for data and holes.
+rustix = { version = "1.1", features = ["fs"] }
 # The VM's network, which macOS has nothing for.
 moatvm-stack.workspace = true
 # Apple's Virtualization.framework, only the classes that are used, and what its interface is made of.

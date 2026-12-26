@@ -679,6 +679,7 @@ dependencies = [
  "moatvm-policy",
  "moatvm-rootfs",
  "moatvm-session",
+ "moatvm-vmd",
  "rcgen",
  "rustix",
  "rustls",
@@ -767,7 +768,6 @@ name = "moatvm-rootfs"
 version = "0.0.0"
 dependencies = [
  "flate2",
- "rustix",
  "ruzstd",
  "serde",
  "serde_json",
@@ -790,6 +790,7 @@ dependencies = [
  "moatvm-proxy",
  "moatvm-rootfs",
  "moatvm-vm",
+ "moatvm-vmd",
  "nix",
  "rustix",
  "serde",
@@ -828,6 +829,15 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "moatvm-vmd"
+version = "0.0.0"
+dependencies = [
+ "moatvm-vm",
+ "nix",
+ "rustix",
 ]
 
 [[package]]

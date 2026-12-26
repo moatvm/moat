@@ -38,7 +38,7 @@ live on one serial dispatch queue, nothing else touches them, and a connection l
 | The VMM is taken over | chroot, a user of its own, seccomp | Apple's VM process with a sandbox that denies by default. **It runs as the user** |
 | CPU, memory | cgroup | the number of processors and the size of the memory of the VM |
 | Disk | a file of fixed size, a rate limit | a file of fixed size |
-| Rights of the session process | root | the user's |
+| Rights of the session process | the user's; the VM is made by [`moat-vmd`](vmd.md) as root | the user's, also to make the VM |
 | What parses the guest's packets | the kernel | a [process without rights](stack.md#a-process-of-its-own) |
 
 The second layer is Apple's and not ours: we can neither narrow it nor test it. The [threat model](threat-model.md) says

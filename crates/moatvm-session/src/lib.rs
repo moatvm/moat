@@ -23,6 +23,7 @@ mod terminal;
 mod timezone;
 mod user;
 mod view;
+mod vm;
 mod wire;
 mod workspace;
 
@@ -37,7 +38,7 @@ pub use moatvm_vm::{NETWORK_PROCESS, network_process};
 pub use server::Server;
 pub use session::{Machine, Outcome, Session, Spec};
 pub use terminal::interactive;
-pub use user::{User, is_root};
+pub use user::{User, hide_memory};
 pub use view::Viewed;
 pub use wire::{Info, State};
 pub use workspace::{GUEST_DIR, Imported, Repository};

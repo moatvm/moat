@@ -1,5 +1,5 @@
 //! The commands for sessions that run already: `moat ls`, `attach`, `exec`, `pull` and `stop`. They talk to the session
-//! process and need no root.
+//! process.
 
 use std::io::{self, Write};
 
@@ -28,14 +28,9 @@ pub fn key() -> Result<Key, Error> {
     }
 }
 
-/// Who uses the sessions. With `sudo` these commands go on without root: they work with files that belong to the user.
-fn user() -> Result<User, Error> {
-    User::current()?.without_root()
-}
-
 /// `moat ls`: a line for each session.
 pub fn list(out: &mut dyn Write) -> Result<u8, Error> {
-    let sessions = client::sessions(&state()?, &user()?);
+    let sessions = client::sessions(&state(&User::current()?)?);
     let rows: Vec<_> = sessions
         .iter()
         .map(|session| row(&session.name, session.info()))
@@ -139,8 +134,8 @@ fn with_session(
     ended: u8,
     run: impl FnOnce(Running, &User) -> Result<u8, Error>,
 ) -> Result<u8, Error> {
-    let user = user()?;
-    match client::find(&state()?, &user, name)? {
+    let user = User::current()?;
+    match client::find(&state(&user)?, name)? {
         Found::Running(session) => run(session, &user),
         Found::Ended { name, words } => {
             say(&format!("session {name} has ended. It said:"));

@@ -8,7 +8,7 @@ CARGO ?= cargo
 LINT_TARGETS ?= x86_64-unknown-linux-gnu aarch64-apple-darwin
 # Where the pinned Firecracker, guest kernel and mke2fs go. The tests with microVMs also work in there.
 ARTIFACTS ?= $(HOME)/.cache/moat/artifacts
-# What runs the test binaries of test-root and test-vm. Cargo itself runs as you.
+# What runs the test binaries of test-root, test-vm and test-red-team. Cargo itself runs as you.
 AS_ROOT ?= sudo -E
 
 # moat-init is linked statically: the image it runs in may have no C library, or another one.
@@ -16,12 +16,15 @@ AS_ROOT ?= sudo -E
 INIT_TARGET ?= $(patsubst arm64,aarch64,$(shell uname -m))-unknown-linux-musl
 # Where dist puts the program and everything it needs. `moat` looks for lib/moat next to the directory it is in.
 DIST ?= target/dist
+# Where `sudo make install` puts it. All directories up to / have to be root's.
+PREFIX ?= /usr/local
 # For test-init-vm; the kernel has no default.
 FIRECRACKER ?= $(shell command -v firecracker)
 BUSYBOX ?= $(shell command -v busybox)
 
 .DEFAULT_GOAL := help
-.PHONY: help bootstrap build build-init image-claude mke2fs dist test test-root test-vm test-init-vm test-session test-red-team test-sleep lint lint-versions lint-fmt lint-clippy fmt \
+.PHONY: help bootstrap build build-init image-claude mke2fs dist install uninstall installed test test-root test-vm \
+	test-init-vm test-vmd test-session test-red-team test-sleep lint lint-versions lint-fmt lint-clippy fmt \
 	check clean
 
 help: ## List targets
@@ -59,17 +62,34 @@ ifeq ($(shell uname -s),Darwin)
 	@set -e; . deploy/versions.env; \
 	install -m 644 "$(ARTIFACTS)/vmlinux-$$KERNEL_VERSION-$$KERNEL_BUILD-aarch64" "$(DIST)/lib/moat/vmlinux"
 else
+	$(CARGO) build --release --locked -p moatvm-vmd
 	deploy/fetch-firecracker.sh "$(ARTIFACTS)"
-	install -m 755 "$(ARTIFACTS)/firecracker" "$(ARTIFACTS)/jailer" "$(DIST)/lib/moat/"
+	install -m 755 target/release/moat-vmd "$(ARTIFACTS)/firecracker" "$(ARTIFACTS)/jailer" "$(DIST)/lib/moat/"
 	@set -e; . deploy/versions.env; \
 	install -m 644 "$(ARTIFACTS)/vmlinux-$$KERNEL_VERSION-$$KERNEL_BUILD" "$(DIST)/lib/moat/vmlinux"
 endif
 	@echo "$(DIST)/bin/moat"
 
+# Builds nothing, because it runs as root.
+install: ## Install what dist has made, on Linux with the service moat-vmd: sudo make install [PREFIX=/usr/local]
+	deploy/install.sh install "$(DIST)" "$(PREFIX)"
+
+uninstall: ## Remove it again: sudo make uninstall [PREFIX=/usr/local]
+	deploy/install.sh uninstall "$(PREFIX)"
+
+# The tests use the service that is installed. It has to be the one from this directory. On macOS there is none.
+installed: dist
+ifneq ($(shell uname -s),Darwin)
+	@for file in moat-vmd firecracker jailer vmlinux; do \
+		cmp -s "$(DIST)/lib/moat/$$file" "$(PREFIX)/lib/moat/$$file" || \
+		{ echo "$(PREFIX)/lib/moat/$$file is not the one that was just built: sudo make install" >&2; exit 1; }; \
+	done
+endif
+
 test: mke2fs ## Run all tests
 	MOAT_TEST_ARTIFACTS="$(ARTIFACTS)" $(CARGO) test --workspace --locked
 
-test-root test-vm test-session test-red-team: export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER = $(AS_ROOT)
+test-root test-vm test-red-team: export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER = $(AS_ROOT)
 
 # On macOS a program that starts VMs has to be signed, and needs no root.
 test-vm test-session: export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER = $(CURDIR)/deploy/macos/run-signed.sh
@@ -88,13 +108,18 @@ else
 	MOAT_TEST_ARTIFACTS="$(ARTIFACTS)" $(CARGO) test -p moatvm-vm --test microvm --locked -- --ignored --test-threads=1
 endif
 
-# The parts together, and the real services at the other end of the proxy.
-test-session: dist ## Tests of whole sessions against npm, GitHub and Anthropic, on Linux with KVM as root or on macOS
+# As you, who have to be in the group moat.
+test-vmd: installed ## Attacks on the installed moat-vmd by a user without root, on Linux with KVM
+	$(CARGO) test -p moatvm-vmd --test attacks --locked -- --ignored --test-threads=1
+
+# The parts together, and the real services at the other end of the proxy. As you, except for what stops the service.
+test-session: installed ## Tests of whole sessions against npm, GitHub and Anthropic, on Linux with KVM and moat-vmd or on macOS
+	MOAT_AS_ROOT="$(AS_ROOT)" \
 	MOAT_LIB_DIR="$(CURDIR)/$(DIST)/lib/moat" MOAT_STATE_DIR="$(ARTIFACTS)/sessions" MOAT="$(CURDIR)/$(DIST)/bin/moat" \
 	$(CARGO) test -p moatvm --test session --locked -- --ignored --test-threads=1
 
 # No internet and no key: what the attacks could reach is in network namespaces of the tests.
-test-red-team: dist ## Attacks from inside of whole sessions, all of which have to fail, on Linux with KVM as root or on macOS
+test-red-team: installed ## Attacks from inside of whole sessions, all of which have to fail, on Linux with KVM as root or on macOS
 	MOAT_LIB_DIR="$(CURDIR)/$(DIST)/lib/moat" MOAT_STATE_DIR="$(ARTIFACTS)/sessions" MOAT="$(CURDIR)/$(DIST)/bin/moat" \
 	$(CARGO) test -p moatvm --test red_team --locked -- --ignored --test-threads=1
 

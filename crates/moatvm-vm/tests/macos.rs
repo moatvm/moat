@@ -37,7 +37,7 @@ mod macos {
     use std::time::{Duration, Instant};
 
     use moatvm_net::{Datagrams, Listener};
-    use moatvm_rootfs::{Store, StoreConfig};
+    use moatvm_rootfs::{Image, Store, StoreConfig};
     use moatvm_vm::{Disk, Host, HostConfig, MAX_DISKS, NewVm, Reason, Sockets, Vm, VmSpec};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::runtime::Runtime;
@@ -116,7 +116,7 @@ try() { name=$1; shift; if "$@" >/tmp/out 2>&1; then echo "RESULT $name yes"; el
     }
 
     /// A VM that runs `script` as its first process. The name keeps the tests' files apart.
-    fn guest(name: &str, script: &str) -> VmSpec {
+    fn guest(name: &str, script: &str) -> (Image, VmSpec) {
         let dir = vms();
         fs::create_dir_all(&dir).expect("create the directory");
         let init = dir.join(format!("{name}.init"));
@@ -126,13 +126,16 @@ try() { name=$1; shift; if "$@" >/tmp/out 2>&1; then echo "RESULT $name yes"; el
         let image = Store::open(config)
             .and_then(|store| store.get(&IMAGE.parse()?))
             .expect("convert the image");
-        let rootfs = dir.join(format!("{name}-{}.ext4", std::process::id()));
-        image.clone_to(&rootfs).expect("copy the image");
-        let mut spec = VmSpec::new(rootfs);
+        let mut spec = VmSpec::new(image.size);
         spec.vcpus = 1;
         spec.memory_mib = 256;
         spec.console = true;
-        spec
+        (image, spec)
+    }
+
+    fn prepare((image, spec): &(Image, VmSpec)) -> NewVm {
+        let image = image.open().expect("open the image");
+        host().prepare(spec, &image).expect("prepare")
     }
 
     fn console(vm: &Vm) -> String {
@@ -265,14 +268,14 @@ for port in 22 1024 1025; do try "vsock-$port" socat -T 3 -u OPEN:/etc/hostname 
 echo DONE
 sleep 60
 "#;
-        let mut spec = guest("network", script);
+        let (image, mut spec) = guest("network", script);
         let lan = own_address().unwrap_or(Ipv4Addr::new(192, 168, 1, 2));
         spec.hostname = format!("port-{port}-{}", lan.to_string().replace('.', "-"));
         let NewVm {
             vm,
             sockets,
             mut denials,
-        } = host().prepare(&spec).expect("prepare");
+        } = prepare(&(image, spec));
         let runtime = Runtime::new().expect("runtime");
         let leaks = serve(sockets, &runtime);
 
@@ -331,7 +334,7 @@ sleep 60
     }
 
     fn vsock_and_a_guest_that_powers_off() {
-        let spec = guest(
+        let guest = guest(
             "vsock",
             "socat VSOCK-LISTEN:1024,fork EXEC:cat &\nsocat -u VSOCK-LISTEN:1026 OPEN:/dev/null\nsync\npoweroff -f\n",
         );
@@ -339,7 +342,7 @@ sleep 60
             vm,
             sockets: _sockets,
             denials: _denials,
-        } = host().prepare(&spec).expect("prepare");
+        } = prepare(&guest);
         let vm = vm.boot().expect("boot");
         let mut stream = connect(&vm, 1024);
         let error = vm.connect(9).expect_err("nobody listens on port 9");
@@ -371,7 +374,7 @@ sleep 60
             vm,
             sockets: _sockets,
             denials: _denials,
-        } = host().prepare(&guest("reboot", script)).expect("prepare");
+        } = prepare(&guest("reboot", script));
         let vm = vm.boot().expect("boot");
         let mut before = connect(&vm, 1024);
         drop(connect(&vm, 1026));
@@ -423,9 +426,7 @@ sleep 60
             vm,
             sockets: _sockets,
             denials: _denials,
-        } = host()
-            .prepare(&guest("lost", "echo DONE\nsleep 60\n"))
-            .expect("prepare");
+        } = prepare(&guest("lost", "echo DONE\nsleep 60\n"));
         let vm = vm.boot().expect("boot");
         wait_for(&vm, "DONE");
         let processes = network_processes();
@@ -437,7 +438,7 @@ sleep 60
     }
 
     fn disks_and_the_size_of_the_vm() {
-        let mut spec = guest(
+        let (image, mut spec) = guest(
             "disks",
             r#"
 echo "CPUS $(grep -c ^processor /proc/cpuinfo)"
@@ -461,7 +462,7 @@ sleep 60
             vm,
             sockets: _sockets,
             denials: _denials,
-        } = host().prepare(&spec).expect("prepare");
+        } = prepare(&(image, spec));
         let vm = vm.boot().expect("boot");
         wait_for(&vm, "DONE");
         let text = console(&vm);
@@ -490,7 +491,7 @@ sleep 60
     }
 
     fn the_most_disks() {
-        let mut spec = guest("most", "echo \"DISKS $(ls -d /sys/block/vd* | wc -l)\"\nsleep 60\n");
+        let (image, mut spec) = guest("most", "echo \"DISKS $(ls -d /sys/block/vd* | wc -l)\"\nsleep 60\n");
         for i in 0..MAX_DISKS {
             let path = vms().join(format!("most{i}.img"));
             fs::write(&path, vec![0; 1 << 20]).expect("write a disk");
@@ -500,7 +501,7 @@ sleep 60
             vm,
             sockets: _sockets,
             denials: _denials,
-        } = host().prepare(&spec).expect("prepare");
+        } = prepare(&(image, spec));
         let vm = vm.boot().expect("boot");
         assert_eq!(wait_for(&vm, "DISKS "), (MAX_DISKS + 1).to_string());
     }
@@ -511,9 +512,7 @@ sleep 60
             vm,
             sockets: _sockets,
             denials: _denials,
-        } = host()
-            .prepare(&guest("killed", "echo DONE\nsleep 60\n"))
-            .expect("prepare");
+        } = prepare(&guest("killed", "echo DONE\nsleep 60\n"));
         let vm = vm.boot().expect("boot");
         wait_for(&vm, "DONE");
         println!("{} {}", vm.name(), network_processes().join(" "));
@@ -570,9 +569,7 @@ sleep 60
             vm,
             sockets: _sockets,
             denials: _denials,
-        } = host()
-            .prepare(&guest("live", "echo DONE\nsleep 60\n"))
-            .expect("prepare");
+        } = prepare(&guest("live", "echo DONE\nsleep 60\n"));
         let files = vms().join("running").join(vm.name());
         // Another session starts meanwhile.
         let other = host();

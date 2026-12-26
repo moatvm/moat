@@ -11,13 +11,15 @@ up resources) and is what the others build on: a proxy only decides about traffi
 
 ```rust
 let host = Host::open(HostConfig { dir, firecracker, jailer, kernel })?;  // checks the host, cleans up after crashes
-let NewVm { vm, sockets, denials } = host.prepare(&VmSpec::new(rootfs))?;  // jail, network, cgroup; nothing runs yet
+let NewVm { vm, sockets, denials } = host.prepare(&VmSpec::new(size), &image)?;  // jail, network, cgroup; nothing runs yet
 // start the resolver and the proxy on `sockets`, log `denials` ...
 let vm = vm.boot()?;                                                      // the jailer starts Firecracker
 let stream = vm.connect(1024)?;                                           // vsock, to a port in the guest
 vm.wait(Some(timeout))?;                                                  // the guest rebooted, or Firecracker died
 drop(vm);                                                                 // kills what still runs, removes everything
 ```
+
+Only [`moat-vmd`](vmd.md) uses this crate directly, because it needs root. A session gets the same through that service.
 
 The services listen before the guest exists, so the guest never finds a port open that is not ours. The crate is
 blocking and has no async runtime; the sockets are non-blocking, so tokio takes them with `from_std`.
@@ -146,7 +148,7 @@ Firecracker has only a few.
 
 ## Lifetime and crashes
 
-A VM lives as long as the session process that made it. There is no daemon.
+A VM lives as long as the process that made it, which is its [`moat-vmd`](vmd.md). "Session" below means that process.
 
 - **The guest reboots** (`reboot=k` ends Firecracker) or Firecracker dies: `wait` returns once the VM's cgroup is
   empty. It does not look at process ids, so there is nothing to confuse.
@@ -162,7 +164,8 @@ reaches it there, or has removed the cgroup and nothing starts.
 Every running VM holds a slot: a number `n` and a lock on `/run/moat/slots/<n>`. The number names everything the VM has,
 so a later session finds what is left without being told. The lock goes away with the process that held it: a slot
 that can be locked has no live session, and only those are cleaned up. The slots are the machine's, not a
-directory's, because namespaces, cgroups and user ids are too. Only root can enter `/run/moat`: who can open a lock
+directory's, because namespaces, cgroups and user ids are too. After a restart of the machine the locks are gone, but a
+jail still says which number it had. Only root can enter `/run/moat`: who can open a lock
 file can also hold its lock.
 
 If what is left under a number cannot be removed, for example a process that does not end, new VMs take the next
@@ -176,19 +179,17 @@ the watchdog goes on trying to empty and remove the cgroup, also after the sessi
 | Cgroup | `/sys/fs/cgroup/moat/moat-<n>` |
 | Chroot | `<dir>/jail/firecracker/moat-<n>/root` |
 
-`<dir>` is `HostConfig::dir`. The root file system is moved into the chroot and goes away with the VM; additional disks
-are linked there and stay. So all of them have to be on the file system of `<dir>`. A writable disk belongs to the VM's
+`<dir>` is `HostConfig::dir`. The root file system is a copy of the image that is made in the chroot and goes away with the
+VM. It shares its blocks with the image where the file system can do that (Btrfs, XFS); otherwise only the parts that hold
+data are copied. Additional disks are linked there and stay, so they have to be on the file system of `<dir>`. A writable
+disk belongs to the VM's
 user afterwards. If it is read-only for a later VM, it goes back to root first, because that VM can have the same user.
 
 ## Privileges
 
-Making namespaces, device nodes and files of other users needs root, and so does the jailer. In phase 1 the program
-that uses this crate runs as root (`sudo`).
-
-That is not where it should end. The proxy parses what a hostile guest sends, and it should not do that as root. The
-interface is made for the split: everything the services need is a file descriptor, which a small privileged process can
-pass to an unprivileged session. Which form that takes (a helper with `sudo`, a system service, or no root at all
-with user namespaces and without the jailer) is **open** and has to be decided before the first public version.
+Making namespaces, device nodes and files of other users needs root, and so does the jailer. The proxy, which parses what
+a hostile guest sends, should not have it. Everything the services need is a file descriptor, so a small privileged
+process can make the VM and pass them to an unprivileged session: that is [`moat-vmd`](vmd.md).
 
 ## Requirements
 
@@ -215,4 +216,4 @@ addresses, the host's own addresses, IPv6, forged sources, other protocols) and 
 ## Not here yet
 
 - Snapshots and copy-on-write starts (phase 2).
-- Limits on the number of VMs and on the memory of all of them together: that belongs to a host agent.
+- A limit on the memory of all VMs together. `moat-vmd` limits those of each user.

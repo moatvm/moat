@@ -7,7 +7,7 @@ image, so an image of your own is a Dockerfile.
 let lib = Path::new("/usr/lib/moat");
 let store = Store::open(StoreConfig::new("/var/lib/moat/images", lib.join("moat-init"), lib.join("mke2fs")))?;
 let image = store.get(&"docker.io/library/debian:13".parse()?)?;   // converted once, then cached
-image.clone_to("/var/lib/moat/work/session.ext4")?;                 // this session's own copy
+let file = image.open()?;                                            // for reading; moat-vmd makes the VM's copy
 // image.config: entrypoint, command, environment, user, for the init process
 ```
 

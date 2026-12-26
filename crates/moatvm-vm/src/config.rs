@@ -35,7 +35,7 @@ const GIB: u64 = 1 << 30;
 /// The programs and directories of this machine that VMs are made with.
 #[derive(Clone, Debug)]
 pub struct HostConfig {
-    /// Holds what running VMs have, on Linux their jails. Disks of VMs have to be on the same file system.
+    /// Holds what running VMs have, on Linux their jails. Additional disks of VMs have to be on the same file system.
     pub dir: PathBuf,
     /// The `firecracker` binary of a release, statically linked.
     #[cfg(not(target_os = "macos"))]
@@ -53,8 +53,8 @@ pub struct HostConfig {
 /// One microVM.
 #[derive(Clone, Debug)]
 pub struct VmSpec {
-    /// The root file system, an ext4 image. The VM takes the file over: it is moved, and gone when the VM is.
-    pub rootfs: PathBuf,
+    /// The size of the root file system in bytes. The VM's disk has exactly this size, whatever the image has.
+    pub rootfs_size: u64,
     /// More disks, in the guest `/dev/vdb`, `/dev/vdc` and so on. These files stay.
     pub disks: Vec<Disk>,
     /// The guest's host name.
@@ -87,10 +87,10 @@ pub struct Disk {
 }
 
 impl VmSpec {
-    /// A VM with 2 CPUs and 4 GiB of memory that boots `rootfs`.
-    pub fn new(rootfs: impl Into<PathBuf>) -> Self {
+    /// A VM with 2 CPUs, 4 GiB of memory and a root file system of `rootfs_size` bytes.
+    pub fn new(rootfs_size: u64) -> Self {
         Self {
-            rootfs: rootfs.into(),
+            rootfs_size,
             disks: Vec::new(),
             hostname: "moat".to_owned(),
             init: "/sbin/moat-init".to_owned(),
@@ -310,7 +310,7 @@ mod tests {
     use super::*;
 
     fn change(f: impl FnOnce(&mut VmSpec)) -> VmSpec {
-        let mut spec = VmSpec::new("/images/x.ext4");
+        let mut spec = VmSpec::new(1 << 30);
         f(&mut spec);
         spec
     }
@@ -398,7 +398,7 @@ mod tests {
 
     #[test]
     fn the_command_line_on_macos() {
-        let mut spec = VmSpec::new("disk");
+        let mut spec = VmSpec::new(1 << 30);
         let guest = "rw init=/sbin/moat-init moat.hostname=moat moat.ip=198.18.0.2/30 moat.gw=198.18.0.1 \
                      moat.dns=198.18.0.1";
         assert_eq!(spec.boot_args_macos(), format!("quiet panic=-1 root=/dev/vda {guest}"));

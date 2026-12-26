@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::common::{Project, from_env, machine};
+use crate::common::{self, Project, from_env, machine};
 use crate::world::World;
 
 /// What the attacks have in common, for Python in the VM.
@@ -41,26 +41,24 @@ fn image() -> &'static Path {
     IMAGE.get_or_init(|| {
         let machine = machine();
         let from = machine.parts.join("images/claude");
-        fs::create_dir_all(&machine.state).expect("the state directory");
         let to = machine.state.join("red-team-image");
-        let _ = fs::remove_dir_all(&to);
         let sh = |script: &str, args: &[&Path]| {
-            let status = Command::new("sh").args(["-ec", script, "sh"]).args(args).status();
+            let status = common::command("sh").args(["-ec", script, "sh"]).args(args).status();
             assert!(status.expect("sh").success(), "{script}");
         };
         // A clone if the file system can do that. The tools of the two systems name the same things differently.
         let (copy, tar) = if cfg!(target_os = "macos") {
             (
-                r#"cp -cR "$1" "$2""#,
+                "-cR",
                 "--format ustar --no-xattrs --uid 0 --gid 0 --uname root --gname root",
             )
         } else {
-            (
-                r#"cp -R --reflink=auto "$1" "$2""#,
-                "--format ustar --owner=root:0 --group=root:0",
-            )
+            ("-R --reflink=auto", "--format ustar --owner=root:0 --group=root:0")
         };
-        sh(copy, &[&from, &to]);
+        sh(
+            &format!(r#"mkdir -p "$(dirname "$2")"; rm -rf "$2"; cp {copy} "$1" "$2"; chmod -R u+w "$2""#),
+            &[&from, &to],
+        );
         // Always the same bytes, so that the image is converted only once.
         sh(
             &format!(

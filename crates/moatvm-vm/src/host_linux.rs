@@ -16,10 +16,11 @@ use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
 use crate::cgroup::Cgroup;
 use crate::config::{self, HostConfig, VmSpec};
+use crate::copy::copy_disk;
 use crate::error::Context;
 use crate::net::{self, Namespace};
 use crate::slot::{self, Slot};
-use crate::vsock;
+use crate::vsock::{self, CONNECT_TIMEOUT};
 use crate::{Error, NewVm, Result};
 use moatvm_net::Counters;
 
@@ -27,8 +28,6 @@ pub use crate::net::Denials;
 
 /// How much of the console is kept.
 const CONSOLE: usize = 64 << 10;
-/// How long Firecracker and the guest have to accept a vsock connection.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long the end of a VM waits for its watchdog.
 const WATCHDOG_TIMEOUT: Duration = Duration::from_secs(2);
 /// How many slots with leftovers that cannot be removed a new VM skips.
@@ -74,7 +73,7 @@ impl Host {
         // Jails hold the disks of VMs, which are nobody's business.
         fs::set_permissions(host.config.dir.join("jail"), fs::Permissions::from_mode(0o700))
             .context(|| format!("restrict {}", jails.display()))?;
-        for slot in Slot::unused().context(|| "look for crashed sessions".to_owned())? {
+        for slot in Slot::unused(&jails).context(|| "look for crashed sessions".to_owned())? {
             if let Err(e) = Resources::of(&host, slot)?.clean() {
                 host.problems.push(e);
             }
@@ -93,9 +92,9 @@ impl Host {
         Ok(self.config.dir.join("jail").join(name))
     }
 
-    /// Makes everything a VM needs, without starting it. When something fails, nothing is left, except that the file
-    /// `spec.rootfs` may be gone.
-    pub fn prepare(&self, spec: &VmSpec) -> Result<NewVm> {
+    /// Makes everything a VM needs, without starting it. The VM boots from a copy of `rootfs`, an ext4 image. When
+    /// something fails, nothing is left.
+    pub fn prepare(&self, spec: &VmSpec, rootfs: &File) -> Result<NewVm> {
         spec.check()?;
         let resources = self.free_slot()?;
         let network = &resources.network;
@@ -109,7 +108,7 @@ impl Host {
         // First the subscription, then the sockets: no packet is stopped before somebody listens.
         let denials = network.denials().context(|| "read the firewall's log".to_owned())?;
         let sockets = network.sockets().context(|| "open the VM's sockets".to_owned())?;
-        let largest_disk = self.fill_jail(spec, &resources)?;
+        let largest_disk = self.fill_jail(spec, rootfs, &resources)?;
         Ok(NewVm {
             vm: Prepared {
                 firecracker: self.config.firecracker.clone(),
@@ -137,7 +136,7 @@ impl Host {
     }
 
     /// Puts the kernel, the disks and the configuration into the chroot. Returns the size of the largest disk.
-    fn fill_jail(&self, spec: &VmSpec, resources: &Resources) -> Result<u64> {
+    fn fill_jail(&self, spec: &VmSpec, image: &File, resources: &Resources) -> Result<u64> {
         let root = &resources.root;
         let uid = resources.slot.uid();
         fs::create_dir_all(root).context(|| format!("create {}", root.display()))?;
@@ -149,19 +148,18 @@ impl Host {
         readable(&kernel)?;
 
         let rootfs = root.join(config::ROOTFS);
-        let what = |path: &Path| {
-            format!(
-                "put {} into the jail (it has to be on the same file system)",
-                path.display()
-            )
-        };
-        fs::rename(&spec.rootfs, &rootfs).context(|| what(&spec.rootfs))?;
-        let mut largest = size(&rootfs)?;
+        copy_disk(image, &rootfs, spec.rootfs_size).context(|| "copy the image".to_owned())?;
+        let mut largest = spec.rootfs_size;
         give(&rootfs, uid)?;
         for (i, disk) in spec.disks.iter().enumerate() {
             let path = root.join(config::disk_name(i));
             // A link: the disk outlives the VM, and removing the jail removes only the link.
-            fs::hard_link(&disk.path, &path).context(|| what(&disk.path))?;
+            fs::hard_link(&disk.path, &path).context(|| {
+                format!(
+                    "put {} into the jail (it has to be on the same file system)",
+                    disk.path.display()
+                )
+            })?;
             largest = largest.max(size(&path)?);
             if disk.read_only {
                 // A disk that an earlier VM could write to belongs to that VM's user, and a later VM can have the same.
@@ -362,19 +360,18 @@ impl Vm {
     /// Connects to a vsock port in the guest. Fails at once with [`io::ErrorKind::ConnectionRefused`] when nobody
     /// listens there, which is normal while the guest boots, and after one or two seconds when there is no answer.
     pub fn connect(&self, port: u32) -> io::Result<UnixStream> {
+        vsock::connect(self.connect_device()?, port)
+    }
+
+    /// The first half of [`Vm::connect`]: a connection to Firecracker's vsock device, before anything was sent. For a
+    /// process that shall not read what comes from a guest; [`crate::connect_port`] is the other half.
+    pub fn connect_device(&self) -> io::Result<UnixStream> {
         let path = self.resources.root.join(config::VSOCK);
-        let mut stream = connect_owned(&path, self.resources.slot.uid()).map_err(|e| match e.kind() {
+        connect_owned(&path, self.resources.slot.uid()).map_err(|e| match e.kind() {
             // Firecracker has not made it yet.
             io::ErrorKind::NotFound => io::Error::new(io::ErrorKind::ConnectionRefused, "the VM is not up yet"),
             _ => e,
-        })?;
-        let limit = Some(CONNECT_TIMEOUT);
-        stream.set_read_timeout(limit)?;
-        stream.set_write_timeout(limit)?;
-        vsock::handshake(&mut stream, port, Instant::now() + CONNECT_TIMEOUT)?;
-        stream.set_read_timeout(None)?;
-        stream.set_write_timeout(None)?;
-        Ok(stream)
+        })
     }
 
     /// Waits until the VM has ended, because the guest rebooted or Firecracker died. Returns whether it has when

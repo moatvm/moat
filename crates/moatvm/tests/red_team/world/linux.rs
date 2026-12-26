@@ -22,14 +22,15 @@ use std::time::Duration;
 use rustix::thread::{LinkNameSpaceType, move_into_link_name_space};
 
 use super::{SERVICES, Shared, World, accept};
+use crate::common::behind_sudo;
 
 const HOME: &str = "moat-red-home";
 const WORLD: &str = "moat-red-world";
 
-/// Runs a program in the user's network, with the user's name server.
+/// Runs a program as the user in the user's network, with the user's name server.
 const ON_THE_MACHINE: &str = r#"
 for file in resolv.conf nsswitch.conf hosts; do mount --bind "$1/$file" "$(readlink -f "/etc/$file")"; done
-shift; exec "$@""#;
+user=$2; group=$3; shift 3; exec setpriv --reuid "$user" --regid "$group" --init-groups "$@""#;
 
 /// The ports on which something listens on the user's machine: a web server, SSH, Docker, what a developer runs.
 const LOCAL_PORTS: [u16; 6] = [22, 80, 443, 2375, 3000, 8080];
@@ -192,6 +193,7 @@ impl Place {
     }
 
     pub fn command(&self, etc: &Path, program: &Path) -> Command {
+        let (uid, gid) = behind_sudo().unwrap_or((0, 0));
         let mut command = Command::new("nsenter");
         command
             .arg(format!("--net=/run/netns/{HOME}"))
@@ -206,6 +208,7 @@ impl Place {
                 "sh",
             ])
             .arg(etc)
+            .args([uid.to_string(), gid.to_string()])
             .arg(program);
         command
     }

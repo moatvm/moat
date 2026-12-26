@@ -17,6 +17,7 @@ use moatvm_net::{Counters, Denial, Services};
 use moatvm_stack::{Config, Connections, NetworkProcess, Outside, Queries, frame_sockets};
 
 use crate::config::{GUEST_MAC, HOST_MAC, HostConfig, ROOTFS, VmSpec};
+use crate::copy::copy_disk;
 use crate::error::Context;
 use crate::vz::{Hardware, Machine};
 use crate::{Error, GUEST_ADDRESS, HOST_ADDRESS, NETWORK_PROCESS, NewVm, PREFIX_LENGTH, Result};
@@ -82,14 +83,14 @@ impl Host {
         &self.problems
     }
 
-    /// Makes everything a VM needs, and starts the process for its network, but not the VM. When something fails, nothing
-    /// is left, except that the file `spec.rootfs` may be gone.
-    pub fn prepare(&self, spec: &VmSpec) -> Result<NewVm> {
+    /// Makes everything a VM needs, and starts the process for its network, but not the VM. It boots from a copy of
+    /// `rootfs`, an ext4 image. When something fails, nothing is left.
+    pub fn prepare(&self, spec: &VmSpec, rootfs: &File) -> Result<NewVm> {
         spec.check()?;
         let files = Files::create(&self.config.dir)?;
         let root = files.dir.join(ROOTFS);
-        fs::rename(&spec.rootfs, &root)
-            .context(|| format!("move {} to {}", spec.rootfs.display(), files.dir.display()))?;
+        // Nobody else can enter the directory.
+        copy_disk(rootfs, &root, spec.rootfs_size).context(|| "copy the image".to_owned())?;
 
         let what = || "start the VM's network".to_owned();
         let (vm_end, stack_end) = frame_sockets().context(what)?;

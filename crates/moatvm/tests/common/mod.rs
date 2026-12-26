@@ -1,13 +1,17 @@
 //! What the tests of whole sessions share.
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
+#[cfg(target_os = "linux")]
+use std::io::ErrorKind;
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output};
 use std::time::{Duration, Instant};
 
-use moatvm_session::{Machine, User};
+use moatvm_session::Machine;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Pid, Signal, kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
@@ -24,8 +28,32 @@ pub fn machine() -> Machine {
     Machine {
         state: from_env("MOAT_STATE_DIR"),
         parts: from_env("MOAT_LIB_DIR"),
+        #[cfg(target_os = "linux")]
+        service: moatvm_vmd::SOCKET.into(),
+        #[cfg(target_os = "macos")]
         program: from_env("MOAT"),
     }
+}
+
+/// The user and the group that `moat` belongs to, if this process is root on their behalf. The red team is, for its
+/// networks; `moat` never is.
+pub fn behind_sudo() -> Option<(u32, u32)> {
+    let id = |name| std::env::var(name).ok()?.parse().ok();
+    let user = id("SUDO_UID").zip(id("SUDO_GID"));
+    user.filter(|_| rustix::process::geteuid().is_root())
+}
+
+/// A program that runs as the user, with a fresh environment.
+pub fn command(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.env_clear().env("PATH", "/usr/local/bin:/usr/bin:/bin");
+    for name in ["HOME", "MOAT_STATE_DIR"] {
+        command.env(name, from_env(name));
+    }
+    if let Some((uid, gid)) = behind_sudo() {
+        command.uid(uid).gid(gid);
+    }
+    command
 }
 
 /// A repository of the user who called `make`, with one commit.
@@ -34,8 +62,8 @@ pub struct Project(pub PathBuf);
 impl Project {
     pub fn new(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("moat-session-{name}-{}", std::process::id()));
-        let user = User::current().expect("user");
-        user.private_dir(&dir).expect("a directory for the repository");
+        let made = command("mkdir").args(["-m", "700"]).arg(&dir).status().expect("mkdir");
+        assert!(made.success(), "a directory for the repository");
         let project = Self(dir);
         project.sh(
             r#"git init -q -b main; git config user.name Jane; git config user.email jane@example.com
@@ -46,8 +74,8 @@ impl Project {
 
     /// Runs a shell script as the user.
     pub fn sh(&self, script: &str) -> String {
-        let mut command = User::current().expect("user").command("sh");
-        let output = command.args(["-ec", script]).current_dir(&self.0).output().expect("sh");
+        let mut sh = command("sh");
+        let output = sh.args(["-ec", script]).current_dir(&self.0).output().expect("sh");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{script}: {stderr}");
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
@@ -70,17 +98,37 @@ pub fn assert_clean() {
         .collect();
     assert!(work.is_empty(), "{work:?}");
     assert_eq!(fs::read_dir(state.join("run")).expect("run").count(), 0);
-    let vms = if cfg!(target_os = "macos") {
-        "vms"
-    } else {
-        "vms/jail/firecracker"
-    };
-    let left = fs::read_dir(state.join(vms)).expect("VMs");
-    let left: Vec<_> = left
-        .map(|entry| entry.expect("entry").file_name())
-        .filter(|name| name != ".lock")
-        .collect();
-    assert!(left.is_empty(), "{left:?}");
+    // If the session was killed, nobody has waited for this.
+    let until = Instant::now() + Duration::from_secs(10);
+    while !vms().is_empty() {
+        assert!(Instant::now() < until, "{:?} are left", vms());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// What VMs have on this machine: on macOS their directories.
+#[cfg(target_os = "macos")]
+pub fn vms() -> Vec<PathBuf> {
+    fs::read_dir(machine().state.join("vms"))
+        .expect("VMs")
+        .map(|entry| entry.expect("entry").path())
+        .filter(|path| path.is_dir())
+        .collect()
+}
+
+/// The VMs of this machine, by their network namespaces and cgroups.
+#[cfg(target_os = "linux")]
+pub fn vms() -> Vec<PathBuf> {
+    ["/run/netns", "/sys/fs/cgroup/moat"]
+        .iter()
+        .flat_map(|dir| fs::read_dir(dir).into_iter().flatten())
+        .map(|entry| entry.expect("entry").path())
+        .filter(|path| {
+            let name = path.file_name().and_then(OsStr::to_str);
+            let number = name.and_then(|name| name.strip_prefix("moat-"));
+            number.is_some_and(|number| number.parse::<u32>().is_ok())
+        })
+        .collect()
 }
 
 /// The processes of sessions that were started at a terminal. They are not children of the test, and go on without it.
@@ -110,11 +158,16 @@ fn ps(args: &[&str]) -> String {
 /// The processes of sessions that were started at a terminal. They are not children of the test, and go on without it.
 #[cfg(target_os = "linux")]
 fn session_processes() -> Vec<Pid> {
-    let moat = fs::canonicalize(from_env("MOAT")).expect("moat");
+    processes(b"session-process")
+}
+
+/// The processes of `moat` with this command.
+#[cfg(target_os = "linux")]
+fn processes(command: &[u8]) -> Vec<Pid> {
     let is_one = |dir: &Path| {
         let arguments = fs::read(dir.join("cmdline")).unwrap_or_default();
-        fs::read_link(dir.join("exe")).is_ok_and(|exe| exe == moat)
-            && arguments.split(|&b| b == 0).nth(1) == Some(b"session-process")
+        let mut arguments = arguments.split(|&b| b == 0);
+        arguments.next().is_some_and(|program| program.ends_with(b"/moat")) && arguments.next() == Some(command)
     };
     fs::read_dir("/proc")
         .expect("/proc")
@@ -131,24 +184,18 @@ fn session_processes() -> Vec<Pid> {
 pub fn assert_hidden(key: &str) -> usize {
     let has_key = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains(key);
     let processes = session_processes();
+    #[cfg(target_os = "macos")]
     for pid in &processes {
-        let pid = pid.as_raw_nonzero().to_string();
-        #[cfg(target_os = "macos")]
-        {
-            // With the environment, which shows that there is something to see.
-            let text = ps(&["-Ewwo", "command=", "-p", &pid]);
-            assert!(text.contains("session-process") && text.contains("HOME="), "{text}");
-            assert!(
-                !has_key(text.as_bytes()),
-                "the key is in the arguments or the environment"
-            );
-        }
-        #[cfg(target_os = "linux")]
-        for file in ["cmdline", "environ"] {
-            let bytes = fs::read(Path::new("/proc").join(&pid).join(file)).expect(file);
-            assert!(!has_key(&bytes), "the key is in {file}");
-        }
+        // With the environment, which shows that there is something to see.
+        let text = ps(&["-Ewwo", "command=", "-p", &pid.as_raw_nonzero().to_string()]);
+        assert!(text.contains("session-process") && text.contains("HOME="), "{text}");
+        assert!(
+            !has_key(text.as_bytes()),
+            "the key is in the arguments or the environment"
+        );
     }
+    #[cfg(target_os = "linux")]
+    assert_hidden_in_proc(&processes, has_key);
     for entry in fs::read_dir(machine().state.join("sessions")).expect("sessions") {
         let path = entry.expect("entry").path();
         assert!(!has_key(&fs::read(&path).expect("read")), "{}", path.display());
@@ -156,11 +203,32 @@ pub fn assert_hidden(key: &str) -> usize {
     processes.len()
 }
 
-/// Runs `moat` as the user, without root.
+#[cfg(target_os = "linux")]
+fn assert_hidden_in_proc(sessions: &[Pid], has_key: impl Fn(&[u8]) -> bool) {
+    let root = rustix::process::geteuid().is_root();
+    // The one in the terminal has the key from its environment, where at least no other program of the user finds it.
+    if !root {
+        for pid in processes(b"run") {
+            let environment = fs::read(format!("/proc/{pid}/environ"));
+            assert!(environment.is_err_and(|e| e.kind() == ErrorKind::PermissionDenied));
+        }
+    }
+    for pid in sessions {
+        let dir = Path::new("/proc").join(pid.as_raw_nonzero().to_string());
+        let arguments = fs::read(dir.join("cmdline")).expect("cmdline");
+        assert!(!has_key(&arguments), "the key is among the arguments");
+        // Not even the user gets to see these. Root does.
+        match fs::read(dir.join("environ")) {
+            Ok(environment) => assert!(root && !has_key(&environment), "the key is in the environment"),
+            Err(e) => assert_eq!((root, e.kind()), (false, ErrorKind::PermissionDenied)),
+        }
+        assert_eq!(File::open(dir.join("mem")).is_ok(), root, "the memory");
+    }
+}
+
+/// Runs `moat` for a session that is there already.
 pub fn moat(args: &[&str]) -> Output {
-    let mut command = User::current().expect("user").command(from_env("MOAT"));
-    let command = command.args(args).env("MOAT_STATE_DIR", from_env("MOAT_STATE_DIR"));
-    command.output().expect("moat")
+    command(from_env("MOAT")).args(args).output().expect("moat")
 }
 
 /// A terminal with a person at it.

@@ -6,7 +6,23 @@
 )]
 
 use std::io::{self, Read, Write};
-use std::time::Instant;
+use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
+
+/// How long Firecracker and the guest have to accept a connection.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Goes on from a fresh connection to Firecracker's vsock device ([`crate::Vm::connect_device`]) to `port` in the guest.
+/// Fails like [`crate::Vm::connect`], which does both.
+pub fn connect(mut device: UnixStream, port: u32) -> io::Result<UnixStream> {
+    let limit = Some(CONNECT_TIMEOUT);
+    device.set_read_timeout(limit)?;
+    device.set_write_timeout(limit)?;
+    handshake(&mut device, port, Instant::now() + CONNECT_TIMEOUT)?;
+    device.set_read_timeout(None)?;
+    device.set_write_timeout(None)?;
+    Ok(device)
+}
 
 /// Asks for a connection to `port` in the guest. Firecracker answers `OK <host port>` once the guest has accepted,
 /// and closes the connection if nobody listens there. An answer that is not complete at `deadline` is an error; the
@@ -54,9 +70,6 @@ pub fn handshake(stream: &mut (impl Read + Write), port: u32, deadline: Instant)
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::net::UnixStream;
-    use std::time::Duration;
-
     use super::*;
 
     struct Peer<'a>(&'a [u8], Vec<u8>);

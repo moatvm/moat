@@ -2,9 +2,8 @@
 
 Moat runs coding agents (Claude Code, Codex or your own) in a microVM with egress and ingress you control.
 
-> **Status: early development.** `moat run claude` runs Claude Code in a microVM, on Linux as root and on macOS
-> without. On macOS the attacks on whole sessions are not tested yet. There is no release. The rest follows in the
-> [phases](docs/concept.md#phases) of the concept.
+> **Status: early development.** `moat run claude` runs Claude Code in a microVM, on Linux and on macOS. There is no
+> release. The rest follows in the [phases](docs/concept.md#phases) of the concept.
 
 ## The idea
 
@@ -33,16 +32,22 @@ The details are in [docs/concept.md](docs/concept.md), the attacks this is built
 
 ## Trying it
 
-On Linux on x86_64 with KVM, nftables, iproute2, a C compiler, and Docker or Podman to build the image:
+On Linux on x86_64 with systemd, KVM, nftables, iproute2, a C compiler, CMake, and Docker or Podman to build the image:
 
 ```bash
-make dist           # target/dist: moat, Firecracker, the guest kernel and the image with Claude Code
+make dist                       # moat, Firecracker, the guest kernel and the image with Claude Code
+sudo make install               # to /usr/local, with the service that makes the VMs
+sudo usermod -aG moat "$USER"   # who may use it; then sign in again
 cd ~/my-project
-sudo -E ~/moat/target/dist/bin/moat run claude --policy npm,github-read
+moat run claude --policy npm,github-read
 ```
 
-On a Mac with Apple silicon and macOS 26 or newer it is the same without `sudo -E`. `make dist` needs the Xcode Command
-Line Tools and Docker or Podman there ([docs/vm-macos.md](docs/vm-macos.md)).
+`moat` itself needs no root. Only the VM does, so a small service makes it, and nothing else:
+[docs/vmd.md](docs/vmd.md).
+
+On a Mac with Apple silicon and macOS 26 or newer nothing needs root, so there is no service and nothing to install:
+after `make dist`, `target/dist/bin/moat` works as it is. That needs the Xcode Command Line Tools and Docker or Podman
+([docs/vm-macos.md](docs/vm-macos.md)).
 
 Claude Code starts on a clone of the repository, and its commits come back as the branch `moat/<session>`. How that
 works is in [docs/run.md](docs/run.md).

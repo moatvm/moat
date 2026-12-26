@@ -24,6 +24,7 @@ moatvm-rootfs = { path = "crates/moatvm-rootfs" }
 moatvm-session = { path = "crates/moatvm-session" }
 moatvm-stack = { path = "crates/moatvm-stack" }
 moatvm-vm = { path = "crates/moatvm-vm" }
+moatvm-vmd = { path = "crates/moatvm-vmd" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 time = { version = "0.3.55", default-features = false, features = ["std"] }

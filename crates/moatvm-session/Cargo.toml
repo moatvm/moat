@@ -29,6 +29,10 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 unicode-width = "0.2.2"
 
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# Makes the VM. On macOS that needs no root, and so no service.
+moatvm-vmd.workspace = true
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The guest's side, for tests without a VM.
 moatvm-init = { path = "../moatvm-init" }

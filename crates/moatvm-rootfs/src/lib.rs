@@ -2,7 +2,7 @@
 //!
 //! A [`Store`] takes an image from a registry or from an OCI layout on disk, flattens its layers, adds Moat's init
 //! process and has `mke2fs` make a file system of the result, in a sparse file. None of that needs root. The file is
-//! cached by the image's digest; every session boots from a copy of its own ([`Image::clone_to`]). See
+//! cached by the image's digest; every session boots from a copy of its own that `moatvm-vm` makes. See
 //! `docs/rootfs.md`.
 //!
 //! The content of an image is not trusted on the host: nothing of it is run or mounted, sizes are bounded, and its

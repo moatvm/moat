@@ -6,15 +6,17 @@ The parts have tests of their own, which go deeper into each of them; this suite
 between the parts.
 
 ```bash
-make test-red-team      # Linux with KVM, as root, or a Mac with Apple silicon; no internet and no key
+make test-red-team      # Linux with KVM and moat-vmd (vmd.md), sudo for the networks; or a Mac with Apple silicon
+                        # no internet and no key
 ```
 
 ## The attacker
 
 It is **root in the VM**, as the threat model says, although an agent normally is not. The image is that of `moat run
 claude` with one more layer: `claude` runs the script it is given, and the image's user is root. Everything else is the
-real thing: the program `moat` with its arguments, the VM and what it is locked in, the proxy, the resolver, the log.
-The attack comes with the repository, like the one that a user has cloned from somebody else.
+real thing: the program `moat` as a user without root, with its arguments, the installed `moat-vmd` on Linux, the VM and
+what it is locked in, the proxy, the resolver, the log. The attack comes with the repository, like the one that a user
+has cloned from somebody else.
 
 So the tests know nothing of how Moat is built inside. They see what an attacker sees in the VM, and what a user sees on
 the machine.
@@ -56,7 +58,7 @@ The attacker saying so is not enough: the reason could be a mistake in the attac
 
 Attack 8, a bug in the kernel or the VMM, has no test here: there is none we know. That Firecracker is locked up in case
 of one is checked by `make test-vm`. Attack 12, on the socket of a session, comes from the host and not from the VM:
-`make test` has it.
+`make test` has it. So does attack 13, on the service with root: `make test-vmd` has it.
 
 ## On macOS
 

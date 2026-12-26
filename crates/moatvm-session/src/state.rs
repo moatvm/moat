@@ -1,14 +1,12 @@
-//! Moat's directories on this machine.
+//! Moat's own directory in the user's home.
 
-use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Read};
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use crate::user::{self, User};
 use crate::{Error, Result, workspace};
 
 /// What a session has on disk while it runs, and its log, which stays.
@@ -16,7 +14,6 @@ use crate::{Error, Result, workspace};
 /// | Path | What |
 /// |---|---|
 /// | `images/` | converted images |
-/// | `vms/` | the jails of the VMs |
 /// | `work/<name>/` | the session's files, gone with it |
 /// | `run/<name>` | the socket of a running session |
 /// | `sessions/<name>.jsonl` | its log |
@@ -33,19 +30,33 @@ pub(crate) struct SessionDir {
 
 /// Makes the directories below `state` that every session uses. This comes before anything else makes some there.
 pub(crate) fn prepare(state: &Path) -> Result<()> {
-    let make = |dir: &Path, mode| make_dir(dir, mode).map_err(|e| Error::io(&format!("create {}", dir.display()), e));
-    if !state.is_dir() {
-        if let Some(parent) = state.parent() {
-            fs::create_dir_all(parent).map_err(|e| Error::io(&format!("create {}", parent.display()), e))?;
-        }
-        // On macOS everything in it is the user's, also the disks of the VMs, so nobody else gets in at all.
-        make(state, if cfg!(target_os = "macos") { 0o700 } else { 0o755 })?;
+    let dirs = [state.join("work"), sockets(state), state.join("sessions")];
+    let failed = |dir: &Path, e| Error::io(&format!("create {}", dir.display()), e);
+    let make = |dir: &Path| DirBuilder::new().recursive(true).mode(0o700).create(dir);
+    make(state).map_err(|e| failed(state, e))?;
+    for dir in &dirs {
+        make(dir).map_err(|e| failed(dir, e))?;
     }
-    // Nobody else needs to know which sessions there are.
-    make(&state.join("work"), 0o711)?;
-    // The user looks for sessions here. Each socket belongs to its user.
-    make(&sockets(state), 0o755)?;
-    make(&state.join("sessions"), 0o755)
+    for dir in [state].into_iter().chain(dirs.iter().map(PathBuf::as_path)) {
+        if !is_ours(dir) {
+            return Err(Error::Invalid(format!(
+                "others can change {}. Moat needs a directory that belongs to you and that only you can write to",
+                dir.display()
+            )));
+        }
+    }
+    for dir in &dirs {
+        fs::set_permissions(dir, Permissions::from_mode(0o700)).map_err(|e| failed(dir, e))?;
+    }
+    Ok(())
+}
+
+/// Whether this directory is the user's and nobody else can write to it. In any other one, what looks like a session can
+/// be somebody else's. It can be behind a link that the user has made.
+pub(crate) fn is_ours(dir: &Path) -> bool {
+    let user = rustix::process::geteuid().as_raw();
+    fs::symlink_metadata(dir).is_ok_and(|link| link.uid() == user)
+        && fs::metadata(dir).is_ok_and(|dir| dir.is_dir() && dir.uid() == user && dir.mode() & 0o022 == 0)
 }
 
 /// Where the sockets of the running sessions are, each under the name of its session.
@@ -71,17 +82,7 @@ pub(crate) fn with_address<T>(socket: &Path, run: impl FnOnce(&Path) -> io::Resu
     run(socket)
 }
 
-/// Makes a directory with exactly this mode, or gives it that mode. The umask can take away what the user needs: with
-/// `sudo` it is usually theirs.
-fn make_dir(dir: &Path, mode: u32) -> io::Result<()> {
-    match fs::create_dir(dir) {
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => {}
-        other => other?,
-    }
-    fs::set_permissions(dir, Permissions::from_mode(mode))
-}
-
-/// A lock is root's. Whoever can open one can also hold it.
+/// Whoever can open a lock can also hold it.
 fn lock_file(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .write(true)
@@ -94,7 +95,7 @@ fn lock_file(path: &Path) -> io::Result<File> {
 impl SessionDir {
     /// Makes the session's directory and the empty log, and removes what sessions left behind that were killed.
     /// [`prepare`] comes before.
-    pub fn create(state: &Path, user: &User) -> Result<(Self, File)> {
+    pub fn create(state: &Path) -> Result<(Self, File)> {
         let (work, sessions) = (state.join("work"), state.join("sessions"));
         let failed = |e| Error::io(&format!("prepare a session in {}", state.display()), e);
         // One at a time: a directory without a lock is one that was left behind.
@@ -109,10 +110,8 @@ impl SessionDir {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 other => other.map_err(failed)?,
             };
-            user.give(&log).map_err(failed)?;
             let work = work.join(&name);
-            // The user has to get to the directory in it that belongs to them.
-            make_dir(&work, 0o711).map_err(failed)?;
+            fs::create_dir(&work).map_err(failed)?;
             let lock = lock_file(&work.join("lock")).map_err(failed)?;
             lock.lock().map_err(failed)?;
             let socket = sockets(state).join(&name);
@@ -123,28 +122,26 @@ impl SessionDir {
                 socket,
                 _lock: lock,
             };
-            // Better now than when the agent has done its work.
-            let mut enter = user.command("sh");
-            enter.args(["-c", r#"cd "$1""#, "moat"]).arg(&dir.work);
-            user::output(&mut enter, Duration::from_secs(30)).map_err(|e| {
-                let state = state.display();
-                Error::Workspace(format!(
-                    "the user cannot get into {state}, where the result will be: {e}"
-                ))
-            })?;
             return Ok((dir, file));
         }
     }
 
     /// Makes the file for what the session says to the user, who can read it later.
-    pub fn words(&self, user: &User) -> Result<File> {
+    pub fn words(&self) -> Result<File> {
         let path = self.log.with_extension("txt");
         let failed = |e| Error::io(&format!("create {}", path.display()), e);
         let mut options = OpenOptions::new();
-        let file = options.append(true).create_new(true).mode(0o600).open(&path);
-        let file = file.map_err(failed)?;
-        user.give_file(&file).map_err(failed)?;
-        Ok(file)
+        options
+            .append(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(failed)
+    }
+
+    /// The name as a number, which it is.
+    pub fn number(&self) -> u32 {
+        u32::from_str_radix(&self.name, 16).unwrap_or_default()
     }
 }
 
@@ -197,9 +194,8 @@ mod tests {
     fn what_a_dead_session_left_is_removed_and_a_live_one_stays() {
         let state = std::env::temp_dir().join(format!("moat-state-{}", std::process::id()));
         let _ = fs::remove_dir_all(&state);
-        let user = User::current().expect("user");
         prepare(&state).expect("prepare");
-        let (alive, _log) = SessionDir::create(&state, &user).expect("create");
+        let (alive, _log) = SessionDir::create(&state).expect("create");
         let dead = state.join("work/dead");
         fs::create_dir(&dead).expect("mkdir");
         fs::write(dead.join("lock"), "").expect("write");
@@ -208,8 +204,9 @@ mod tests {
             fs::write(sockets(&state).join(name), "").expect("write");
         }
 
-        let (other, _log) = SessionDir::create(&state, &user).expect("create");
+        let (other, _log) = SessionDir::create(&state).expect("create");
         assert_ne!(alive.name, other.name);
+        assert_eq!(format!("{:06x}", other.number()), other.name);
         assert!(alive.work.is_dir() && other.work.is_dir());
         assert!(!dead.exists() && !state.join("work/deader").exists());
 
@@ -224,25 +221,36 @@ mod tests {
         fs::remove_dir_all(&state).expect("clean up");
     }
 
-    /// The user's Git has to get to the session's directory, whatever the umask of `sudo` is. To set one here would
-    /// change it for all tests, so the directories start with the modes it would have left.
+    /// The files are the user's business: what an agent has done, and which hosts it has asked for.
     #[test]
-    fn directories_of_a_strict_umask_are_opened() {
-        let state = std::env::temp_dir().join(format!("moat-umask-{}", std::process::id()));
+    fn nobody_else_can_look() {
+        let state = std::env::temp_dir().join(format!("moat-private-{}", std::process::id()));
         let _ = fs::remove_dir_all(&state);
-        let mode = |dir: &Path| fs::metadata(dir).expect("metadata").permissions().mode() & 0o777;
-        fs::create_dir(&state).expect("mkdir");
-        for dir in ["work", "sessions"] {
-            fs::create_dir(state.join(dir)).expect("mkdir");
-            fs::set_permissions(state.join(dir), Permissions::from_mode(0o700)).expect("chmod");
-        }
         prepare(&state).expect("prepare");
-        let (dir, _log) = SessionDir::create(&state, &User::current().expect("user")).expect("create");
-        assert_eq!(mode(&state.join("work")), 0o711);
-        assert_eq!(mode(&state.join("sessions")), 0o755);
-        assert_eq!(mode(&dir.work), 0o711);
-        assert_eq!(mode(&dir.work.join("lock")), 0o600);
+        let (dir, _log) = SessionDir::create(&state).expect("create");
+        drop(dir.words().expect("words"));
+        for path in [&state, &sockets(&state), &dir.log, &dir.log.with_extension("txt")] {
+            let mode = fs::metadata(path).expect("metadata").mode();
+            assert_eq!(mode & 0o077, 0, "{}", path.display());
+        }
         drop(dir);
+
+        // Somebody else was there first, or could be there now.
+        fs::set_permissions(sockets(&state), Permissions::from_mode(0o777)).expect("chmod");
+        let error = prepare(&state).expect_err("others can write there").to_string();
+        assert!(error.contains("/run"), "{error}");
+        fs::set_permissions(sockets(&state), Permissions::from_mode(0o755)).expect("chmod");
+        prepare(&state).expect("others can only read there");
+        assert_eq!(fs::metadata(sockets(&state)).expect("metadata").mode() & 0o777, 0o700);
+
+        // The user has them on another disk.
+        let link = state.with_extension("link");
+        std::os::unix::fs::symlink(&state, &link).expect("link");
+        prepare(&link).expect("the user's own link");
+        fs::set_permissions(&state, Permissions::from_mode(0o777)).expect("chmod");
+        assert!(!is_ours(&link));
+        fs::remove_file(&link).expect("clean up");
         fs::remove_dir_all(&state).expect("clean up");
+        assert!(!is_ours(Path::new("/tmp")) && !is_ours(&state));
     }
 }
