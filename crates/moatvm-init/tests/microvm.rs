@@ -50,6 +50,7 @@ static DIR: LazyLock<PathBuf> = LazyLock::new(|| {
     for applet in [
         "sh",
         "cat",
+        "date",
         "id",
         "stty",
         "wget",
@@ -480,8 +481,8 @@ fn boot_times() {
 #[test]
 #[ignore = "needs KVM: make test-init-vm"]
 fn the_clock_catches_up() {
-    let vm = Vm::boot("", false);
-    let clock = || vm.sh("", "date +%s").parse::<u64>().expect("a time");
+    let vm = Vm::ready("", false);
+    let clock = || vm.sh("", "date +%s").trim().parse::<u64>().expect("a time");
     vm.sh("", "date -s @1000000000");
     assert!((1_000_000_000..1_000_000_100).contains(&clock()));
     for (told, want) in [(1_900_000_000, 1_900_000_000), (1_800_000_000, 1_900_000_000)] {
