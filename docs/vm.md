@@ -10,14 +10,13 @@ up resources) and is what the others build on: a proxy only decides about traffi
 ## Using it
 
 ```rust
-let host = Host::open(HostConfig::new(firecracker, jailer, kernel))?;   // checks the host, cleans up after crashes
-let vm = host.prepare(&VmSpec::new(id, rootfs))?;                       // jail, network, cgroup; nothing runs yet
-let Prepared { sockets, denials, vm } = vm;
+let host = Host::open(HostConfig { dir, firecracker, jailer, kernel })?;  // checks the host, cleans up after crashes
+let NewVm { vm, sockets, denials } = host.prepare(&VmSpec::new(rootfs))?;  // jail, network, cgroup; nothing runs yet
 // start the resolver and the proxy on `sockets`, log `denials` ...
-let vm = vm.boot()?;                                                    // the jailer starts Firecracker
-let stream = vm.connect(1024)?;                                         // vsock, to a port in the guest
-vm.wait(Some(timeout))?;                                                // the guest rebooted, or Firecracker died
-drop(vm);                                                               // kills what still runs, removes everything
+let vm = vm.boot()?;                                                      // the jailer starts Firecracker
+let stream = vm.connect(1024)?;                                           // vsock, to a port in the guest
+vm.wait(Some(timeout))?;                                                  // the guest rebooted, or Firecracker died
+drop(vm);                                                                 // kills what still runs, removes everything
 ```
 
 The services listen before the guest exists, so the guest never finds a port open that is not ours. The crate is
@@ -28,7 +27,7 @@ blocking and has no async runtime; the sockets are non-blocking, so tokio takes 
 Each VM has a network namespace of its own, and the only interface in it is the VM's tap device.
 
 ```
-   host's namespace                    │  namespace moat-<id>
+   host's namespace                    │  namespace moat-<n>
                                        │
    proxy ── own connections ──► world  │   tap0  198.18.0.1/30 ◄──── eth0 198.18.0.2/30 in the VM
      ▲                                 │     │ nftables: table inet moat
@@ -63,9 +62,15 @@ The rules are in one table in the VM's namespace and go away with it.
 - **nat prerouting:** TCP to port 80 or 443 and DNS over UDP or TCP go to the same port on 198.18.0.1, whatever
   address the guest wanted. That is what makes the proxy transparent. The proxy can read the original address with
   `SO_ORIGINAL_DST` for the log, but must not believe it.
-- **input:** new connections to the five sockets pass, as long as the guest holds at most 4,096 of them (512 for
-  TCP DNS). Everything else is counted, logged and rejected.
-- **forward:** drops everything. Forwarding is switched off as well, and there is no second interface.
+- **filter prerouting:** new connections to the five sockets pass, as long as the guest holds at most 4,096 to the
+  proxy, 4,096 DNS queries over UDP and 512 DNS connections over TCP. Everything else is counted, logged and rejected.
+  This happens before the kernel looks for a route: a packet to an address without one would otherwise disappear
+  without a trace.
+- **input and forward:** say it once more. Input accepts the five sockets only, forward drops everything. Forwarding
+  is switched off as well, and there is no second interface.
+
+The guest's MAC address is a permanent neighbour entry, so the host never asks the guest for it, and connections that
+the guest leaves open are forgotten after shortened timeouts.
 
 "Rejected" means a TCP reset or an ICMP error instead of silence, so a tool that tries something forbidden fails at
 once and not after a two-minute timeout. The answer comes from the namespace and tells the guest nothing about the
@@ -144,15 +149,20 @@ A VM lives as long as the session process that made it. There is no daemon.
 - **The session process dies**, also by `SIGKILL`: a watchdog, a small shell process that waits on a pipe from the
   session, kills the cgroup. The files that are left are removed by the next `Host::open`.
 
-Every running VM holds a slot, a locked file under `slots/` that names it. The lock goes away with the process, so a
-slot that can be locked but still has a name in it is a crashed session, and only those are cleaned up. Several
-sessions, also of different programs, can share one directory.
+Every running VM holds a slot: a number `n` and a lock on `/run/moat/slots/<n>`. The number names everything the VM has,
+so a later session finds what is left without being told. The lock goes away with the process that held it: a slot
+that can be locked has no live session, and only those are cleaned up. The slots are the machine's, not a
+directory's, because namespaces, cgroups and user ids are too.
 
-```
-/var/lib/moat/
-  slots/<n>                            lock and name of the VM in slot n (uid 430000 + n)
-  jail/firecracker/<id>/root/          the chroot
-```
+| What | Name |
+|---|---|
+| User and group | `430000 + n` |
+| Network namespace | `/run/netns/moat-<n>` |
+| Cgroup | `/sys/fs/cgroup/moat/moat-<n>` |
+| Chroot | `<dir>/jail/firecracker/moat-<n>/root` |
+
+`<dir>` is `HostConfig::dir`. The root file system is moved into the chroot and goes away with the VM; additional disks
+are linked there and stay. So all of them have to be on the file system of `<dir>`.
 
 ## Privileges
 

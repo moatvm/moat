@@ -4,7 +4,8 @@ Moat runs coding agents (Claude Code, Codex, custom agents) in a microVM with eg
 The design and its ten decisions are in [docs/concept.md](docs/concept.md), the attacks it is built against in
 [docs/threat-model.md](docs/threat-model.md). Read both before designing anything new.
 
-**Status:** scaffold. There is a workspace with a `moat` binary that prints its help and version, and nothing else.
+**Status:** phase 1 in progress. The parts are built as library crates; the `moat` binary only prints its help and
+version so far.
 The work follows the [phases](docs/concept.md#phases) of the concept. Concept first: agree the design of a part with
 the maintainer before implementing it.
 
@@ -32,6 +33,8 @@ the maintainer before implementing it.
 | Crate | What |
 |---|---|
 | `crates/moatvm` | the CLI, binary `moat` |
+| `crates/moatvm-rootfs` | OCI images to ext4 root file systems ([docs/rootfs.md](docs/rootfs.md)) |
+| `crates/moatvm-vm` | the Firecracker microVM, its jail and its network ([docs/vm.md](docs/vm.md)) |
 
 ## Platforms
 
@@ -41,6 +44,7 @@ Linux first (Firecracker with the jailer, nftables), macOS later (Virtualization
 - Linux-only code goes behind `#[cfg(target_os = "linux")]`, macOS-only code behind `"macos"`, each with a
   counterpart that returns a clear error on other systems. Neither build may break because of the other.
 - `make lint` runs clippy for a Linux and a macOS target on either system, so both sides of every `cfg` are compiled.
+- Firecracker, the jailer and the guest kernel are pinned with checksums in [deploy/versions.env](deploy/versions.env).
 - Firecracker needs Linux with `/dev/kvm`. Code that is not tied to the VM (policy, proxy rules, resolver, protocol)
   must be testable without it.
 
@@ -56,6 +60,8 @@ or let rustup install it on first use. To change the Rust version, edit both fil
 | Lint, tests and build: run before you say work is done | `make check` |
 | Tests / one crate | `make test` / `cargo test -p moatvm` |
 | Lint (pinned versions agree, `cargo fmt --check`, clippy `-D warnings` for Linux and macOS) | `make lint` |
+| Firewall tests, on Linux as root | `make test-root` |
+| Tests with real microVMs, on Linux with KVM as root | `make test-vm` |
 | Format | `make fmt` |
 
 CI (`.github/workflows/ci.yml`) runs `make check` on pushes to `main` and on pull requests, on our own runner on the

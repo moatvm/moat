@@ -4,8 +4,10 @@ Moat lets a coding agent run unattended in a microVM. This document says what Mo
 countermeasure answers which attack. It is the reference for design and for review: a change that weakens a
 countermeasure listed here is a security change.
 
-**Status:** design. None of the countermeasures is implemented yet. The [phases](concept.md#phases) say when each one
-comes, and each phase ends with a test that tries to get around it.
+**Status:** in progress. The Linux VM ([vm.md](vm.md)) implements its part of countermeasures 5, 8 and 9: no route out
+of the VM, the jail, and limits on CPU, memory, disk and bandwidth. The byte budget per session and everything the
+proxy and the resolver do is not here yet. The [phases](concept.md#phases) say when each one comes, and each phase ends
+with a test that tries to get around it.
 
 ## What Moat protects
 
@@ -47,11 +49,11 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | 2 | Leak through the model API | a prompt to an Anthropic or OpenAI account of the attacker | the proxy puts in the key; requests with another key are denied |
 | 3 | Leak through DNS | resolving `secret.attacker.tld` | the host's resolver answers only names from the policy and forwards nothing |
 | 4 | Get around the host list | domain fronting, shared CDN addresses, forged DNS answers | the proxy resolves names itself and compares SNI, the `Host` header and the policy after terminating TLS |
-| 5 | Reach internal systems | router, NAS, metadata endpoint, tailnet, Docker networks, the host's `localhost` | no routing out of the VM; the proxy refuses private, link-local and Tailscale ranges after resolving |
+| 5 | Reach internal systems | router, NAS, metadata endpoint, tailnet, Docker networks, the host's `localhost` | no routing out of the VM: its network namespace has no link to the host, and a firewall denies the rest; the proxy refuses private, link-local and Tailscale ranges after resolving |
 | 6 | Steal credentials | API keys, Git tokens, SSH keys from `~` | no secrets in the VM, only placeholders; the home directory is not mounted |
 | 7 | Change the host | files outside the project, Git hooks, `.envrc` | the workspace is a copy; the result comes back as a branch or a patch, and nothing from it runs on the host |
 | 8 | Break out of the VM | a bug in the kernel or the VMM | hardware virtualization, the Firecracker jailer or the hypervisor's sandbox, a user of its own, seccomp |
-| 9 | Use up resources | mining, a fork bomb, filling the disk | cgroup limits, a disk quota, a bandwidth and byte budget per session |
+| 9 | Use up resources | mining, a fork bomb, filling the disk | cgroup limits, a disk image of fixed size, a bandwidth and byte budget per session |
 
 Every denial is written to the session log together with every connection and every DNS lookup, so that an attempt
 is visible afterwards.

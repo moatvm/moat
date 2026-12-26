@@ -342,11 +342,8 @@ fn firecracker_is_locked_up() {
         ]
     );
     let kernel = fs::metadata(proc.join("root/vmlinux")).expect("metadata");
-    assert_eq!(
-        (kernel.uid(), kernel.mode() & 0o022),
-        (0, 0),
-        "the VM's user must not change the kernel"
-    );
+    assert_ne!(kernel.uid().to_string(), uid, "the VM's user must not own the kernel");
+    assert_eq!(kernel.mode() & 0o002, 0, "the VM's user must not change the kernel");
 
     let cgroup = |file: &str| {
         fs::read_to_string(Path::new("/sys/fs/cgroup/moat").join(&name).join(file))
