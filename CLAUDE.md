@@ -4,7 +4,7 @@ Moat runs coding agents (Claude Code, Codex, custom agents) in a microVM with eg
 The design and its ten decisions are in [docs/concept.md](docs/concept.md), the attacks it is built against in
 [docs/threat-model.md](docs/threat-model.md). Read both before designing anything new.
 
-**Status:** scaffold. There is a workspace with a `moat` binary that prints its help and version, and nothing else.
+**Status:** phase 1. The parts are library crates (table below); the `moat` binary only prints its help and version.
 The work follows the [phases](docs/concept.md#phases) of the concept. Concept first: agree the design of a part with
 the maintainer before implementing it.
 
@@ -32,6 +32,9 @@ the maintainer before implementing it.
 | Crate | What |
 |---|---|
 | `crates/moatvm` | the CLI, binary `moat` |
+| `crates/moatvm-policy` | the policy: `moat.toml`, rules, presets ([docs/policy.md](docs/policy.md)) |
+| `crates/moatvm-log` | the session log as JSON lines, shared by all parts ([docs/log.md](docs/log.md)) |
+| `crates/moatvm-dns` | the resolver ([docs/dns.md](docs/dns.md)) |
 
 ## Platforms
 

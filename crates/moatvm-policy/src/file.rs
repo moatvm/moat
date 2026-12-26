@@ -1,0 +1,239 @@
+//! Reading a policy from `moat.toml`.
+
+use std::fmt;
+
+use serde::Deserialize;
+
+use crate::{Action, HostPattern, Mode, PathPattern, Policy, Preset, Rule};
+
+/// Why a policy could not be read.
+#[derive(Debug)]
+pub enum Error {
+    /// Not TOML, or a field that is unknown, missing or of the wrong type.
+    Syntax(toml::de::Error),
+    /// A name in `presets` that is not a preset.
+    Preset(String),
+    /// A `host` that is neither a host name nor `*.` and a host name.
+    Host(String),
+    /// A `methods` that is empty or holds something that is not an HTTP method in upper case.
+    Methods(String),
+    /// A `path` that is not a path pattern.
+    Path(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Syntax(err) => write!(f, "policy: {err}"),
+            Self::Preset(name) => {
+                let known: Vec<_> = Preset::ALL.iter().map(|preset| preset.name()).collect();
+                write!(f, "policy: unknown preset {name:?} (known: {})", known.join(", "))
+            }
+            Self::Host(host) => write!(f, "policy: {host:?} is not a host name or *.<host name>"),
+            Self::Methods(host) => {
+                write!(
+                    f,
+                    "policy: methods of the rule for {host:?} must be HTTP methods in upper case, at least one"
+                )
+            }
+            Self::Path(path) => write!(
+                f,
+                "policy: {path:?} is not a path pattern (a path with * for one segment and /** at the end)"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Syntax(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+/// `moat.toml`. Tables other than `[network]` belong to other parts of Moat.
+#[derive(Deserialize)]
+struct File {
+    #[serde(default)]
+    network: Network,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Network {
+    mode: Option<ModeName>,
+    #[serde(default)]
+    presets: Vec<String>,
+    #[serde(default)]
+    rule: Vec<RuleTable>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuleTable {
+    host: String,
+    methods: Option<Vec<String>>,
+    path: Option<String>,
+    action: ActionName,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ModeName {
+    Deny,
+    Ask,
+    Allow,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ActionName {
+    Allow,
+    Deny,
+    Ask,
+}
+
+impl Policy {
+    /// Reads the `[network]` table of a `moat.toml`. `default_mode` applies if the file does not set a mode.
+    ///
+    /// Everything in the table must be understood: a policy with a typo is an error, not a policy that means something
+    /// else.
+    pub fn from_toml(text: &str, default_mode: Mode) -> Result<Self, Error> {
+        let Network { mode, presets, rule } = toml::from_str::<File>(text).map_err(Error::Syntax)?.network;
+        Ok(Self {
+            mode: match mode {
+                None => default_mode,
+                Some(ModeName::Deny) => Mode::Deny,
+                Some(ModeName::Ask) => Mode::Ask,
+                Some(ModeName::Allow) => Mode::Allow,
+            },
+            rules: rule.into_iter().map(parse_rule).collect::<Result<_, _>>()?,
+            presets: presets
+                .into_iter()
+                .map(|name| Preset::parse(&name).ok_or(Error::Preset(name)))
+                .collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+fn parse_rule(rule: RuleTable) -> Result<Rule, Error> {
+    let Some(host) = HostPattern::parse(&rule.host) else {
+        return Err(Error::Host(rule.host));
+    };
+    if let Some(methods) = &rule.methods
+        && (methods.is_empty() || !methods.iter().all(|m| is_method(m)))
+    {
+        return Err(Error::Methods(rule.host));
+    }
+    let path = match rule.path {
+        None => None,
+        Some(path) => Some(PathPattern::parse(&path).ok_or(Error::Path(path))?),
+    };
+    Ok(Rule {
+        host,
+        methods: rule.methods,
+        path,
+        action: match rule.action {
+            ActionName::Allow => Action::Allow,
+            ActionName::Deny => Action::Deny,
+            ActionName::Ask => Action::Ask,
+        },
+    })
+}
+
+fn is_method(method: &str) -> bool {
+    !method.is_empty() && method.bytes().all(|b| b.is_ascii_uppercase() || b == b'-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_policy() {
+        // The example from docs/concept.md, with a path and a table that is not the policy's.
+        let policy = Policy::from_toml(
+            r#"
+            [workspace]
+            mode = "git"
+
+            [network]
+            mode = "allow"
+            presets = ["anthropic", "npm", "github-read"]
+
+            [[network.rule]]
+            host = "api.stripe.com"
+            methods = ["GET"]
+            path = "/v1/**"
+            action = "ask"
+            "#,
+            Mode::Deny,
+        )
+        .expect("valid policy");
+        assert_eq!(policy.mode, Mode::Allow);
+        assert_eq!(policy.presets, [Preset::Anthropic, Preset::Npm, Preset::GithubRead]);
+        assert_eq!(
+            policy.rules,
+            [Rule {
+                host: HostPattern::parse("api.stripe.com").expect("host"),
+                methods: Some(vec!["GET".into()]),
+                path: PathPattern::parse("/v1/**"),
+                action: Action::Ask,
+            }]
+        );
+    }
+
+    #[test]
+    fn default_mode() {
+        for (text, default, want) in [
+            ("", Mode::Deny, Mode::Deny),
+            ("", Mode::Ask, Mode::Ask),
+            ("[network]\npresets = []", Mode::Ask, Mode::Ask),
+            ("[network]\nmode = \"deny\"", Mode::Ask, Mode::Deny),
+        ] {
+            assert_eq!(Policy::from_toml(text, default).expect(text).mode, want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn errors() {
+        let rule = |fields: &str| format!("[[network.rule]]\n{fields}");
+        for (text, want) in [
+            ("[network".into(), "policy: "),
+            ("[network]\nmode = \"off\"".into(), "policy: "),
+            ("[network]\npreset = [\"npm\"]".into(), "unknown field `preset`"),
+            (
+                "[network]\npresets = [\"nmp\"]".into(),
+                "unknown preset \"nmp\" (known: anthropic, ",
+            ),
+            (rule("action = \"allow\""), "missing field `host`"),
+            (rule("host = \"a.example\""), "missing field `action`"),
+            (
+                rule("host = \"a.example\"\naction = \"allow\"\nmethod = \"GET\""),
+                "unknown field `method`",
+            ),
+            (
+                rule("host = \"10.0.0.1\"\naction = \"allow\""),
+                "\"10.0.0.1\" is not a host name",
+            ),
+            (rule("host = \"*\"\naction = \"allow\""), "\"*\" is not a host name"),
+            (
+                rule("host = \"a.example\"\nmethods = []\naction = \"allow\""),
+                "at least one",
+            ),
+            (
+                rule("host = \"a.example\"\nmethods = [\"get\"]\naction = \"allow\""),
+                "in upper case",
+            ),
+            (
+                rule("host = \"a.example\"\npath = \"v1\"\naction = \"allow\""),
+                "\"v1\" is not a path pattern",
+            ),
+        ] {
+            let err = Policy::from_toml(&text, Mode::Deny).expect_err(&text).to_string();
+            assert!(err.contains(want), "{text:?}: {err}");
+        }
+    }
+}

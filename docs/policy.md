@@ -1,0 +1,68 @@
+# Policy
+
+The policy says what the agent in a session may reach. It is the `[network]` table of `moat.toml`; the crate
+[`moatvm-policy`](../crates/moatvm-policy) reads it. The [resolver](dns.md) and the proxy decide by the same `Policy`
+value, so that they cannot disagree.
+
+**Status:** the format, the rules and the hosts of the presets are implemented, and the resolver uses them. What a
+preset allows within its hosts comes with the proxy.
+
+```toml
+[network]
+mode = "deny"           # deny | ask | allow
+presets = ["anthropic", "npm", "github-read"]
+
+[[network.rule]]
+host = "api.stripe.com"
+methods = ["GET"]
+path = "/v1/**"
+action = "ask"          # allow | deny | ask
+```
+
+## Order
+
+1. **The user's rules**, in the order of the file. The first one whose host, method and path match decides.
+2. **The presets**, all of them together: if one allows the request, it is allowed. If none does, but the host belongs
+   to one of them, it is denied, in every mode. So `npm publish` is denied in `ask` mode as well, and is not one more
+   question the user might click away.
+3. **The mode**, for everything no rule and no preset is about.
+
+So a rule can narrow a preset (`host = "api.github.com"`, `action = "deny"`) as well as widen it.
+
+`mode` may be left out. The caller then sets the default: `ask` with a terminal, otherwise `deny`
+([decision 7](concept.md#decisions)). Until `ask` is implemented (phase 2), a request that would be asked about is
+denied.
+
+## Fields of a rule
+
+| Field | Meaning |
+|---|---|
+| `host` | A host name, or `*.` and a host name for every name below it, at any depth but without the name itself. `*` alone and `*.com` are errors: for everything there is `mode`. |
+| `methods` | HTTP methods in upper case. Left out: all. |
+| `path` | A path in which `*` stands for one segment; `/**` at the end stands for everything below. Upper and lower case differ. Matched against the percent-decoded path without the query. Left out: all. |
+| `action` | `allow`, `deny` or `ask` |
+
+A policy is about names, never about addresses: `10.0.0.1` as `host` is an error. Host names are compared in lower
+case and without the trailing dot, wherever they come from (DNS query, SNI, `Host` header); `HostName` is the only type
+that compares them.
+
+An unknown field, preset or value is an error. A policy with a typo must not turn into one that means something else.
+Other tables of `moat.toml` belong to other parts of Moat and are ignored here.
+
+## Presets
+
+| Preset | Hosts |
+|---|---|
+| `anthropic` | `api.anthropic.com` |
+| `anthropic:subscription` | `api.anthropic.com`, `platform.claude.com` (where Claude Code exchanges and renews the token) |
+| `npm` | `registry.npmjs.org` |
+| `github-read` | `github.com`, `api.github.com`, `codeload.github.com`, `raw.githubusercontent.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com` |
+
+`anthropic:subscription` is a preset of its own because it gives up a countermeasure
+([threat-model.md](threat-model.md#limits)); it should be visible in the policy that it is on.
+
+## Whose policy it is
+
+Moat reads `moat.toml` before the VM starts, from the user's checkout and never from the VM. But the file is part of the
+repository, and the agent can change it on its branch: whoever merges that branch gives the next session the new
+policy. Look at changes to `moat.toml` in a review.
