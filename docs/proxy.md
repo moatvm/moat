@@ -53,7 +53,8 @@ refused`. If a name resolves to an address that is not public, the response says
   header with credentials: `Authorization`, `Cookie`, and names that end in `token`, `key`, `secret`, `password` or
   `credentials`, such as `PRIVATE-TOKEN` or `X-Goog-Api-Key`. `Set-Cookie` headers do not reach the guest, since it
   could not send the cookie back. A host the session has a secret for is always treated this way, whatever allowed the
-  request, and gets nothing over unencrypted HTTP. `anthropic:subscription` turns this off: the credentials pass through unread.
+  request, and gets nothing over unencrypted HTTP. `anthropic:subscription` turns this off: the credentials pass through
+  unread.
 - **No body**, for presets that only read.
 - **A header with a fixed value**, for services that would pass on what they get: `Disable-Module-Fetch` for Go's module
   mirror and `User-Agent` for PyPI ([why](policy.md#services-that-pass-something-on)). The proxy replaces whatever the

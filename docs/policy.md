@@ -115,18 +115,19 @@ presets allow:
   version that nobody has asked the mirror for yet is "not found". `go` then tries the repository itself, which works
   for GitHub with `github-read`, but the checksum database does not know the version either. Asking for it once outside
   of Moat (`go list -m <module>@<version>`) helps.
-- **`pypi`: `User-Agent: moat`, and one spelling for every path.** PyPI [publishes](https://docs.pypi.org/api/bigquery/) its download log, with what the
-  client says about itself in this header, such as its name and the version of Python. Whatever an agent wrote there
-  could come out in a public table. The log also has the path as it was sent, and `/simple//s%69x/` is the same page as
-  `/simple/six/`, so the proxy sends the path the policy has seen, without needless slashes and percent-encoding.
+- **`pypi`: `User-Agent: moat`, and one spelling for every path.** PyPI [publishes](https://docs.pypi.org/api/bigquery/)
+  its download log, with what the client says about itself in this header, such as its name and the version of Python.
+  Whatever an agent wrote there could come out in a public table. The log also has the path as it was sent, and
+  `/simple//s%69x/` is the same page as `/simple/six/`, so the proxy sends the path the policy has seen, without
+  needless slashes and percent-encoding.
 
 A rule of the user's for one of these hosts comes before the preset, and its requests go out as they are.
 
 ### Unencrypted apt
 
 The images of Debian and Ubuntu have `http://` URLs in their sources, so `apt` allows both. What comes back is safe,
-since apt checks its signature. But networks on the way see which packages are asked for, and whatever else is in the path.
-Credentials of the session are never sent without encryption.
+since apt checks its signature. But networks on the way see which packages are asked for, and whatever else is in the
+path. Credentials of the session are never sent without encryption.
 
 ## Whose policy it is
 
