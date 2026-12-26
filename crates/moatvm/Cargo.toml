@@ -12,5 +12,10 @@ publish.workspace = true
 name = "moat"
 path = "src/main.rs"
 
+[dependencies]
+moatvm-policy.workspace = true
+moatvm-rootfs.workspace = true
+moatvm-session.workspace = true
+
 [lints]
 workspace = true

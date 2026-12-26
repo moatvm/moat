@@ -36,20 +36,25 @@ const MAX_GUEST_MESSAGE: usize = 1024;
 impl Error {
     /// An error the guest reported. Whatever could drive a terminal is escaped, and a long message is cut.
     pub fn guest(message: &str) -> Self {
-        let mut out = String::new();
-        for (at, c) in message.char_indices() {
-            if at >= MAX_GUEST_MESSAGE {
-                out.push('…');
-                break;
-            }
-            if c.is_control() || is_bidi_control(c) {
-                let _ = write!(out, "{}", c.escape_unicode());
-            } else {
-                out.push(c);
-            }
-        }
-        Self::Guest(out)
+        Self::Guest(printable(message))
     }
+}
+
+/// Makes text from the guest safe to show: control characters are escaped, and a long text is cut after 1 KiB.
+pub fn printable(text: &str) -> String {
+    let mut out = String::new();
+    for (at, c) in text.char_indices() {
+        if at >= MAX_GUEST_MESSAGE {
+            out.push('…');
+            break;
+        }
+        if c.is_control() || is_bidi_control(c) {
+            let _ = write!(out, "{}", c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Characters that change the order in which the text around them is shown.

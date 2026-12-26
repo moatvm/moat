@@ -1,0 +1,32 @@
+[package]
+name = "moatvm-session"
+description = "A Moat session: an agent in a microVM, its network and its workspace"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+moatvm-dns.workspace = true
+moatvm-log.workspace = true
+moatvm-policy.workspace = true
+moatvm-proto.workspace = true
+moatvm-proxy.workspace = true
+moatvm-rootfs.workspace = true
+moatvm-vm.workspace = true
+# Only for the home directory of the user behind sudo.
+nix = { version = "0.32.0", default-features = false, features = ["user"] }
+# Raw mode and size of the terminal, resource limits, process groups.
+rustix = { version = "1.1", features = ["event", "fs", "process", "stdio", "termios"] }
+serde_json.workspace = true
+# Runs the proxy and the resolver, and receives signals.
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The guest's side, for tests without a VM.
+moatvm-init = { path = "../moatvm-init" }
+
+[lints]
+workspace = true
