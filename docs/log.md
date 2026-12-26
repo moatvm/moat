@@ -6,6 +6,8 @@ them; every part of the session shares one `Log`.
 
 | `event` | Fields |
 |---|---|
+| `session` | always the first: `name` of the session, digest of the `image`, `base` (the commit the agent starts from), and the policy: `mode`, `presets`, the number of `rules` |
+| `end` | `exit`: the agent's exit code, as the guest says, or null; `branch` and `commit`: the [result](run.md#workspace), null if there is nothing new |
 | `dns` | `name`, `type`, `answer`: `proxy` (the proxy's address), `empty` (no record of this type), `denied` (NXDOMAIN), `refused` |
 | `dns_invalid` | `reason`: what is wrong with a message to the resolver that is not a valid query. It was answered with an error (FORMERR, NOTIMP) or not at all |
 | `dns_dropped` | `queries`: how many were dropped because the guest asked too fast |

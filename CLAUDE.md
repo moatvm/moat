@@ -4,7 +4,7 @@ Moat runs coding agents (Claude Code, Codex, custom agents) in a microVM with eg
 The design and its ten decisions are in [docs/concept.md](docs/concept.md), the attacks it is built against in
 [docs/threat-model.md](docs/threat-model.md). Read both before designing anything new.
 
-**Status:** phase 1. The parts are library crates (table below); the `moat` binary only prints its help and version.
+**Status:** phase 1. The parts are library crates (table below), and `moat run claude` joins them.
 The work follows the [phases](docs/concept.md#phases) of the concept. Concept first: agree the design of a part with
 the maintainer before implementing it.
 
@@ -32,6 +32,7 @@ the maintainer before implementing it.
 | Crate | What |
 |---|---|
 | `crates/moatvm` | the CLI, binary `moat` |
+| `crates/moatvm-session` | a session: joins the parts, the workspace, the terminal ([docs/run.md](docs/run.md)) |
 | `crates/moatvm-proto` | the protocol between the host and the guest init, and its host side ([docs/proto.md](docs/proto.md)) |
 | `crates/moatvm-init` | PID 1 in the VM, binary `moat-init`, a static Linux binary ([docs/init.md](docs/init.md)) |
 | `crates/moatvm-policy` | the policy: `moat.toml`, rules, presets ([docs/policy.md](docs/policy.md)) |
@@ -67,6 +68,8 @@ or let rustup install it on first use. To change the Rust version, edit both fil
 | Lint (pinned versions agree, `cargo fmt --check`, clippy `-D warnings` for Linux and macOS) | `make lint` |
 | Firewall tests, on Linux as root | `make test-root` |
 | Tests with real microVMs, on Linux with KVM as root | `make test-vm` |
+| `moat` with Firecracker, kernel and image, into `target/dist` | `make dist` |
+| Tests of whole sessions against the real services, on Linux with KVM as root | `make test-session` |
 | Format | `make fmt` |
 | The static `moat-init` / its tests in a microVM (needs KVM, [docs/init.md](docs/init.md#tests)) | `make build-init` / `make test-init-vm KERNEL=…` |
 

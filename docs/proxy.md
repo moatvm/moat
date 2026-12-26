@@ -5,7 +5,7 @@ replaces placeholders with the real credentials and opens its own connection to 
 1, 2, 4, 5 and 6 of the [threat model](threat-model.md#attacks-and-countermeasures). The crate is
 [`moatvm-proxy`](../crates/moatvm-proxy), a library that runs in the session process and can be used without a VM.
 
-**Status:** implemented as a library, not yet used by a command. Missing until later phases: holding a request in `ask`
+**Status:** implemented, used by [`moat run`](run.md). Missing until later phases: holding a request in `ask`
 mode, byte budgets, pass-through hosts, WebSockets.
 
 ## Interface

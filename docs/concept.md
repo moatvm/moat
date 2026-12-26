@@ -1,8 +1,8 @@
 # Moat: concept
 
 This is the English version of the concept the project started from (German original of 2026-12-26). All ten
-[decisions](#decisions) at the end are made. Nothing described here is implemented yet; the [phases](#phases) say in
-which order it will be.
+[decisions](#decisions) at the end are made. The [phases](#phases) say in which order it is implemented;
+[run.md](run.md) describes what `moat run` does today.
 
 Where this text differs from the German original:
 

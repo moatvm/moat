@@ -87,7 +87,7 @@ device may never end.
 A directory goes through a program instead, for example `tar`, and the workspace as a Git bundle.
 
 The session CA is an ordinary file: the host puts it into the VM and points the tools at it through the environment
-(`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and so on). That belongs to `moat run`, not here.
+(`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and so on). That belongs to [`moat run`](run.md#the-agents-environment), not here.
 
 ## Shutdown
 
