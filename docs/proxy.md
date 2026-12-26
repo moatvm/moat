@@ -30,8 +30,8 @@ Every listener takes TLS, HTTP and HTTP for a proxy (`CONNECT` and absolute URLs
    hold for all of them. The method must be in upper case. `TRACE` and `TRACK` are always refused: a server that answers
    them sends the request back, with the real credentials in it.
 4. **The policy** allows, denies or has the user [asked](ask.md): then the request waits here. Unencrypted HTTP needs a
-   rule with `http = true`, or a yes of the user to exactly that. A preset can also set terms for credentials and the
-   body ([below](#what-a-preset-can-demand)).
+   rule with `http = true`, the preset `apt`, or a yes of the user to exactly that. A preset can also set terms for
+   credentials, the body and headers ([below](#what-a-preset-can-demand)).
 5. **The upload limit**, if there is one for what has allowed the request ([ask.md](ask.md#upload-limits)). Its line,
    its headers and the announced length of its body have to fit. A body without a length counts while it is sent.
 6. **The log.** The decision is recorded before anything is sent. If that fails, the request is refused.
@@ -57,8 +57,12 @@ refused`. If a name resolves to an address that is not public, the response says
   header with credentials: `Authorization`, `Cookie`, and names that end in `token`, `key`, `secret`, `password` or
   `credentials`, such as `PRIVATE-TOKEN` or `X-Goog-Api-Key`. `Set-Cookie` headers do not reach the guest, since it
   could not send the cookie back. A host the session has a secret for is always treated this way, whatever allowed the
-  request. `anthropic:subscription` and `openai:subscription` turn this off: the credentials pass through unread.
+  request, and gets nothing over unencrypted HTTP. `anthropic:subscription` and `openai:subscription` turn this off: the
+  credentials pass through unread.
 - **No body**, for presets that only read.
+- **A header with a fixed value**, for services that would pass on what they get: `Disable-Module-Fetch` for Go's module
+  mirror and `User-Agent` for PyPI ([why](policy.md#services-that-pass-something-on)). The proxy replaces whatever the
+  guest has sent there. For PyPI it also spells the path anew.
 - **A checked body**, for `POST /v1/messages/**` of the Anthropic API. Some fields make Anthropic's servers contact
   another server, which would be a leak the proxy cannot see: sources of type `url`, `mcp_servers` and the web fetch
   tool. The body is read as a whole (at most 32 MB) and refused if it has one of them. It must not be compressed, so

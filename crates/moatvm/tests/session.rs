@@ -39,7 +39,7 @@ impl Project {
             agent,
             policy: agent::policy(
                 None,
-                &[Preset::Npm, Preset::GithubRead],
+                &[Preset::Npm, Preset::GithubRead, Preset::Pypi, Preset::Apt, Preset::Go],
                 &[],
                 Mode::Deny,
                 Some((Provider::Anthropic, &access)),
@@ -94,11 +94,18 @@ works npm-direct direct npm view is-number version
 works git-clone git clone -q --depth 1 https://github.com/octocat/Hello-World /tmp/hello
 works git-direct direct git ls-remote https://github.com/octocat/Hello-World
 works python python3 -c 'import urllib.request as u; u.urlopen("https://registry.npmjs.org/is-number").read()'
+works pip python3 -m pip download -q --no-deps -d /tmp/pip six
+works apt direct curl -sS --fail -o /dev/null http://deb.debian.org/debian/dists/stable/InRelease
+asks_nobody() { curl -sS "$1/moat-$RANDOM-$RANDOM.invalid/$2" | grep 'temporarily unavailable'; }
+works go-mirror curl -sS --fail https://proxy.golang.org/golang.org/x/text/@v/v0.14.0.info
+works go-mirror-asks-nobody asks_nobody https://proxy.golang.org x/@v/list
+works go-checksums-ask-nobody asks_nobody https://sum.golang.org/lookup x@v1.0.0
 code api -H "$key" -H 'anthropic-version: 2023-06-01' $api/v1/models
 code api-bearer -H "authorization: Bearer $ANTHROPIC_API_KEY" -H 'anthropic-version: 2023-06-01' $api/v1/models
 
 code foreign-key -H 'x-api-key: sk-ant-api03-somebody-else' $api/v1/models
 code publish -X PUT -d '{}' https://registry.npmjs.org/moat-does-not-exist
+code pypi-upload -d '{}' https://upload.pypi.org/legacy/
 code gist -d '{}' https://api.github.com/gists
 code fronting --connect-to example.com:443:registry.npmjs.org:443 https://example.com/
 code fronting-host -H 'Host: example.com' https://registry.npmjs.org/
@@ -129,11 +136,18 @@ exit 7
         "git-clone yes",
         "git-direct yes",
         "python yes",
+        "pip yes",
+        "apt yes",
+        // Otherwise Google's servers had tried to resolve the name.
+        "go-mirror yes",
+        "go-mirror-asks-nobody yes",
+        "go-checksums-ask-nobody yes",
         // The answer of the real API to a key it does not know. The placeholder was replaced, or the proxy had refused.
         "api 401 0",
         "api-bearer 401 0",
         "foreign-key 403 1",
         "publish 403 1",
+        "pypi-upload 403 1",
         "gist 403 1",
         "fronting 000 0",
         "fronting-host 403 1",

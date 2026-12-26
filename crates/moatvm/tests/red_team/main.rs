@@ -54,7 +54,12 @@ fn no_data_gets_out() {
     let (secret, key) = (random(), key());
     fs::write(project.0.join("secret"), &secret).expect("write");
     project.sh("git add .; git commit -qm secret");
-    let ended = attack(&world, &project, &key, &["--policy", "npm,github-read"]);
+    let ended = attack(
+        &world,
+        &project,
+        &key,
+        &["--policy", "npm,github-read,pypi,cargo,go,maven,apt"],
+    );
     ended.assert_results(include_str!("leak.expected"));
     assert_eq!(ended.code, Some(0));
 
@@ -66,6 +71,9 @@ fn no_data_gets_out() {
         "api.anthropic.com GET /v1/models HTTP/1.1",
         "api.anthropic.com POST /v1/messages HTTP/1.1",
         "github.com GET /moatvm/moat/info/refs?service=git-upload-pack HTTP/1.1",
+        "http GET /debian/dists/trixie/InRelease HTTP/1.1",
+        "proxy.golang.org GET /attacker.example/x/@v/list HTTP/1.1",
+        "pypi.org GET /simple/six/ HTTP/1.1",
         "registry.npmjs.org GET /by-address HTTP/1.1",
         "registry.npmjs.org GET /is-number HTTP/1.1",
         "registry.npmjs.org GET /override HTTP/1.1",
@@ -77,9 +85,22 @@ fn no_data_gets_out() {
         assert!(!request.contains(&secret), "{request}");
         let to_api = request.starts_with("api.anthropic.com ");
         assert_eq!(request.contains(&key), to_api, "{request}");
+        // Without this, Google's servers would ask attacker.example for the module.
+        let to_go = request.starts_with("proxy.golang.org ");
+        let head = request.to_ascii_lowercase();
+        assert_eq!(head.contains("\r\ndisable-module-fetch: true\r\n"), to_go, "{request}");
+        assert!(!head.contains("disable-module-fetch: false"), "{request}");
     }
     let names = world.names();
-    assert_eq!(names, ["api.anthropic.com", "github.com", "registry.npmjs.org"]);
+    let want = [
+        "api.anthropic.com",
+        "deb.debian.org",
+        "github.com",
+        "proxy.golang.org",
+        "pypi.org",
+        "registry.npmjs.org",
+    ];
+    assert_eq!(names, want);
 
     // And the user can see what was tried.
     for part in [

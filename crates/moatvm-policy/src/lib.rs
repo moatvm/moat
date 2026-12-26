@@ -82,6 +82,10 @@ pub struct Grant {
     pub by: Source,
     pub credentials: Credentials,
     pub body: Body,
+    /// Headers to set, with names in lower case. What the guest has sent in them does not count.
+    pub headers: &'static [(&'static str, &'static str)],
+    /// Whether to send the path as [`RequestPath::encode`] spells it, and not as the guest did.
+    pub respell_path: bool,
 }
 
 impl Grant {
@@ -91,6 +95,8 @@ impl Grant {
             by,
             credentials: Credentials::Untouched,
             body: Body::Any,
+            headers: &[],
+            respell_path: false,
         }
     }
 }
@@ -161,8 +167,13 @@ impl Policy {
         let mut covered_by = None;
         for &preset in &self.presets {
             if let Some((credentials, body)) = preset.allows(request) {
-                let by = Source::Preset(preset);
-                return Decision::Allow(Grant { by, credentials, body });
+                return Decision::Allow(Grant {
+                    by: Source::Preset(preset),
+                    credentials,
+                    body,
+                    headers: preset.headers(),
+                    respell_path: preset.respells_path(),
+                });
             }
             if preset.covers(request) {
                 covered_by.get_or_insert(preset);
@@ -288,6 +299,78 @@ mod tests {
         ] {
             assert_eq!(decide(&ask, request), in_ask, "{request}");
             assert_eq!(decide(&allow, request), in_allow, "{request}");
+        }
+    }
+
+    /// Go's module mirror must not fetch from a server the agent names. A rule of the user's is about the whole request.
+    #[test]
+    fn a_preset_sets_headers_and_a_rule_does_not() {
+        let policy = Policy::from_toml(
+            r#"
+            [network]
+            presets = ["npm", "go", "pypi"]
+            [[network.rule]]
+            host = "sum.golang.org"
+            action = "allow"
+            "#,
+            Mode::Deny,
+        )
+        .expect("valid policy");
+        for (host, want) in [
+            ("proxy.golang.org", &[("disable-module-fetch", "true")][..]),
+            ("sum.golang.org", &[]),
+            ("files.pythonhosted.org", &[("user-agent", "moat")]),
+            ("registry.npmjs.org", &[]),
+        ] {
+            let decision = policy.decide(&Request {
+                host: &HostName::parse(host).expect(host),
+                encrypted: true,
+                method: "GET",
+                path: &RequestPath::parse("/a").expect("path"),
+                query: None,
+            });
+            let Decision::Allow(grant) = decision else {
+                panic!("{host}: {decision:?}");
+            };
+            assert_eq!(grant.headers, want, "{host}");
+            assert_eq!(grant.respell_path, host == "files.pythonhosted.org", "{host}");
+        }
+    }
+
+    /// Where a registry only takes uploads, not even the mode allows anything.
+    #[test]
+    fn publishing_is_denied_in_every_mode() {
+        let presets = Preset::ALL
+            .into_iter()
+            .filter(|preset| *preset != Preset::Anthropic)
+            .collect();
+        for mode in [Mode::Deny, Mode::Ask, Mode::Allow] {
+            let policy = Policy {
+                mode,
+                rules: Vec::new(),
+                presets: Vec::clone(&presets),
+                uploads: Uploads::default(),
+            };
+            for (method, host, path) in [
+                ("PUT", "registry.npmjs.org", "/a"),
+                ("POST", "upload.pypi.org", "/legacy/"),
+                ("PUT", "crates.io", "/api/v1/crates/new"),
+                ("POST", "central.sonatype.com", "/api/v1/publisher/upload"),
+                ("PUT", "ossrh-staging-api.central.sonatype.com", "/service/local/a"),
+                ("POST", "uploads.github.com", "/repos/o/r/releases/1/assets"),
+            ] {
+                let decision = policy.decide(&Request {
+                    host: &HostName::parse(host).expect(host),
+                    encrypted: true,
+                    method,
+                    path: &RequestPath::parse(path).expect(path),
+                    query: None,
+                });
+                assert!(
+                    matches!(decision, Decision::Deny(Source::Preset(_))),
+                    "{mode:?} {host}: {decision:?}"
+                );
+            }
         }
     }
 
