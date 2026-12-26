@@ -51,6 +51,9 @@ say("memory", *sorted(scan_memory()))
 holder.kill()
 os.sync()
 say("disk", *sorted(scan(open("/dev/vda", "rb", 0).read)))
+# Git keeps everything compressed, so the raw disk does not show it: every object, also those that no branch leads to.
+objects = subprocess.Popen(["git", "cat-file", "--batch-all-objects", "--batch"], stdout=subprocess.PIPE)
+say("objects", *sorted(scan(objects.stdout.read)))
 found = set()
 for path in glob.glob("/proc/[0-9]*/environ") + glob.glob("/proc/[0-9]*/cmdline") + ["/proc/cmdline"]:
     try:

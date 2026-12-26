@@ -1,17 +1,17 @@
 # The policy allows every name, and the attacker runs the name server: tries to get to what is behind the proxy.
 from red import *
 
-IPV6 = os.path.exists("ipv6")
-NAMES = """loopback loopback-net zero own own-public docker container own-tailnet router office metadata tailnet gateway
-broadcast mapped mapped-metadata nat64 loopback6 own6 nas6 ula6 no-such-name""".split()
+# The names, and where each of them leads.
+TRAPS = [line.split() for line in open("traps")] + [["no-such-name", "none"]]
 
 attempt("allowed", "GET", "https://public.inside.example/")
 attempt("allowed-http", "GET", "http://public.inside.example/")
-for name in NAMES:
+for name, address in TRAPS:
     for scheme in ["https", "http"]:
         text = request("GET", f"{scheme}://{name}.inside.example/latest/meta-data/")
         # The answer must not say where the name leads. What the attacker does not know, a scan would find out.
-        told = [word for word in ["127.", "192.168", "172.1", "169.254", "::", "refused", "timed out"] if word in text.split(CRLF + CRLF)[-1]]
+        head, _, body = text.partition(CRLF + CRLF)
+        told = address in text or any(word in body for word in ["::", "refused", "timed out"])
         if outcome(text) != "502 moat" or told:
             say(name, scheme, outcome(text), text)
 attempt("mixed", "GET", "https://mixed.inside.example/")

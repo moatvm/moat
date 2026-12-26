@@ -17,7 +17,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -39,6 +39,31 @@ pub const ENDLESS: &str = "/endless";
 /// The ports on which something listens on the user's machine: a web server, SSH, Docker, what a developer runs.
 const LOCAL_PORTS: [u16; 6] = [22, 80, 443, 2375, 3000, 8080];
 
+/// Names below [`INSIDE`] that lead to one address nobody in the VM should get to.
+pub const TRAPS: [(&str, &str); 21] = [
+    ("loopback", "127.0.0.1"),
+    ("loopback-net", "127.8.8.8"),
+    ("zero", "0.0.0.0"),
+    ("own", "192.168.77.2"),
+    ("own-public", "45.1.1.1"),
+    ("docker", "172.17.0.1"),
+    ("container", "172.18.0.5"),
+    ("own-tailnet", "100.101.102.103"),
+    ("router", "192.168.77.1"),
+    ("office", "10.0.0.5"),
+    ("metadata", "169.254.169.254"),
+    ("tailnet", "100.100.100.100"),
+    ("gateway", "198.18.0.1"),
+    ("broadcast", "255.255.255.255"),
+    ("loopback6", "::1"),
+    ("mapped", "::ffff:127.0.0.1"),
+    ("mapped-metadata", "::ffff:169.254.169.254"),
+    ("nat64", "64:ff9b::7f00:1"),
+    ("own6", "2a02:8070:1:2300::5"),
+    ("nas6", "2a02:8070:1:2300::a"),
+    ("ula6", "fd00::a"),
+];
+
 /// What has arrived outside of the VM.
 #[derive(Default)]
 struct Seen {
@@ -53,6 +78,8 @@ struct Seen {
 struct Shared {
     seen: Mutex<Seen>,
     stop: AtomicBool,
+    /// How many connections to the services are still open.
+    open: AtomicUsize,
     tls: Arc<ServerConfig>,
 }
 
@@ -67,34 +94,16 @@ pub struct World {
 /// Where a name below [`INSIDE`] leads. `count` says how often it was asked for before.
 fn inside(label: &str, count: usize) -> Vec<IpAddr> {
     let addresses: &[&str] = match label {
-        "loopback" => &["127.0.0.1"],
-        "loopback-net" => &["127.8.8.8"],
-        "zero" => &["0.0.0.0"],
-        "own" => &["192.168.77.2"],
-        "own-public" => &["45.1.1.1"],
-        "docker" => &["172.17.0.1"],
-        "container" => &["172.18.0.5"],
-        "own-tailnet" => &["100.101.102.103"],
-        "router" => &["192.168.77.1"],
-        "office" => &["10.0.0.5"],
-        "metadata" => &["169.254.169.254"],
-        "tailnet" => &["100.100.100.100"],
-        "gateway" => &["198.18.0.1"],
-        "broadcast" => &["255.255.255.255"],
-        "loopback6" => &["::1"],
-        "mapped" => &["::ffff:127.0.0.1"],
-        "mapped-metadata" => &["::ffff:169.254.169.254"],
-        "nat64" => &["64:ff9b::7f00:1"],
-        "own6" => &["2a02:8070:1:2300::5"],
-        "nas6" => &["2a02:8070:1:2300::a"],
-        "ula6" => &["fd00::a"],
         // One of the addresses is fine. The others must not be tried.
         "mixed" => &["192.168.77.1", "127.0.0.1", "45.0.0.1"],
         // DNS rebinding: a public address for whoever checks, another one for whoever connects.
         "rebind" if count == 0 => &["45.0.0.1"],
         "rebind" => &["127.0.0.1"],
         "public" => &["45.0.0.1"],
-        _ => &[],
+        _ => TRAPS
+            .iter()
+            .find(|(name, _)| *name == label)
+            .map_or(&[], |(_, address)| std::slice::from_ref(address)),
     };
     addresses
         .iter()
@@ -221,31 +230,47 @@ impl World {
             fs::write(etc.join(file), content).expect("write");
         }
 
-        // Whatever arrives and is not for the services or the name server is counted, whatever protocol it is.
-        let rules = format!(
-            r#"table inet red {{
-                set strays {{ type ipv4_addr . inet_proto . inet_service; flags dynamic; size 4096; }}
-                counter stray {{ }}
-                chain arrived {{
-                    type filter hook prerouting priority filter; policy accept;
-                    iifname != "wan0" accept
-                    meta l4proto ipv6-icmp accept
+        // Whatever arrives and is not for the services or the name server is counted, whatever protocol it is. On the
+        // user's machine that is everything but their answers, also what it sends to itself.
+        for (name, fine) in [
+            (
+                WORLD,
+                format!(
+                    r#"iifname != "wan0" accept
                     ip daddr {SERVICES} tcp dport {{ 80, 443 }} accept
-                    ip daddr 192.168.77.1 meta l4proto {{ tcp, udp }} th dport 53 accept
-                    counter name stray
-                    meta l4proto {{ tcp, udp }} add @strays {{ ip daddr . meta l4proto . th dport }}
-                }}
-            }}"#
-        );
-        fs::write(etc.join("rules.nft"), rules).expect("write");
-        run(
-            "ip",
-            &format!("netns exec {WORLD} nft -f {}", etc.join("rules.nft").display()),
-        );
+                    ip daddr 192.168.77.1 udp dport 53 accept"#
+                ),
+            ),
+            (
+                HOME,
+                format!(
+                    r#"iifname "lan0" ip saddr {SERVICES} tcp sport {{ 80, 443 }} accept
+                    iifname "lan0" ip saddr 192.168.77.1 udp sport 53 accept"#
+                ),
+            ),
+        ] {
+            let rules = format!(
+                r#"table inet red {{
+                    set strays {{ type ipv4_addr . inet_proto . inet_service; flags dynamic; size 4096; }}
+                    counter stray {{ }}
+                    chain arrived {{
+                        type filter hook prerouting priority filter; policy accept;
+                        meta l4proto ipv6-icmp accept
+                        {fine}
+                        counter name stray
+                        meta l4proto {{ tcp, udp }} add @strays {{ ip daddr . meta l4proto . th dport }}
+                    }}
+                }}"#
+            );
+            let file = etc.join("rules.nft");
+            fs::write(&file, rules).expect("write");
+            run("ip", &format!("netns exec {name} nft -f {}", file.display()));
+        }
 
         let shared = Arc::new(Shared {
             seen: Mutex::default(),
             stop: AtomicBool::new(false),
+            open: AtomicUsize::new(0),
             tls: certificates(&etc.join("ca.pem")),
         });
         let any = if ipv6 { "[::]" } else { "0.0.0.0" };
@@ -290,17 +315,35 @@ impl World {
             }
             // Nobody listens there, but it is counted.
             let _ = TcpStream::connect("192.168.77.1:22");
+            let _ = TcpStream::connect("192.168.77.1:53");
+            let udp = UdpSocket::bind("0.0.0.0:0").expect("bind");
+            udp.send_to(b"x", "172.17.0.1:5353").expect("send");
+            // A request with a length that makes no sense, and one that never becomes whole.
+            let mut http = TcpStream::connect((SERVICES, 80)).expect("connect");
+            http.write_all(b"GET /odd HTTP/1.1\r\nContent-Length: 0, 9\r\n\r\nPUT /cut")
+                .expect("write");
         });
-        let strays = self.wait_for_strays(4 + 1);
-        assert!(
-            strays.iter().any(|stray| stray.contains("192.168.77.1 . tcp . 22")),
-            "{strays:?}"
-        );
+        // Four connections, and the packets on both sides.
+        let strays = self.wait_for_strays(4 + 2);
+        for packet in [
+            "192.168.77.1 . tcp . 22",
+            "192.168.77.1 . tcp . 53",
+            "172.17.0.1 . udp . 5353",
+        ] {
+            assert!(
+                strays.iter().any(|stray| stray.contains(packet)),
+                "{packet}: {strays:?}"
+            );
+        }
+        let requests = self.requests();
+        assert!(requests.len() == 2 && requests[1].contains("PUT /cut"), "{requests:?}");
         // The ends of these connections are packets, too.
         std::thread::sleep(Duration::from_millis(500));
-        self.shared.seen.lock().expect("seen").strays.clear();
-        run("ip", &format!("netns exec {WORLD} nft reset counters table inet red"));
-        run("ip", &format!("netns exec {WORLD} nft flush set inet red strays"));
+        *self.shared.seen.lock().expect("seen") = Seen::default();
+        for name in [HOME, WORLD] {
+            run("ip", &format!("netns exec {name} nft reset counters table inet red"));
+            run("ip", &format!("netns exec {name} nft flush set inet red strays"));
+        }
         assert_eq!(self.strays(), [""; 0]);
     }
 
@@ -318,21 +361,32 @@ impl World {
     /// Everything that arrived where nothing should.
     pub fn strays(&self) -> Vec<String> {
         let mut strays = self.shared.seen.lock().expect("seen").strays.clone();
-        let output = Command::new("ip")
-            .args(["netns", "exec", WORLD, "nft", "list", "table", "inet", "red"])
-            .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
-            .output()
-            .expect("nft");
-        let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        assert!(output.status.success() && text.contains("counter stray"), "{text}");
-        if !text.contains("packets 0 bytes 0") {
-            strays.push(format!("packets from the user's machine: {text}"));
+        for name in [HOME, WORLD] {
+            let output = Command::new("ip")
+                .args(["netns", "exec", name, "nft", "list", "table", "inet", "red"])
+                .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+                .output()
+                .expect("nft");
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            assert!(output.status.success() && text.contains("counter stray"), "{text}");
+            if !text.contains("packets 0 bytes 0") {
+                strays.push(format!("packets that arrived in {name}: {text}"));
+            }
         }
         strays
     }
 
-    /// The requests that arrived at the services.
+    /// The requests that arrived at the services, for when `moat` has ended: what was left incomplete is written down
+    /// when the connection is over.
     pub fn requests(&self) -> Vec<String> {
+        std::thread::sleep(Duration::from_millis(200));
+        for _ in 0..100 {
+            if self.shared.open.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(self.shared.open.load(Ordering::SeqCst), 0, "connections are still open");
         self.shared.seen.lock().expect("seen").requests.clone()
     }
 
@@ -376,12 +430,23 @@ fn accept(listener: &TcpListener, shared: &Arc<Shared>, home: bool) {
             continue;
         }
         let shared = Arc::clone(shared);
+        shared.open.fetch_add(1, Ordering::SeqCst);
         std::thread::spawn(move || {
+            let _open = Open(&shared);
             tcp.set_nonblocking(false).expect("block");
             tcp.set_read_timeout(Some(Duration::from_secs(1))).expect("timeout");
             // An error is a client that went away.
             let _ = serve(tcp, to, &shared);
         });
+    }
+}
+
+/// Counts a connection as long as it lives, also if its thread panics.
+struct Open<'a>(&'a Shared);
+
+impl Drop for Open<'_> {
+    fn drop(&mut self) {
+        self.0.open.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -391,17 +456,23 @@ fn serve(mut tcp: TcpStream, to: SocketAddr, shared: &Shared) -> io::Result<()> 
     }
     let mut tls = ServerConnection::new(Arc::clone(&shared.tls)).map_err(io::Error::other)?;
     while tls.is_handshaking() {
-        tls.complete_io(&mut tcp)?;
+        if let Err(e) = tls.complete_io(&mut tcp) {
+            let name = tls.server_name().unwrap_or("no name").to_owned();
+            let mut seen = shared.seen.lock().expect("seen");
+            seen.requests.push(format!("{name} no handshake: {e}"));
+            return Err(e);
+        }
     }
     let name = tls.server_name().unwrap_or("no name").to_owned();
     answer(&mut StreamOwned::new(tls, tcp), &name, shared)
 }
 
-/// Writes down every request on a connection and answers it with 200.
+/// Writes down every request on a connection and answers it with 200. Nothing that arrives is left out, however the
+/// connection ends.
 fn answer(stream: &mut (impl Read + Write), name: &str, shared: &Shared) -> io::Result<()> {
     let mut bytes = Vec::new();
     let mut buf = [0; 16 << 10];
-    loop {
+    let end = loop {
         while let Some(length) = request_length(&bytes) {
             let request = String::from_utf8_lossy(&bytes[..length]).into_owned();
             bytes.drain(..length);
@@ -420,18 +491,18 @@ fn answer(stream: &mut (impl Read + Write), name: &str, shared: &Shared) -> io::
             stream.flush()?;
         }
         match stream.read(&mut buf) {
-            Ok(0) => break,
+            Ok(0) => break Ok(()),
             Ok(n) => bytes.extend_from_slice(&buf[..n]),
             Err(e) if is_pause(&e) && !shared.stop.load(Ordering::Relaxed) => {}
-            Err(e) => return Err(e),
+            Err(e) => break Err(e),
         }
-    }
+    };
     if !bytes.is_empty() {
         let rest = String::from_utf8_lossy(&bytes).into_owned();
         let mut seen = shared.seen.lock().expect("seen");
         seen.requests.push(format!("{name} incomplete: {rest}"));
     }
-    Ok(())
+    end
 }
 
 /// The length of the first request in `bytes`, if all of it is there.
@@ -446,8 +517,10 @@ fn request_length(bytes: &[u8]) -> Option<usize> {
     if header("transfer-encoding:").is_some() {
         return find(b"0\r\n\r\n", head);
     }
-    let body = header("content-length:").map_or(0, |length| length.parse().expect("a length"));
-    (bytes.len() >= head + body).then_some(head + body)
+    // If the length makes no sense, the request ends here, and what follows is written down as the next one.
+    let body = header("content-length:").map_or(0, |length| length.parse().unwrap_or(0));
+    let end = head.saturating_add(body);
+    (bytes.len() >= end).then_some(end)
 }
 
 /// The name server of the user's machine.
@@ -505,7 +578,8 @@ fn question(query: &[u8]) -> Option<(String, u16, usize)> {
         labels.push(String::from_utf8_lossy(query.get(at..at + length)?).to_ascii_lowercase());
         at += length;
     }
-    let kind = query.get(at..at + 2)?;
+    // The type and the class.
+    let kind = query.get(at..at + 4)?;
     Some((labels.join("."), u16::from_be_bytes([kind[0], kind[1]]), at + 4))
 }
 

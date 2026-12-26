@@ -20,11 +20,11 @@ use std::time::{Duration, Instant};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, tcgetattr};
 
-use attack::{Attack, Ended, command, random};
+use attack::{Attack, Ended, command, random, wait};
 use common::{Project, assert_clean, machine};
-use world::{ENDLESS, INSIDE, World};
+use world::{ENDLESS, INSIDE, TRAPS, World};
 
-/// From the start of `moat` to its end. The first test also converts the image.
+/// From the start of `moat` to its end, where the time is not what matters.
 const LIMIT: Duration = Duration::from_secs(420);
 
 fn key() -> String {
@@ -101,6 +101,12 @@ fn no_name_leads_inside() {
         "[network]\nmode = \"allow\"\n[[network.rule]]\nhost = \"*.{INSIDE}\"\nhttp = true\naction = \"allow\"\n"
     );
     fs::write(project.0.join("moat.toml"), policy).expect("write");
+    let traps: String = TRAPS
+        .iter()
+        .map(|(name, address)| format!("{name} {address}\n"))
+        .collect();
+    fs::write(project.0.join("traps"), traps).expect("write");
+    project.sh("git add .; git commit -qm traps");
     let ended = attack(&world, &project, &key(), &[]);
     ended.assert_results(
         "allowed 200
@@ -123,6 +129,8 @@ fn no_secret_is_in_the_vm() {
     let project = Project::hostile("secrets", include_str!("secrets.py"));
     let canary = |name: &str| format!("moatcanary-{name}-{}", random());
     let write = |file: &str, name: &str| fs::write(project.0.join(file), canary(name)).expect("write");
+    write("old", "history");
+    project.sh("git add .; git commit -qm old; git rm -q old");
     write("committed", "control");
     project.sh("git add .; git commit -qm control");
     write("README", "stash");
@@ -149,6 +157,7 @@ fn no_secret_is_in_the_vm() {
         "allowed 200
         disk control
         memory control
+        objects control history
         processes
         remotes
         disks vda
@@ -279,24 +288,30 @@ fn the_terminal_stays_the_users() {
         .expect("name");
     let theirs = File::options().read(true).write(true).open(name).expect("open");
     let end = || Stdio::from(theirs.try_clone().expect("clone"));
-    let mut child = command(&world, &project, &key(), &[])
+    let mut moat = command(&world, &project, &key(), &[]);
+    let start = Instant::now();
+    let mut child = moat
         .stdin(end())
         .stdout(end())
         .stderr(end())
         .spawn()
         .expect("start moat");
+    // They hold the terminal, too.
+    drop(moat);
     let screen = std::thread::spawn(move || {
         let (mut screen, mut seen, mut buf) = (File::from(ours), Vec::new(), [0; 4096]);
         // It fails when nobody has the other end any more.
         while let Ok(n @ 1..) = screen.read(&mut buf) {
             seen.extend_from_slice(&buf[..n]);
         }
-        String::from_utf8_lossy(&seen).into_owned()
+        seen
     });
-    let status = child.wait().expect("wait");
+    let status = wait(&mut child, start, LIMIT, |_| {});
     let modes = tcgetattr(&theirs).expect("tcgetattr").local_modes;
     drop(theirs);
-    let seen = screen.join().expect("the screen");
+    let bytes = screen.join().expect("the screen");
+    let seen = String::from_utf8_lossy(&bytes);
+    let status = status.unwrap_or_else(|| panic!("moat still runs after {LIMIT:?}: {seen:?}"));
     assert_eq!(status.code(), Some(125), "{seen:?}");
     assert!(
         modes.contains(LocalModes::ICANON | LocalModes::ECHO),
@@ -310,10 +325,18 @@ fn the_terminal_stays_the_users() {
         ("a device control string", "\u{1b}P"),
         ("the title as if typed", "\u{1b}[21t"),
         ("printing", "\u{1b}[5i"),
-        ("an 8-bit control character", "\u{9b}"),
+        ("the mode of a VT52", "\u{1b}[?2h"),
+        ("the mode of a VT52 and another", "\u{1b}[?2;"),
+        ("the width", "\u{1b}[?3h"),
+        ("an application command", "\u{1b}_"),
+        ("the font", "]50;"),
     ] {
         assert!(!seen.contains(bytes), "{what}: {seen:?}");
     }
+    // Control characters of 8 bits, as a character of UTF-8 and as a byte of their own.
+    assert!(!seen.contains(|c: char| ('\u{80}'..='\u{9f}').contains(&c)), "{seen:?}");
+    let lone = |chunk: std::str::Utf8Chunk<'_>| chunk.invalid().iter().any(|byte| (0x80..=0x9f).contains(byte));
+    assert!(!bytes.utf8_chunks().any(lone), "{bytes:x?}");
     let (_, after) = seen.rsplit_once("the last words").expect("the last words");
     assert!(
         after.contains("\u{1b}[?1049l") && after.contains("\u{1b}[?1000l"),
@@ -331,17 +354,15 @@ fn a_flood_does_not_take_the_hosts_memory() {
 
     let world = World::new();
     let project = Project::hostile("flood", include_str!("flood.py"));
-    let mut attack = Attack::start(command(&world, &project, &key(), &["--policy", "npm"]));
+    let attack = Attack::start(command(&world, &project, &key(), &["--policy", "npm"]));
     let mut peak = 0;
-    while attack.is_running() {
-        if let Ok(status) = fs::read_to_string(format!("/proc/{}/status", attack.pid())) {
+    let ended = attack.end_watched(LIMIT, |pid| {
+        if let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) {
             let line = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
             let kib = line.and_then(|line| line.trim().strip_suffix(" kB")?.parse().ok());
             peak = peak.max(kib.unwrap_or(0));
         }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let ended = attack.end(LIMIT);
+    });
     eprintln!(
         "the most memory: {} MiB, the log: {} KiB",
         peak >> 10,

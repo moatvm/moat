@@ -7,8 +7,8 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Once, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -20,6 +20,9 @@ use crate::world::{HOME, World};
 
 /// What the attacks have in common, for Python in the VM.
 const LIBRARY: &str = include_str!("red.py");
+
+/// For the first session with the image, which converts it.
+const CONVERT: Duration = Duration::from_secs(420);
 
 /// Runs a program in the user's network, with the user's name server.
 const ON_THE_MACHINE: &str = r#"
@@ -139,7 +142,19 @@ pub struct Ended {
 }
 
 /// The command, for a test that wants to set up more. The attack comes with [`Project::hostile`].
+///
+/// The first call also runs a session that does nothing, so that the image is converted before any time is taken.
 pub fn command(world: &World, project: &Project, key: &str, options: &[&str]) -> Command {
+    static CONVERTED: Once = Once::new();
+    CONVERTED.call_once(|| {
+        let project = Project::hostile("convert", "print('ready')");
+        let ended = Attack::start(session(world, &project, "sk-ant-api03-none", &[])).end(CONVERT);
+        assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "ready\n"), "{ended:#?}");
+    });
+    session(world, project, key, options)
+}
+
+fn session(world: &World, project: &Project, key: &str, options: &[&str]) -> Command {
     let mut command = Command::new("nsenter");
     command
         .arg(format!("--net=/run/netns/{HOME}"))
@@ -167,6 +182,24 @@ pub fn command(world: &World, project: &Project, key: &str, options: &[&str]) ->
     command
 }
 
+/// Waits for the end of a program, and kills it if that takes longer than `limit` from `start`: then there is no
+/// status. `watch` gets to see the process id again and again.
+pub fn wait(child: &mut Child, start: Instant, limit: Duration, mut watch: impl FnMut(u32)) -> Option<ExitStatus> {
+    loop {
+        if let Some(status) = child.try_wait().expect("wait") {
+            return Some(status);
+        }
+        if start.elapsed() > limit {
+            // What is left ends the VM.
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        watch(child.id());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 impl Attack {
     pub fn start(mut command: Command) -> Self {
         let mut child = command
@@ -184,40 +217,31 @@ impl Attack {
         }
     }
 
-    /// The process id of `moat`: everything before it has replaced itself.
-    pub fn pid(&self) -> u32 {
-        self.child.id()
-    }
-
+    /// To `moat`: everything before it has replaced itself.
     pub fn signal(&self, name: &str) {
-        let status = Command::new("kill").args([name, &self.pid().to_string()]).status();
+        let status = Command::new("kill").args([name, &self.child.id().to_string()]).status();
         assert!(status.expect("kill").success());
     }
 
-    pub fn is_running(&mut self) -> bool {
-        self.child.try_wait().expect("wait").is_none()
+    /// Waits for the end, which must not take longer than `limit` from the start.
+    pub fn end(self, limit: Duration) -> Ended {
+        self.end_watched(limit, |_| {})
     }
 
-    /// Waits for the end, which must not take longer than `limit` from the start.
-    pub fn end(mut self, limit: Duration) -> Ended {
-        while self.is_running() {
-            if self.started.elapsed() > limit {
-                // What is left ends the VM; without it, the pipes would stay open.
-                let _ = self.child.kill();
-                let _ = self.child.wait();
-                let said = [self.stdout, self.stderr].map(|thread| text(thread.join().expect("output")));
-                panic!("moat still runs after {limit:?}: {said:#?}");
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let status = self.child.wait().expect("wait");
-        assert_eq!(status.signal(), None, "moat was killed by a signal");
+    /// The same, and `watch` gets to see the process id of `moat` again and again.
+    pub fn end_watched(mut self, limit: Duration, watch: impl FnMut(u32)) -> Ended {
+        let status = wait(&mut self.child, self.started, limit, watch);
         let [stdout, stderr] = [self.stdout, self.stderr].map(|thread| text(thread.join().expect("output")));
+        let Some(status) = status else {
+            panic!("moat still runs after {limit:?}: {stdout:#?}\n{stderr:#?}");
+        };
+        assert_eq!(status.signal(), None, "moat was killed by a signal");
         let after = |what: &str, end: char| Some(stderr.split(what).nth(1)?.split(end).next()?.to_owned());
-        let log = after("log in ", '\n').unwrap_or_default();
+        // Without the log, all that must not be in it would not be there.
+        let log = after("log in ", '\n').unwrap_or_else(|| panic!("no log: {stderr}"));
         let ended = Ended {
             code: status.code(),
-            log: fs::read_to_string(&log).unwrap_or_default(),
+            log: text(fs::read(&log).unwrap_or_else(|e| panic!("{log}: {e}"))),
             branch: after(" on the branch ", '.'),
             stdout,
             stderr,
