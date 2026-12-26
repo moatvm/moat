@@ -155,8 +155,10 @@ pub struct Agent {
     pub env: BTreeMap<String, String>,
     /// What the proxy puts in for the placeholders in `env`.
     pub secrets: Vec<Secret>,
-    /// Files that everybody in the VM can read: the path and the content.
+    /// Files that everybody in the VM can read: the path and the content. They replace those of the image.
     pub files: Vec<(&'static str, String)>,
+    /// The same, but the image keeps its own.
+    pub defaults: Vec<(&'static str, String)>,
     /// A shell script that runs before the agent, as its user, and the arguments for it.
     pub setup: Option<(&'static str, Vec<String>)>,
 }
@@ -172,6 +174,7 @@ impl Agent {
             env: BTreeMap::new(),
             secrets: Vec::new(),
             files: Vec::new(),
+            defaults: Vec::new(),
             setup: None,
         }
     }
@@ -222,10 +225,9 @@ impl Agent {
         if let Access::ApiKey(key) = access {
             agent.add_key(Provider::OpenAi, "api.openai.com", &["authorization"], key)?;
         }
-        agent.files = vec![
-            (CODEX_SETTINGS, codex_settings(access)),
-            (CODEX_REQUIREMENTS, CODEX_REQUIRED.to_owned()),
-        ];
+        agent.files = vec![(CODEX_SETTINGS, codex_settings(access))];
+        // An organization can have limits of its own there, which nobody should lose without knowing it.
+        agent.defaults = vec![(CODEX_REQUIREMENTS, CODEX_REQUIRED.to_owned())];
         Ok(agent)
     }
 

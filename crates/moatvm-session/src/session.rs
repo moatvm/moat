@@ -229,6 +229,9 @@ impl Session {
                 .put_file(path, 0o644, "0:0", content.as_bytes(), BOOT)
                 .map_err(failed)?;
         }
+        for (path, content) in &agent.defaults {
+            workspace::write_default(&session.guest, &Exec::default(), path, content)?;
+        }
         workspace::make_dir(&session.guest, &session.exec)?;
         session
             .repository

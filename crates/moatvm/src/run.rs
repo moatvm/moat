@@ -199,8 +199,15 @@ fn session(args: RunArgs, values: Values, server: &Arc<Server>) -> Result<u8, Er
             Mode::Deny
         };
         if !(Policy { mode, ..policy.clone() }).resolves(&host) {
+            // Not if a rule in the file denies all of it: those come first.
+            let more: Vec<_> = hosts.iter().cloned().chain(HostPattern::parse(&secret.host)).collect();
+            let hint = if agent::policy(file.as_deref(), &presets, &more, mode, model)?.resolves(&host) {
+                format!("--allow {} would", secret.host)
+            } else {
+                "a rule in moat.toml denies it".to_owned()
+            };
             say(&format!(
-                "the policy allows nothing at {0}, which {1} is for (--allow {0} would)",
+                "the policy allows nothing at {}, which {} is for ({hint})",
                 secret.host, secret.name
             ));
         }

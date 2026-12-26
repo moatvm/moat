@@ -589,3 +589,15 @@ fn what_the_guest_says_cannot_drive_the_terminal() {
     let err = setup.collect().expect_err("no repository").to_string();
     assert!(!err.contains('\x1b'), "{err:?}");
 }
+
+#[test]
+fn defaults_leave_the_files_of_the_image_alone() {
+    let setup = Setup::new("defaults");
+    let (new, old) = (setup.dir.join("a b/new"), setup.dir.join("old"));
+    fs::write(&old, "of the image").expect("write");
+    for path in [&new, &old] {
+        super::write_default(&guest(), &setup.agent, path.to_str().expect("UTF-8"), "100%s\n").expect("write_default");
+    }
+    assert_eq!(fs::read_to_string(&new).expect("read"), "100%s\n");
+    assert_eq!(fs::read_to_string(&old).expect("read"), "of the image");
+}

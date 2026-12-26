@@ -33,7 +33,8 @@ say; of two presets that exclude each other, the one from `--policy` wins.
 Codex works behind the proxy, but not with its defaults (tried with 0.180). So Moat puts settings into
 `/etc/codex/config.toml` in the VM, the file for the whole system. What the user of the image has in
 `~/.codex/config.toml` and what follows `--` wins over it. Only the web search is in `/etc/codex/requirements.toml`,
-over which nothing wins.
+over which nothing wins. An image that has this file keeps its own, which then needs the line
+`allowed_web_search_modes = ["cached"]` as well.
 
 | Setting | Why |
 |---|---|

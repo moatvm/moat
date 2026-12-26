@@ -511,6 +511,12 @@ pub(crate) fn make_dir<D: Dial>(guest: &Guest<D>, agent: &Exec) -> Result<()> {
     prepare(guest, &Exec::default(), MAKE_DIR, &[GUEST_DIR, &agent.user])
 }
 
+/// Writes a file that everybody can read, as the user of `like`, unless the image has one there.
+pub(crate) fn write_default<D: Dial>(guest: &Guest<D>, like: &Exec, path: &str, content: &str) -> Result<()> {
+    let script = r#"if [ ! -e "$1" ]; then mkdir -p "${1%/*}"; printf '%s' "$2" >"$1"; chmod 644 "$1"; fi"#;
+    prepare(guest, like, script, &[path, content])
+}
+
 /// Kills everything in the guest but `moat-init`.
 pub(crate) fn stop<D: Dial>(guest: &Guest<D>) -> Result<()> {
     run(guest, &Exec::default(), "/", STOP, &[], STOP_TIME)
