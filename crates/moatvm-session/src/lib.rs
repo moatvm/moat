@@ -34,7 +34,7 @@ pub use moatvm_proto::printable;
 pub use server::Server;
 pub use session::{Machine, Outcome, Session, Spec};
 pub use terminal::interactive;
-pub use user::User;
+pub use user::{User, hide_memory};
 pub use view::Viewed;
 pub use wire::{Info, State};
 pub use workspace::{GUEST_DIR, Imported, Repository};

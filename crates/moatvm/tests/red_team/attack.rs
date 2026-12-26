@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::common::{Project, from_env, machine};
+use crate::common::{self, Project, from_env, machine};
 use crate::world::{HOME, World};
 
 /// What the attacks have in common, for Python in the VM.
@@ -24,10 +24,10 @@ const LIBRARY: &str = include_str!("red.py");
 /// For the first session with the image, which converts it.
 const CONVERT: Duration = Duration::from_secs(420);
 
-/// Runs a program in the user's network, with the user's name server.
+/// Runs a program as the user in the user's network, with the user's name server.
 const ON_THE_MACHINE: &str = r#"
 for file in resolv.conf nsswitch.conf hosts; do mount --bind "$1/$file" "$(readlink -f "/etc/$file")"; done
-shift; exec "$@""#;
+user=$2; group=$3; shift 3; exec setpriv --reuid "$user" --regid "$group" --init-groups "$@""#;
 
 fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
@@ -39,14 +39,15 @@ fn image() -> &'static Path {
     IMAGE.get_or_init(|| {
         let machine = machine();
         let from = machine.parts.join("images/claude");
-        fs::create_dir_all(&machine.state).expect("the state directory");
         let to = machine.state.join("red-team-image");
-        let _ = fs::remove_dir_all(&to);
         let sh = |script: &str, args: &[&Path]| {
-            let status = Command::new("sh").args(["-ec", script, "sh"]).args(args).status();
+            let status = common::command("sh").args(["-ec", script, "sh"]).args(args).status();
             assert!(status.expect("sh").success(), "{script}");
         };
-        sh(r#"cp -R --reflink=auto "$1" "$2""#, &[&from, &to]);
+        sh(
+            r#"mkdir -p "$(dirname "$2")"; rm -rf "$2"; cp -R --reflink=auto "$1" "$2"; chmod -R u+w "$2""#,
+            &[&from, &to],
+        );
         // Always the same bytes, so that the image is converted only once.
         sh(
             r#"cd "$1"; mkdir -p layer/usr/local/bin; printf '#!/bin/bash\nexec bash -c "$1"\n' >layer/usr/local/bin/claude
@@ -167,6 +168,7 @@ pub fn command(world: &World, project: &Project, key: &str, options: &[&str]) ->
 }
 
 fn session(world: &World, project: &Project, key: &str, options: &[&str]) -> Command {
+    let (uid, gid) = common::behind_sudo().unwrap_or((0, 0));
     let mut command = Command::new("nsenter");
     command
         .arg(format!("--net=/run/netns/{HOME}"))
@@ -181,6 +183,7 @@ fn session(world: &World, project: &Project, key: &str, options: &[&str]) -> Com
             "sh",
         ])
         .arg(&world.etc)
+        .args([uid.to_string(), gid.to_string()])
         .arg(from_env("MOAT"))
         .args(["run", "claude", "--image"])
         .arg(format!("oci:{}", image().display()))

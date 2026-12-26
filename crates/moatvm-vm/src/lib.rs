@@ -33,6 +33,7 @@ pub use error::Error;
 pub use firewall::Counters;
 pub use host::{Denials, Host, Prepared, Vm};
 pub use moatvm_log::PacketReason as Reason;
+pub use vsock::connect as connect_port;
 
 /// The result of everything in this crate.
 pub type Result<T> = std::result::Result<T, Error>;

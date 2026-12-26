@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, PipeReader};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,8 +17,10 @@ use moatvm_proto::host::{Dial, Guest};
 use moatvm_proto::{Exec, Exit, PORT};
 use moatvm_proxy::Proxy;
 use moatvm_rootfs::{Reference, Store, StoreConfig};
-use moatvm_vm::{Denials, HOST_ADDRESS, Host, HostConfig, NewVm, Vm, VmSpec};
+use moatvm_vm::{Denials, HOST_ADDRESS};
+use moatvm_vmd::client::{self as vmd, NewVm, Size, Vm};
 use rustix::process::{Resource, getrlimit, setrlimit};
+use tokio::net::unix::pipe;
 use tokio::runtime::Runtime;
 
 use crate::agent::Agent;
@@ -26,10 +28,15 @@ use crate::server::{About, Server};
 use crate::signals::Signals;
 use crate::state::{self, SessionDir};
 use crate::workspace::{self, GUEST_DIR, Imported, Repository};
-use crate::{Error, Result, terminal};
+use crate::{Error, Result, terminal, user};
 
 /// The log takes this much. After that the session lets nothing through any more.
 const MAX_LOG: u64 = 1 << 30;
+/// What a VM gets.
+const SIZE: Size = Size {
+    vcpus: 2,
+    memory_mib: 4096,
+};
 /// How long the guest may take to boot.
 const BOOT: Duration = Duration::from_secs(30);
 /// How often the thread that logs denials looks whether the session has ended.
@@ -56,10 +63,12 @@ const CA_VARIABLES: [&str; 8] = [
 /// What sessions need of this machine.
 #[derive(Clone, Debug)]
 pub struct Machine {
-    /// Moat's own directory: images, disks and logs. It belongs to root.
+    /// Moat's own directory in the user's home: images, results on their way and logs.
     pub state: PathBuf,
-    /// The directory with `firecracker`, `jailer`, `vmlinux`, `mke2fs` and `moat-init`.
+    /// The directory with `mke2fs` and `moat-init`.
     pub parts: PathBuf,
+    /// Where `moat-vmd` listens, which makes the VMs.
+    pub service: PathBuf,
 }
 
 /// One session.
@@ -126,20 +135,13 @@ impl Session {
             policy,
             repository,
         } = spec;
+        // Before anything that takes time.
+        vmd::check(&machine.service)?;
         state::prepare(&machine.state)?;
         let part = |name: &str| machine.parts.join(name);
-        let host = Host::open(HostConfig {
-            dir: machine.state.join("vms"),
-            firecracker: part("firecracker"),
-            jailer: part("jailer"),
-            kernel: part("vmlinux"),
-        })?;
-        for problem in host.problems() {
-            progress(&format!("left by an earlier session: {problem}"));
-        }
         raise_open_files();
 
-        let (dir, log) = SessionDir::create(&machine.state, repository.user())?;
+        let (dir, log) = SessionDir::create(&machine.state)?;
         let log = Arc::new(Log::new(log, MAX_LOG));
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -155,13 +157,11 @@ impl Session {
             object_format: repository.object_format().to_owned(),
             exec: Exec::default(),
         };
-        server.open(&dir.socket, dir.words(repository.user())?, repository.user(), about)?;
+        server.open(&dir.socket, dir.words()?, about)?;
 
         progress("preparing the image (the first time this takes some minutes)");
         let config = StoreConfig::new(machine.state.join("images"), part("moat-init"), part("mke2fs"));
         let image = Store::open(config)?.get(&image)?;
-        let rootfs = dir.work.join("rootfs.ext4");
-        image.clone_to(&rootfs)?;
 
         let presets: Vec<_> = policy.presets.iter().map(|preset| preset.name()).collect();
         log.record(&Event::Session {
@@ -179,9 +179,12 @@ impl Session {
         .map_err(|e| Error::io("write the session log", e))?;
 
         progress("starting the VM");
-        let mut spec = VmSpec::new(rootfs);
-        spec.hostname = format!("moat-{}", dir.name);
-        let NewVm { vm, sockets, denials } = host.prepare(&spec)?;
+        let NewVm {
+            vm,
+            sockets,
+            denials,
+            notice,
+        } = vmd::prepare(&machine.service, SIZE, dir.number(), &image.open()?)?;
         // Everything the guest can reach is there before the guest is.
         let policy = Arc::new(policy);
         let proxy = Proxy::new(Arc::clone(&policy), Arc::clone(&log), agent.secrets)?;
@@ -213,6 +216,7 @@ impl Session {
             repository,
             exit: None,
         };
+        session.runtime.spawn(follow(notice, Arc::clone(server)));
         let failed = |e| Error::Guest(format!("start the VM: {e}"));
         session.guest.wait_ready(BOOT).map_err(failed)?;
         session
@@ -280,14 +284,12 @@ impl Session {
         signals.unwatch();
         drop(server);
         let branch = format!("moat/{}", dir.name);
-        let user = repository.user();
 
         let failed = |e| Error::io("prepare for the result", e);
         let import = dir.work.join("import");
-        user.private_dir(&import).map_err(failed)?;
+        user::private_dir(&import).map_err(failed)?;
         let bundle = import.join("result.bundle");
         let mut file = File::create_new(&bundle).map_err(failed)?;
-        user.give_file(&file).map_err(failed)?;
         // If something survives this, it can only spoil the agent's own work.
         let _ = workspace::stop(&guest);
         let collected = repository.collect(&guest, &exec, &mut file);
@@ -335,6 +337,15 @@ impl Session {
         };
         ended?;
         Ok(outcome)
+    }
+}
+
+/// Ends the session when `moat-vmd` has to end, as long as the agent's work can still be fetched.
+async fn follow(notice: PipeReader, server: Arc<Server>) {
+    if let Ok(notice) = pipe::Receiver::from_owned_fd(notice.into())
+        && notice.readable().await.is_ok()
+    {
+        server.stop("the service moat-vmd ends, and the VM with it, so the session ends too");
     }
 }
 
@@ -420,7 +431,7 @@ fn environment(image: &[String], agent: BTreeMap<String, String>) -> BTreeMap<St
     env
 }
 
-/// The limit for open files is low for a process that starts from a shell. Without root it may stay as it is.
+/// The limit for open files is low for a process that starts from a shell. The user can raise it, up to a point.
 fn raise_open_files() {
     let mut limit = getrlimit(Resource::Nofile);
     let wanted = limit.maximum.map_or(OPEN_FILES, |maximum| maximum.min(OPEN_FILES));

@@ -16,6 +16,7 @@ moatvm-proto.workspace = true
 moatvm-proxy.workspace = true
 moatvm-rootfs.workspace = true
 moatvm-vm.workspace = true
+moatvm-vmd.workspace = true
 # Remembers what the agent's terminal shows. It has no unsafe code and depends only on unicode-width, which this crate
 # needs as well.
 avt = "0.21.0"

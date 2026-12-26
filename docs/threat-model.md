@@ -8,8 +8,8 @@ countermeasure listed here is a security change.
 3), the [proxy](proxy.md) (attacks 1, 2, 4, the proxy's part of 5), placeholders and a VM without the user's files
 (attack 6), the workspace as a clone and the result as a branch (attack 7), the VM ([vm.md](vm.md)) with its part of the
 countermeasures to attacks 5, 8 and 9: no route out, the jail, and limits on CPU, memory, disk and bandwidth, and the
-host's side of the [guest protocol](proto.md) and of the [terminal](run.md#terminal) (attacks 10 and 11), and the
-[socket](attach.md) of a session (attack 12). Byte budgets are missing. The [phases](concept.md#phases) say when each
+host's side of the [guest protocol](proto.md) and of the [terminal](run.md#terminal) (attacks 10 and 11), the
+[socket](attach.md) of a session (attack 12), and a [small service](vmd.md) as the only part with root (attack 13). Byte budgets are missing. The [phases](concept.md#phases) say when each
 countermeasure comes, and each phase ends with a test that tries to get around it.
 
 ## What Moat protects
@@ -31,7 +31,9 @@ tries to break out.
 Inside the VM the adversary can do everything: run any code as root, send any packet on the VM's network interface,
 ask any DNS question, write any bytes to the vsock channel and put any content into the workspace that comes back.
 
-Trusted are the user, the host's operating system and the hypervisor. A second layer (the jailer, a user of its own
+Trusted are the user, the host's operating system and the hypervisor. The session process belongs to the user, but it reads
+what the adversary sends. So the part of Moat with root, [`moat-vmd`](vmd.md), trusts neither it nor any other process of
+the user. A second layer (the jailer, a user of its own
 per VM, seccomp) limits the damage if the hypervisor fails.
 
 ## Boundaries
@@ -42,7 +44,8 @@ Everything that crosses one of these boundaries is input from the adversary and 
 |---|---|
 | VM to session process | packets on the network device, DNS queries, vsock messages (terminal, ports, files), disk images |
 | Image to host | the layers of a container image, which the host turns into a file system without root and without unpacking them ([limits](rootfs.md#from-image-to-file-system)) |
-| User's commands to session process | requests on the session's [socket](attach.md#the-socket). Not from the adversary, but the session process is root and the user is not |
+| User's commands to session process | requests on the session's [socket](attach.md#the-socket). Not from the adversary, but the session process holds the API key |
+| Session process to `moat-vmd` | [numbers and an open image](vmd.md#messages), from a process of the user to one with root |
 | Session process to the internet | only connections the proxy opens itself, after the policy allowed them |
 | Result to the developer's repository | commits on a branch (mode `git`) or a diff (mode `copy`) |
 
@@ -61,7 +64,8 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | 9 | Use up resources | mining, a fork bomb, filling the disk | cgroup limits, a disk image of fixed size, a bandwidth and byte budget per session |
 | 10 | Attack the session process over vsock | oversized or malformed messages, replies that never come, escape sequences in an error message | the host opens every connection and offers the guest none; frames, waiting times and collected output are bounded ([proto.md](proto.md#what-the-host-may-rely-on)) |
 | 11 | Drive the user's terminal | escape sequences in the agent's output that set the clipboard, type into the shell, print or leave the terminal in a state of their own; a guest that never ends | output to a terminal goes through a [filter](run.md#terminal) that lets only drawing through, and modes only if the reset at the end undoes them; after SIGTERM the host waits a limited time; what a terminal is shown [when the user comes back](attach.md#the-screen) has passed the same filter |
-| 12 | Get at the session of another user, or through it at root | a program of another user on the host connects to the socket of a session, or puts one in its place | the socket is in a directory of root's, belongs to the user, mode 0600, and the kernel says who connects; the session process takes [no path, command or environment](attach.md#the-socket) from there |
+| 12 | Get at the session of another user | a program of another user on the host connects to the socket of a session, or puts one in its place | the socket is in a directory that only the user can enter, and the kernel says who connects; the session process takes [no path, command or environment](attach.md#the-socket) from there |
+| 13 | Become root on the host | somebody has taken over the session process through a bug in a parser, or a program of the user talks to the service that makes the VMs | the session process has only the user's rights; [`moat-vmd`](vmd.md#attacks) takes numbers within limits and an open file, no path, command or bytes of a guest, runs only what is root's, and is in a sandbox of systemd's |
 
 Every denial is written to the session log together with every connection and every DNS lookup, so that an attempt
 is visible afterwards.
@@ -78,7 +82,10 @@ What Moat does not protect against, by design:
 - **The agent has the user's terminal.** It can draw something that looks like the user's shell, or like Moat, and ask
   for a password ([run.md](run.md#terminal)).
 - **Programs of the user can use the user's sessions.** Whatever runs on the host with the user's rights can attach to a
-  session, as it can read the user's files. The API key is not to be had there.
+  session, as it can read the user's files. The API key is not to be had there, and the memory of the session process
+  is closed to them (`PR_SET_DUMPABLE`). They can of course get it where the user has it from.
+- **Members of the group `moat` can use up the machine.** VMs do not count towards the limits of a user's own processes
+  ([vmd.md](vmd.md#who-may-use-it)).
 - **Subscription mode gives up countermeasure 2.** With a Claude or ChatGPT subscription the user signs in inside the
   VM and the proxy passes requests to the provider through without touching the credentials
   ([why](concept.md#secrets)). The agent could then send data to another account at the same provider. The other

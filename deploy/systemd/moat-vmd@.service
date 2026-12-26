@@ -1,0 +1,51 @@
+# deploy/install.sh fills in the directory of the program.
+[Unit]
+Description=Moat: one microVM
+Documentation=https://github.com/moatvm/moat/blob/main/docs/vmd.md
+# Whoever asks for something impossible gets the reason. It does not need to be in the list of failed units.
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=@LIBDIR@/moat-vmd
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+# With SIGTERM the session gets 75 s to fetch the agent's work. Only moat-vmd is told.
+KillMode=mixed
+TimeoutStopSec=90
+# The VM is in a cgroup of its own, with its own limits.
+OOMPolicy=continue
+LogRateLimitIntervalSec=30
+LogRateLimitBurst=200
+
+UMask=0022
+RuntimeDirectory=moat
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+StateDirectory=moat-vmd
+StateDirectoryMode=0700
+
+# What it can see and change. Firecracker inherits all of this.
+ProtectSystem=strict
+ReadWritePaths=/sys/fs/cgroup /run/netns
+ProtectHome=yes
+PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=/dev/kvm rw
+DeviceAllow=/dev/net/tun rw
+PrivateNetwork=yes
+PrivateIPC=yes
+ProtectHostname=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+
+# What it can do. Namespaces, mounts, device nodes and other users are its work.
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_SYS_CHROOT CAP_MKNOD CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_KILL CAP_SYS_RESOURCE
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+# Firecracker needs seccomp for its own filter. Not every version of systemd has it in one of these groups.
+SystemCallFilter=@system-service @mount seccomp
+SystemCallErrorNumber=EPERM

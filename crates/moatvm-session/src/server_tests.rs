@@ -26,17 +26,13 @@ const ATTACH: &str = "server::tests::attach_process";
 /// Moat's directory for one test, and what runs there.
 struct Setup {
     state: PathBuf,
-    user: User,
 }
 
 impl Setup {
     fn new(name: &str) -> Self {
         let state = std::env::temp_dir().join(format!("moat-server-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&state);
-        Self {
-            state,
-            user: User::current().expect("user"),
-        }
+        Self { state }
     }
 
     /// Runs a command of Moat on a terminal.
@@ -53,7 +49,7 @@ impl Setup {
     }
 
     fn session(&self) -> Running {
-        match client::find(&self.state, &self.user, None).expect("a session") {
+        match client::find(&self.state, None).expect("a session") {
             Found::Running(session) => session,
             Found::Ended { .. } => panic!("it has ended"),
         }
@@ -74,9 +70,7 @@ impl Setup {
     }
 
     fn wait_for_end(&self) {
-        self.wait_for("no session runs", || {
-            client::sessions(&self.state, &self.user).is_empty()
-        });
+        self.wait_for("no session runs", || client::sessions(&self.state).is_empty());
     }
 
     fn words(&self) -> String {
@@ -90,7 +84,7 @@ impl Setup {
 
 impl Drop for Setup {
     fn drop(&mut self) {
-        for session in client::sessions(&self.state, &self.user) {
+        for session in client::sessions(&self.state) {
             let _ = session.open(Op::Stop);
         }
         if !thread::panicking() {
@@ -113,9 +107,8 @@ fn session_process() {
     };
     let (server, script): (Server, String) = Server::background().expect("start");
     let server = Arc::new(server);
-    let user = User::current().expect("user");
     state::prepare(&state).expect("prepare");
-    let (dir, _log) = SessionDir::create(&state, &user).expect("create");
+    let (dir, _log) = SessionDir::create(&state).expect("create");
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let signals = Signals::start(runtime.handle(), &[&dir.socket, &dir.work], Some(server.goodbye()));
     let signals = signals.expect("signals");
@@ -125,7 +118,7 @@ fn session_process() {
         ..About::default()
     };
     server
-        .open(&dir.socket, dir.words(&user).expect("words"), &user, about)
+        .open(&dir.socket, dir.words().expect("words"), about)
         .expect("open");
     server.say("starting the VM");
     if script == "never ready" {
@@ -162,8 +155,7 @@ fn attach_process() {
     let Some(state) = from_env(STATE).map(PathBuf::from) else {
         return;
     };
-    let user = User::current().expect("user");
-    match client::find(&state, &user, None).expect("find") {
+    match client::find(&state, None).expect("find") {
         Found::Running(session) => println!("<{:?}>", session.attach(Key::default()).expect("attach")),
         Found::Ended { .. } => println!("<ended>"),
     }
@@ -275,7 +267,7 @@ fn a_session_outlives_the_command_that_started_it() {
     let stopped = session.stop().expect("stop");
     assert_eq!(stopped, Viewed::Ended(143));
     assert!(setup.words().contains("1 commit on the branch\n"));
-    let name = match client::find(&setup.state, &setup.user, Some(&session.name[..3])) {
+    let name = match client::find(&setup.state, Some(&session.name[..3])) {
         Err(e) => panic!("{e}"),
         Ok(Found::Running(_)) => panic!("it has ended"),
         Ok(Found::Ended { name, words }) => {
@@ -286,11 +278,9 @@ fn a_session_outlives_the_command_that_started_it() {
         }
     };
     assert_eq!(name, session.name);
-    assert!(client::find(&setup.state, &setup.user, Some(&format!("moat/{name}"))).is_ok());
+    assert!(client::find(&setup.state, Some(&format!("moat/{name}"))).is_ok());
     for (wanted, why) in [(None, "no session is running"), (Some("zz"), "there is no session zz")] {
-        let err = client::find(&setup.state, &setup.user, wanted)
-            .expect_err("none")
-            .to_string();
+        let err = client::find(&setup.state, wanted).expect_err("none").to_string();
         assert!(err.contains(why), "{err}");
     }
 }
@@ -436,7 +426,14 @@ fn only_the_user_gets_in_and_nonsense_does_no_harm() {
     assert!(run.wait().expect("wait").success(), "it was displaced");
 
     if geteuid().is_root() {
-        fs::set_permissions(&path, Permissions::from_mode(0o666)).expect("chmod");
+        // Nobody else gets as far as this, with the modes the directories have.
+        for (path, mode) in [
+            (path.as_path(), 0o666),
+            (&state::sockets(&setup.state), 0o711),
+            (&setup.state, 0o711),
+        ] {
+            fs::set_permissions(path, Permissions::from_mode(mode)).expect("chmod");
+        }
         let connected = Command::new("python3")
             .args(["-c", "import socket, sys\ns = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])\ntry: s.send(sys.stdin.buffer.read()); print(len(s.recv(100)))\nexcept ConnectionError: print(0)"])
             .arg(&path)

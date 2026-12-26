@@ -3,7 +3,7 @@
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::net::{TcpListener, UdpSocket};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -202,6 +202,19 @@ fn run_with_input(command: &mut Command, input: &[u8]) -> io::Result<Vec<u8>> {
 #[derive(Debug)]
 pub struct Denials {
     socket: OwnedFd,
+}
+
+/// For a subscription that another process has made. Reading it needs no rights.
+impl From<OwnedFd> for Denials {
+    fn from(socket: OwnedFd) -> Self {
+        Self { socket }
+    }
+}
+
+impl AsFd for Denials {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.socket.as_fd()
+    }
 }
 
 impl Denials {
