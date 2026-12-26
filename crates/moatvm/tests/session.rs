@@ -274,6 +274,7 @@ fn claude_code_is_left_and_shown_again() {
     first.type_in(b"d");
     first.wait_for("Come back with: moat attach");
     assert!(first.finish(MINUTE).success());
+    drop(first);
 
     let text = |output: &Output| {
         let out = [output.stdout.as_slice(), output.stderr.as_slice()].concat();
