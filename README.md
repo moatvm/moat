@@ -1,0 +1,59 @@
+# Moat
+
+Moat runs coding agents (Claude Code, Codex or your own) in a microVM with egress and ingress you control.
+
+> **Status: early development.** Nothing here runs an agent yet. The repository holds the concept, the threat model
+> and the project scaffold; the implementation follows in the [phases](docs/concept.md#phases) of the concept.
+
+## The idea
+
+You want to let an agent run unattended without it being able to leak data, reach internal systems or change your
+machine. Moat gives the agent its own microVM that has no route out. Every connection ends at a proxy on the host,
+which allows only what a policy permits. The result comes back as a Git branch that you review.
+
+- **Protocol-aware policies instead of host lists.** "npm allowed" means reading packages, not `npm publish`.
+  "GitHub allowed" means `git clone`, and `git push` only into a repository you approved.
+- **Local first, one binary, open.** For your laptop, your own servers and CI runners, without a cloud account.
+- **Visibility.** Every connection, DNS lookup and denial is in a log; in `ask` mode the proxy holds an unknown
+  connection and asks you.
+
+How it is meant to work:
+
+- The VM reaches only the proxy and a DNS resolver on the host. The host forwards nothing.
+- The proxy terminates TLS, applies rules per method and path, and opens its own verified connection to the
+  destination. It refuses private, link-local and Tailscale address ranges.
+- The resolver answers only names the policy allows and never forwards a query.
+- The VM holds placeholders instead of credentials. The proxy puts in the real value, only for the host it belongs to.
+- The agent works on a clone of your repository. Its commits come back as a branch; nothing from it runs on your
+  machine.
+
+The details are in [docs/concept.md](docs/concept.md), the attacks this is built against in
+[docs/threat-model.md](docs/threat-model.md).
+
+## Platforms
+
+Linux first (Firecracker with the jailer, nftables), then macOS (Virtualization.framework). Everything that runs on
+your machine is written in Rust.
+
+## Development
+
+The toolchain is pinned in [mise.toml](mise.toml) and [rust-toolchain.toml](rust-toolchain.toml). With
+[mise](https://mise.jdx.dev) or [rustup](https://rustup.rs) installed:
+
+```bash
+mise install        # optional: rustup installs the pinned toolchain on first use
+make check          # lint, tests and build
+make help           # all targets
+```
+
+`make check` works on Linux and macOS. See [CONTRIBUTING.md](CONTRIBUTING.md) before you send a change.
+
+## Security
+
+Moat is a security tool, and a way around its sandbox is a vulnerability. Please report it privately:
+[SECURITY.md](SECURITY.md).
+
+## License
+
+[Apache-2.0](LICENSE). Contributions are accepted under the
+[Developer Certificate of Origin](CONTRIBUTING.md#sign-your-work); there is no CLA.

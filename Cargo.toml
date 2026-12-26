@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+# The minor version of the toolchain pinned in rust-toolchain.toml.
+rust-version = "1.101"
+license = "Apache-2.0"
+repository = "https://github.com/moatvm/moat"
+# Nothing is published to crates.io before the first release.
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

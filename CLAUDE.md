@@ -1,0 +1,122 @@
+# Moat
+
+Moat runs coding agents (Claude Code, Codex, custom agents) in a microVM with egress and ingress the user controls.
+The design and its ten decisions are in [docs/concept.md](docs/concept.md), the attacks it is built against in
+[docs/threat-model.md](docs/threat-model.md). Read both before designing anything new.
+
+**Status:** scaffold. There is a workspace with a `moat` binary that prints its help and version, and nothing else.
+The work follows the [phases](docs/concept.md#phases) of the concept. Concept first: agree the design of a part with
+the maintainer before implementing it.
+
+## Languages
+
+- **Rust** for everything that runs at the user: the CLI `moat`, the policy proxy, the DNS resolver, the guest init,
+  later the host agent.
+- **Go** only for the future control plane, which lives in another repository and talks to the Rust parts only over
+  gRPC. No Go, no cgo and no FFI to Go in this repository.
+- Everything in the repository is in English: code, comments, docs, commit messages.
+
+## Layout
+
+- One Cargo workspace at the root, crates in `crates/<name>`, toolchain pinned in `rust-toolchain.toml`, shared lints
+  in `[workspace.lints]`.
+- Package names start with `moatvm` and equal the directory name (`moat` is taken on crates.io). Binaries are named
+  `moat` and `moat-<part>`.
+- Binaries stay thin: argument parsing and wiring in `main.rs`, logic in modules and library crates that tests can
+  call without a process.
+- The session core (VM, proxy, resolver) is a library: the CLI uses it now, a host agent later. The proxy must be
+  usable on its own.
+- Each component gets a design doc in `docs/<name>.md`, written before the code.
+- Nothing in this repository depends on the control plane or on enterprise features (open core).
+
+| Crate | What |
+|---|---|
+| `crates/moatvm` | the CLI, binary `moat` |
+
+## Platforms
+
+Linux first (Firecracker with the jailer, nftables), macOS later (Virtualization.framework through
+`objc2-virtualization`, a userspace network on smoltcp). Development works on both from the start.
+
+- Linux-only code goes behind `#[cfg(target_os = "linux")]`, macOS-only code behind `"macos"`, each with a
+  counterpart that returns a clear error on other systems. Neither build may break because of the other.
+- `make lint` runs clippy for a Linux and a macOS target on either system, so both sides of every `cfg` are compiled.
+- Firecracker needs Linux with `/dev/kvm`. Code that is not tied to the VM (policy, proxy rules, resolver, protocol)
+  must be testable without it.
+
+## Development on macOS and Linux
+
+The toolchain is pinned in [mise.toml](mise.toml) and [rust-toolchain.toml](rust-toolchain.toml): run `mise install`,
+or let rustup install it on first use. To change the Rust version, edit both files and `rust-version` in
+`Cargo.toml` together; `make lint` fails when they differ.
+
+| Task | Command |
+|---|---|
+| All targets | `make help` |
+| Lint, tests and build: run before you say work is done | `make check` |
+| Tests / one crate | `make test` / `cargo test -p moatvm` |
+| Lint (pinned versions agree, `cargo fmt --check`, clippy `-D warnings` for Linux and macOS) | `make lint` |
+| Format | `make fmt` |
+
+CI (`.github/workflows/ci.yml`) runs `make check` on pushes to `main` and on pull requests.
+
+Portability:
+
+- The Makefile and scripts must run on GNU Make 3.81 and on both BSD (macOS) and GNU userlands: no `sed -i`,
+  `readlink -f`, `date -d`, `grep -P` or `.ONESHELL`.
+- No hardcoded paths such as `/usr/local` or `/opt/homebrew`; never two files that differ only in case.
+- Line endings are LF (`.gitattributes`). Anything that listens on the host binds to `127.0.0.1`, never `0.0.0.0`.
+
+## Rust conventions
+
+- `unsafe_code` is denied for the workspace. An exception needs `#[allow(unsafe_code)]` on the smallest item, a
+  `// SAFETY:` comment and review.
+- Library crates return their own error types. No `unwrap()` or `expect()` on a path that handles input from the
+  guest or the network; they are fine in tests and at startup, where failing fast is correct.
+- Unit tests in a `#[cfg(test)] mod tests` at the bottom of the file, table-driven where there are several cases.
+  Keep decisions (does this request match the policy?) in plain functions and types, so they are testable without a
+  VM or a socket.
+- Dependencies: add one only when it does real work, and say why in the change. Every crate is code that runs next
+  to the user's credentials. Commit `Cargo.lock`; builds use `--locked`.
+
+## Rules that come from the security model
+
+These hold for every change. If a change needs an exception, stop and ask.
+
+- **The agent is hostile, and so is everything in the VM.** Whatever comes out of the guest (packets, DNS queries,
+  vsock messages, HTTP requests, Git data, file names) is untrusted input: validate it, bound its size, never panic
+  on it.
+- **The VM has no route out.** No forwarding, no masquerading, no network device that reaches the LAN. The VM reaches
+  the proxy, the resolver and its vsock channel, nothing else.
+- **Only the proxy opens connections to the outside.** It takes the name from SNI and `Host`, resolves it itself and
+  refuses private, loopback, link-local, ULA and Tailscale (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) addresses after
+  resolving.
+- **The resolver answers only names from the policy and never forwards a query**, not even in `ask` mode.
+- **No real credentials in the VM**, only placeholders. Real values stay in the proxy's memory: never logged, never
+  written to disk, never in error messages, URLs or images.
+- **Never collect, store or intermediate Claude.ai or ChatGPT subscription tokens.** With a subscription the user
+  signs in inside the VM, and the proxy passes those requests through without reading or changing the credentials
+  ([docs/concept.md](docs/concept.md#secrets)).
+- **The workspace is a Git clone and the result is a branch.** Nothing from the guest's copy runs on the host: no
+  hooks, no config, no filters.
+- **Deny is the default.** A request that no rule matches is denied (or held, in `ask` mode). Every connection, DNS
+  lookup and denial goes into the session log.
+- **A countermeasure comes with a test that tries to get around it**, and a change to one updates
+  [docs/threat-model.md](docs/threat-model.md).
+
+## Iceway is the template
+
+Iceway is the maintainer's private PaaS project in Go, with a Firecracker runtime (jailer, cgroups, network
+namespace, tap, nftables), a guest init with a vsock protocol, an OCI-to-ext4 converter and a DNS resolver. Its code
+is the proven starting point for the Linux side: **port it to Rust, do not copy it.** Iceway has no open-source
+license, so nothing moves over verbatim unless the maintainer decides so. The table in
+[docs/concept.md](docs/concept.md#relationship-to-iceway) says which part helps where and what has to change.
+
+## GitHub
+
+- License Apache-2.0. Contributions come under the DCO (`Signed-off-by`, see
+  [CONTRIBUTING.md](CONTRIBUTING.md#sign-your-work)); there is no CLA.
+- Rules of the `moatvm` organization for workflows: actions are pinned to a full commit SHA, only actions made by
+  GitHub (`actions/*`, `github/*`) are allowed, `GITHUB_TOKEN` is read-only, and a workflow that a pull request from
+  a fork can trigger never runs on a self-hosted runner.
+- Never put real credentials in the repository.

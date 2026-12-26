@@ -1,0 +1,16 @@
+[package]
+name = "moatvm"
+description = "Run coding agents in a microVM with egress and ingress you control"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "moat"
+path = "src/main.rs"
+
+[lints]
+workspace = true

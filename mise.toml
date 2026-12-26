@@ -1,0 +1,5 @@
+# Pinned tools for macOS and Linux. Run `mise install` in the repository root.
+# mise sets RUSTUP_TOOLCHAIN, which wins over rust-toolchain.toml; without mise, rustup reads rust-toolchain.toml.
+# So the Rust version must be the same in both files (make lint checks it).
+[tools]
+rust = { version = "1.101.0", components = "clippy,rustfmt", targets = "x86_64-unknown-linux-gnu,aarch64-apple-darwin" }

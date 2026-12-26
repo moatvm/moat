@@ -1,0 +1,87 @@
+# Threat model
+
+Moat lets a coding agent run unattended in a microVM. This document says what Moat protects, against whom, and which
+countermeasure answers which attack. It is the reference for design and for review: a change that weakens a
+countermeasure listed here is a security change.
+
+**Status:** design. None of the countermeasures is implemented yet. The [phases](concept.md#phases) say when each one
+comes, and each phase ends with a test that tries to get around it.
+
+## What Moat protects
+
+- **The developer's machine:** files outside the project, the home directory, shell configuration, Git hooks.
+- **Credentials:** API keys, Git tokens, SSH keys, whatever is in the environment or the keychain.
+- **Networks the machine can reach:** the LAN (router, NAS), the tailnet, Docker networks, the host's `localhost`,
+  cloud metadata endpoints.
+- **The contents of the workspace:** source code and data must not leave for a destination the policy does not allow.
+- **The developer's accounts** at registries, Git hosts and model providers: the agent must not publish, push or
+  spend in their name beyond what the policy allows.
+
+## The adversary
+
+The agent counts as hostile, even if the model is not. A prompt injection in a README, an issue, a dependency or a
+web page can steer it, and so can a malicious package it installs. The sandbox has to hold when the agent actively
+tries to break out.
+
+Inside the VM the adversary can do everything: run any code as root, send any packet on the VM's network interface,
+ask any DNS question, write any bytes to the vsock channel and put any content into the workspace that comes back.
+
+Trusted are the user, the host's operating system and the hypervisor. A second layer (the jailer, a user of its own
+per VM, seccomp) limits the damage if the hypervisor fails.
+
+## Boundaries
+
+Everything that crosses one of these boundaries is input from the adversary and is validated on the host side.
+
+| Boundary | What crosses it |
+|---|---|
+| VM to session process | packets on the network device, DNS queries, vsock messages (terminal, ports, files), disk images |
+| Session process to the internet | only connections the proxy opens itself, after the policy allowed them |
+| Result to the developer's repository | commits on a branch (mode `git`) or a diff (mode `copy`) |
+
+## Attacks and countermeasures
+
+| # | Attack | Example | Countermeasure |
+|---|---|---|---|
+| 1 | Leak data through an allowed domain | `npm publish`, creating a gist, an issue comment, an upload to PyPI | L7 rules per protocol: only reading methods and paths |
+| 2 | Leak through the model API | a prompt to an Anthropic or OpenAI account of the attacker | the proxy puts in the key; requests with another key are denied |
+| 3 | Leak through DNS | resolving `secret.attacker.tld` | the host's resolver answers only names from the policy and forwards nothing |
+| 4 | Get around the host list | domain fronting, shared CDN addresses, forged DNS answers | the proxy resolves names itself and compares SNI, the `Host` header and the policy after terminating TLS |
+| 5 | Reach internal systems | router, NAS, metadata endpoint, tailnet, Docker networks, the host's `localhost` | no routing out of the VM; the proxy refuses private, link-local and Tailscale ranges after resolving |
+| 6 | Steal credentials | API keys, Git tokens, SSH keys from `~` | no secrets in the VM, only placeholders; the home directory is not mounted |
+| 7 | Change the host | files outside the project, Git hooks, `.envrc` | the workspace is a copy; the result comes back as a branch or a patch, and nothing from it runs on the host |
+| 8 | Break out of the VM | a bug in the kernel or the VMM | hardware virtualization, the Firecracker jailer or the hypervisor's sandbox, a user of its own, seccomp |
+| 9 | Use up resources | mining, a fork bomb, filling the disk | cgroup limits, a disk quota, a bandwidth and byte budget per session |
+
+Every denial is written to the session log together with every connection and every DNS lookup, so that an attempt
+is visible afterwards.
+
+## Limits
+
+What Moat does not protect against, by design:
+
+- **The model provider sees what the agent sends.** That is the purpose of the connection.
+- **Packages the agent installs can be malicious.** They run only in the VM, under the same rules as the agent. A
+  package cache with a minimum age for new versions is a later extension (phase 4).
+- **The result needs review.** The branch or patch that comes back was written by the adversary. Moat does not run
+  anything from it on the host, but a person has to read it before merging, building or running it.
+- **Subscription mode gives up countermeasure 2.** With a Claude or ChatGPT subscription the user signs in inside the
+  VM and the proxy passes requests to the provider through without touching the credentials
+  ([why](concept.md#secrets)). The agent could then send data to another account at the same provider. The other
+  countermeasures apply. API keys keep the full protection.
+- **Pass-through hosts get only an SNI check.** For hosts with certificate pinning the proxy cannot terminate TLS, so
+  there are no path rules and no check of the `Host` header for them. Pass-through is off unless the policy names the
+  host, and it is marked in the log.
+- **An allowed channel is still a channel.** Rules, presets and byte budgets bound what can leave through a
+  destination the policy allows; they do not make it zero. A rule the user adds, or a connection they approve in
+  `ask` mode, is theirs to judge.
+- **Side channels** between the VM and the host (timing, CPU caches) are not addressed beyond what the hypervisor
+  does.
+- **A compromised host** is out of scope: Moat protects the host from the agent, not the agent's work from the host.
+
+## How it is checked
+
+Each countermeasure gets a test that plays the adversary: a script inside the VM that tries to get a file out through
+DNS, fronting, `npm publish`, a gist and a foreign API key, and fails. The suite gates every phase and runs in CI on
+a runner with KVM from the first public version on. A way around a countermeasure that the suite misses is a
+vulnerability: see [SECURITY.md](../SECURITY.md).

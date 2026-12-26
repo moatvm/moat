@@ -1,0 +1,13 @@
+# Build output
+/target/
+
+# Local config and secrets
+.env
+*.local
+# Your own instructions for Claude Code in this checkout
+CLAUDE.local.md
+
+# OS and editors
+.DS_Store
+.idea/
+.vscode/

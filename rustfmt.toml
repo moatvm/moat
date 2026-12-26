@@ -1,0 +1,2 @@
+# Defaults, except that code and comments may use the 120 columns the rest of the repository uses (.editorconfig).
+max_width = 120
