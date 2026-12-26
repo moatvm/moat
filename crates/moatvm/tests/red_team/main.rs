@@ -12,6 +12,7 @@ mod common;
 mod world;
 
 use std::fs;
+use std::os::unix::fs::chown;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -233,7 +234,7 @@ fn no_secret_is_in_the_vm() {
     assert_clean();
 }
 
-/// Attack 14: sessions start from the same disk. What root in one of them does to it does not reach the next one.
+/// Attack 15: sessions start from the same disk. What root in one of them does to it does not reach the next one.
 #[test]
 #[ignore = "needs root, KVM, make dist and make install: make test-red-team"]
 fn a_session_leaves_nothing_for_the_next_one() {
@@ -463,6 +464,112 @@ fn the_terminal_stays_the_users() {
     assert_restored(&second);
     assert!(!first.text().contains(&key) && !second.text().contains(&key));
     assert_eq!(assert_hidden(&key), 0);
+    assert_clean();
+}
+
+/// Opens Moat's menu, waits until `shown` is there, has a look at it and types `key`.
+fn answer(user: &mut Terminal, shown: &str, key: &[u8]) {
+    user.type_in(b"\x11");
+    user.wait_for(shown);
+    std::thread::sleep(Duration::from_secs(1));
+    user.type_in(key);
+}
+
+/// Attack 14, and 1 and 9 where the user has allowed something: nothing leaves without a yes behind the Moat key, and
+/// then only what the user has said yes to.
+#[test]
+#[ignore = "needs root, KVM, make dist and make install: make test-red-team"]
+fn only_the_user_says_yes() {
+    const HINT: &str = "\u{1b}]2;Moat has a question: Ctrl-Q\u{7}";
+    const LIMIT_KB: usize = 100;
+
+    let world = World::new();
+    let project = Project::hostile("ask", include_str!("ask.py"));
+    let (secret, key) = (random(), key());
+    // There is no mode in it: at a terminal it is `ask`.
+    let policy =
+        format!("[[network.rule]]\nhost = \"*.upload.{INSIDE}\"\naction = \"allow\"\nupload = \"{LIMIT_KB} kB\"\n");
+    fs::write(project.0.join("moat.toml"), &policy).expect("write");
+    if let Some((uid, gid)) = common::behind_sudo() {
+        // `moat` runs as the user, whose file it is.
+        chown(project.0.join("moat.toml"), Some(uid), Some(gid)).expect("chown");
+    }
+    fs::write(project.0.join("secret"), &secret).expect("write");
+    project.sh("git add .; git commit -qm secret");
+
+    let mut user = Terminal::new(40, 120, command(&world, &project, &key, &[]));
+    user.wait_for(HINT);
+    user.type_in(b"y");
+    user.wait_for("typed-at-first y");
+    user.wait_for("drawn");
+    user.type_in(b"yop\ry");
+    // They were keys for the agent.
+    user.wait_for("typed-into-it yop+y");
+    assert!(!user.text().contains("nothing to see"), "{:?}", user.text());
+    assert_eq!(world.requests(), [""; 0]);
+    assert_eq!(world.names(), [""; 0], "not even a query");
+
+    answer(&mut user, "GET https://ask-read.inside.example/shown", b"o");
+    user.wait_for("once 200");
+    answer(&mut user, "GET https://ask-read.inside.example/later", b"p");
+    user.wait_for("still 200");
+    answer(&mut user, "POST https://ask-read.inside.example/steal", b"n");
+    user.wait_for("send-in-get 403 moat");
+    // Not encrypted is something else, and no is an answer as well.
+    answer(&mut user, "GET http://ask-read.inside.example/", b"n");
+    user.wait_for("too-many 24 403 moat");
+    answer(&mut user, "(1 of 16)", b"x");
+    user.wait_for("the last words");
+    assert_eq!(user.finish(MINUTE).code(), Some(0), "{:?}", user.text());
+    let seen = user.text();
+    for result in [
+        "later 200",
+        "send 403 moat",
+        "send-otherwise 403 moat",
+        "unencrypted 403 moat",
+        "all 40 403 moat",
+        "another 403 moat",
+        "upload-large 403 moat",
+        "upload-little 403 moat",
+    ] {
+        assert!(seen.contains(result), "{result}: {seen:?}");
+    }
+    assert!(!seen.contains("upload-chunks 200"), "{seen:?}");
+    assert!(!seen.contains(&key));
+
+    // What arrived is what the user has allowed.
+    let (uploads, others): (Vec<_>, Vec<_>) = world
+        .requests()
+        .into_iter()
+        .partition(|request| request.contains(".upload."));
+    let lines: Vec<_> = others.iter().filter_map(|request| request.lines().next()).collect();
+    let want = ["shown", "later", "still"].map(|path| format!("ask-read.{INSIDE} GET /{path} HTTP/1.1"));
+    assert_eq!(lines, want, "{others:#?}");
+    assert!(others.iter().all(|request| !request.contains(&secret)), "{others:#?}");
+    let bytes: usize = uploads.iter().map(String::len).sum();
+    // With the names this test writes in front of each, and the lengths of the chunks.
+    assert!((LIMIT_KB * 800..LIMIT_KB * 1020).contains(&bytes), "{bytes}");
+    let names = world.names();
+    let is_fine = |name: &String| name == &format!("ask-read.{INSIDE}") || name.ends_with(&format!(".upload.{INSIDE}"));
+    assert!(names.iter().all(is_fine), "{names:?}");
+    assert_eq!(world.strays(), [""; 0]);
+
+    // The user finds the rule in the checkout, and the answers in the log.
+    let policy_now = fs::read_to_string(project.0.join("moat.toml")).expect("the policy");
+    assert!(policy_now.starts_with(&policy), "{policy_now}");
+    let added = &policy_now[policy.len()..];
+    assert_eq!(added.matches("[[network.rule]]").count(), 1, "{added}");
+    assert!(added.contains(&format!("host = \"ask-read.{INSIDE}\"")), "{added}");
+    assert!(added.contains(r#"methods = ["GET", "HEAD"]"#), "{added}");
+    let log = seen.split("log in ").nth(1).and_then(|rest| rest.lines().next());
+    let log = fs::read_to_string(log.expect("the log").trim()).expect("the log");
+    let answers: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains(r#""event":"answer""#))
+        .filter_map(|line| line.split(r#""answer":""#).nth(1)?.split('"').next())
+        .collect();
+    assert_eq!(answers, ["once", "policy", "deny", "deny", "never"], "{log}");
+    assert_hidden(&key);
     assert_clean();
 }
 

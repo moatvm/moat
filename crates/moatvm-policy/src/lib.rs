@@ -6,13 +6,17 @@ mod file;
 mod host;
 mod path;
 mod preset;
+mod remember;
 mod request;
+mod upload;
 
 pub use file::Error;
 pub use host::{HostName, HostPattern};
 pub use path::PathPattern;
 pub use preset::Preset;
+pub use remember::with_rule;
 pub use request::{Request, RequestPath};
+pub use upload::{Limit, Size, Uploads};
 
 use std::fmt;
 
@@ -47,6 +51,8 @@ pub struct Rule {
     /// Whether an `allow` also holds for unencrypted HTTP. The other actions always do.
     pub http: bool,
     pub action: Action,
+    /// How much may leave because of this rule in a session, if not the default.
+    pub upload: Option<Limit>,
 }
 
 impl Rule {
@@ -82,6 +88,19 @@ pub struct Grant {
     pub respell_path: bool,
 }
 
+impl Grant {
+    /// For what the user has allowed: the request goes as it is.
+    pub const fn as_sent(by: Source) -> Self {
+        Self {
+            by,
+            credentials: Credentials::Untouched,
+            body: Body::Any,
+            headers: &[],
+            respell_path: false,
+        }
+    }
+}
+
 /// What to do with credentials in the headers of an allowed request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Credentials {
@@ -104,7 +123,7 @@ pub enum Body {
 }
 
 /// What decided about a request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
     /// The user's rule with this index.
     Rule(usize),
@@ -131,38 +150,30 @@ pub struct Policy {
     /// The user's rules, in the order of the file. The first one that matches decides, before any preset.
     pub rules: Vec<Rule>,
     pub presets: Vec<Preset>,
+    pub uploads: Uploads,
 }
 
 impl Policy {
     /// Decides about a request: the first rule that matches, then the presets together, then the mode.
     pub fn decide(&self, request: &Request<'_>) -> Decision {
-        let allow = |by, (credentials, body)| {
-            let (headers, respell_path) = match by {
-                Source::Preset(preset) => (preset.headers(), preset.respells_path()),
-                Source::Rule(_) | Source::Mode => (&[][..], false),
-            };
-            Decision::Allow(Grant {
-                by,
-                credentials,
-                body,
-                headers,
-                respell_path,
-            })
-        };
-        const AS_SENT: (Credentials, Body) = (Credentials::Untouched, Body::Any);
-
         if let Some(index) = self.rules.iter().position(|rule| rule.matches(request)) {
             let by = Source::Rule(index);
             return match self.rules[index].action {
-                Action::Allow => allow(by, AS_SENT),
+                Action::Allow => Decision::Allow(Grant::as_sent(by)),
                 Action::Ask => Decision::Ask(by),
                 Action::Deny => Decision::Deny(by),
             };
         }
         let mut covered_by = None;
         for &preset in &self.presets {
-            if let Some(terms) = preset.allows(request) {
-                return allow(Source::Preset(preset), terms);
+            if let Some((credentials, body)) = preset.allows(request) {
+                return Decision::Allow(Grant {
+                    by: Source::Preset(preset),
+                    credentials,
+                    body,
+                    headers: preset.headers(),
+                    respell_path: preset.respells_path(),
+                });
             }
             if preset.covers(request) {
                 covered_by.get_or_insert(preset);
@@ -172,7 +183,7 @@ impl Policy {
             (Some(preset), _) => Decision::Deny(Source::Preset(preset)),
             (None, Mode::Deny) => Decision::Deny(Source::Mode),
             (None, Mode::Ask) => Decision::Ask(Source::Mode),
-            (None, Mode::Allow) => allow(Source::Mode, AS_SENT),
+            (None, Mode::Allow) => Decision::Allow(Grant::as_sent(Source::Mode)),
         }
     }
 
@@ -338,6 +349,7 @@ mod tests {
                 mode,
                 rules: Vec::new(),
                 presets: Vec::clone(&presets),
+                uploads: Uploads::default(),
             };
             for (method, host, path) in [
                 ("PUT", "registry.npmjs.org", "/a"),

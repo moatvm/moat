@@ -49,7 +49,11 @@ fn row(name: &str, info: Result<Info, Error>) -> Row {
         Ok(info) => [
             name.to_owned(),
             info.agent,
-            info.state.to_string(),
+            match info.questions {
+                0 => info.state.to_string(),
+                1 => format!("{}, 1 question", info.state),
+                more => format!("{}, {more} questions", info.state),
+            },
             duration(info.seconds),
             printable(&info.repository.to_string_lossy()),
         ],

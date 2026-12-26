@@ -9,9 +9,10 @@ countermeasure listed here is a security change.
 (attack 6), the workspace as a clone and the result as a branch (attack 7), the VM ([vm.md](vm.md)) with its part of the
 countermeasures to attacks 5, 8 and 9: no route out, the jail, and limits on CPU, memory, disk and bandwidth, and the
 host's side of the [guest protocol](proto.md) and of the [terminal](run.md#terminal) (attacks 10 and 11), the
-[socket](attach.md) of a session (attack 12), a [small service](vmd.md) as the only part with root (attack 13), and a
-shared disk that no session can write to (attack 14). Byte budgets are missing. The [phases](concept.md#phases) say when
-each countermeasure comes, and each phase ends with a test that tries to get around it.
+[socket](attach.md) of a session (attack 12), a [small service](vmd.md) as the only part with root (attack 13),
+[upload limits](ask.md#upload-limits) (attacks 1 and 9), [questions](ask.md) to the user (attack 14), and a shared disk
+that no session can write to (attack 15). The [phases](concept.md#phases) say when each countermeasure comes, and each
+phase ends with a test that tries to get around it.
 
 ## What Moat protects
 
@@ -54,7 +55,7 @@ Everything that crosses one of these boundaries is input from the adversary and 
 
 | # | Attack | Example | Countermeasure |
 |---|---|---|---|
-| 1 | Leak data through an allowed domain | `npm publish`, creating a gist, an issue comment, an upload to PyPI | L7 rules per protocol: only reading methods and paths, no body, no foreign credentials ([presets](policy.md#presets)) |
+| 1 | Leak data through an allowed domain | `npm publish`, creating a gist, an issue comment, an upload to PyPI | L7 rules per protocol: only reading methods and paths, no body, no foreign credentials ([presets](policy.md#presets)); an optional [upload limit](ask.md#upload-limits) for whatever is allowed |
 | 2 | Leak through the model API | a prompt to an Anthropic or OpenAI account of the attacker; an image by URL, an MCP server or a hosted tool, with which the provider contacts the attacker's server | the proxy puts in the key; requests with another key are denied, and so are requests that make the provider's servers contact another server ([how](proxy.md#what-a-preset-can-demand)). Go's module mirror, which would do the same for a module it does not know, is told [not to](policy.md#services-that-pass-something-on) |
 | 3 | Leak through DNS | resolving `secret.attacker.tld` | the host's [resolver](dns.md) answers only names from the policy and forwards nothing |
 | 4 | Get around the host list | domain fronting, shared CDN addresses, forged DNS answers | the proxy resolves names itself and compares SNI, the `Host` header and the policy after terminating TLS |
@@ -62,12 +63,13 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | 6 | Steal credentials | API keys, Git tokens, SSH keys from `~` | no secrets in the VM, only placeholders; the home directory is not mounted |
 | 7 | Change the host | files outside the project, Git hooks, `.envrc`, a crafted Git object | the workspace is a copy; the result comes back as a branch or a patch, goes through a [quarantine and Git's checks](run.md#workspace), and nothing from it runs on the host |
 | 8 | Break out of the VM | a bug in the kernel or the VMM | hardware virtualization, the Firecracker jailer or the hypervisor's sandbox, a user of its own, seccomp |
-| 9 | Use up resources | mining, a fork bomb, filling the disk | cgroup limits, a disk image of fixed size, a bandwidth and byte budget per session |
+| 9 | Use up resources | mining, a fork bomb, filling the disk | cgroup limits, a disk image of fixed size, a limit on bandwidth, an optional [upload limit](ask.md#upload-limits) for each rule and preset |
 | 10 | Attack the session process over vsock | oversized or malformed messages, replies that never come, escape sequences in an error message | the host opens every connection and offers the guest none; frames, waiting times and collected output are bounded ([proto.md](proto.md#what-the-host-may-rely-on)) |
 | 11 | Drive the user's terminal | escape sequences in the agent's output that set the clipboard, type into the shell, print or leave the terminal in a state of their own; a guest that never ends | output to a terminal goes through a [filter](run.md#terminal) that lets only drawing through, and modes only if the reset at the end undoes them; after SIGTERM the host waits a limited time; what a terminal is shown [when the user comes back](attach.md#the-screen) has passed the same filter |
 | 12 | Get at the session of another user | a program of another user on the host connects to the socket of a session, or puts one in its place | the socket is in a directory that only the user can enter, and the kernel says who connects; the session process takes [no path, command or environment](attach.md#the-socket) from there |
 | 13 | Become root on the host | somebody has taken over the session process through a bug in a parser, or a program of the user talks to the service that makes the VMs | the session process has only the user's rights; [`moat-vmd`](vmd.md#attacks) takes numbers within limits and an open file, no path, command or bytes of a guest, runs only what is root's, and is in a sandbox of systemd's |
-| 14 | Leave something for the next session | root in the VM changes the agent's program on the disk that other sessions start from | that disk is [read-only](vm.md#disks) for the guest, for Firecracker and for the VM's user, and each user has copies of their own; what a session writes is on a disk that is gone with the VM |
+| 14 | Get a yes the user did not mean | a drawn copy of Moat's menu, a question that comes up while the user types, a request that is swapped before the answer, so many questions that the user gives in | an answer counts only [behind the Moat key](ask.md#against-a-hostile-agent), after all of the question has been on the screen for a moment (a terminal that is too small takes no yes), and for the request it was shown with; one question per destination, few at a time, and one key that ends them; nothing leaves before the answer, no DNS query either |
+| 15 | Leave something for the next session | root in the VM changes the agent's program on the disk that other sessions start from | that disk is [read-only](vm.md#disks) for the guest, for Firecracker and for the VM's user, and each user has copies of their own; what a session writes is on a disk that is gone with the VM |
 
 Every denial is written to the session log together with every connection and every DNS lookup, so that an attempt
 is visible afterwards.
@@ -114,9 +116,10 @@ What Moat does not protect against, by design:
 - **Pass-through hosts get only an SNI check.** For hosts with certificate pinning the proxy cannot terminate TLS, so
   there are no path rules and no check of the `Host` header for them. Pass-through is off unless the policy names the
   host, and it is marked in the log.
-- **An allowed channel is still a channel.** Rules, presets and byte budgets bound what can leave through a
-  destination the policy allows; they do not make it zero. A rule the user adds, or a connection they approve in
-  `ask` mode, is theirs to judge.
+- **An allowed channel is still a channel.** Rules, presets and upload limits bound what can leave through a
+  destination the policy allows; they do not make it zero. There are no upload limits unless the user sets them, and a
+  `default` one does not hold for the presets of model APIs, which need one by their name. A rule the user adds, or a
+  connection they approve in `ask` mode, is theirs to judge.
 - **Side channels** between the VM and the host (timing, CPU caches) are not addressed beyond what the hypervisor
   does.
 - **A compromised host** is out of scope: Moat protects the host from the agent, not the agent's work from the host.

@@ -110,6 +110,7 @@ impl Provider {
                 path: Some(PathPattern::parse("/openai/codex/main/announcement_tip.toml")?),
                 http: false,
                 action: Action::Deny,
+                upload: None,
             }),
         }
     }
@@ -359,6 +360,15 @@ pub fn policy(
             policy.presets.push(preset);
         }
     }
+    // The limit the file has for one way to a provider holds for the other one as well, if that has none.
+    for index in 0..policy.uploads.presets.len() {
+        let used = policy.uploads.presets[index].0.excludes();
+        if let Some(used) = used.filter(|used| policy.presets.contains(used))
+            && !policy.uploads.presets.iter().any(|(preset, _)| *preset == used)
+        {
+            policy.uploads.presets[index].0 = used;
+        }
+    }
     // After the rules of the file, so that a `deny` there stays one.
     policy.rules.extend(allowed.iter().map(|host| Rule {
         host: host.clone(),
@@ -366,6 +376,7 @@ pub fn policy(
         path: None,
         http: false,
         action: Action::Allow,
+        upload: None,
     }));
     policy.rules.extend(model.and_then(|(provider, _)| provider.unwanted()));
     let is_open = |host: &&str| policy.presets.iter().any(|preset| preset.hosts().contains(host));
@@ -382,12 +393,15 @@ pub fn policy(
         path: None,
         http: false,
         action: Action::Deny,
+        upload: None,
     }));
     Ok(policy)
 }
 
 #[cfg(test)]
 mod tests {
+    use moatvm_policy::{Limit, Source};
+
     use super::*;
 
     const PLACEHOLDER: &str = "moat-placeholder-anthropic";
@@ -530,6 +544,32 @@ mod tests {
         for (file, more, model, want) in cases {
             let got = policy(file, &more, &[], Mode::Deny, model).expect("policy");
             assert_eq!(got.presets, want, "{file:?} {more:?}");
+        }
+        // A limit for the other way to a provider holds, unless there is one for this way.
+        for (limits, model, used, want) in [
+            (
+                "anthropic = \"1 MB\"",
+                (Claude, &subscription),
+                AnthropicSubscription,
+                Limit::Bytes(1_000_000),
+            ),
+            (
+                "anthropic = \"1 MB\"\n\"anthropic:subscription\" = \"2 MB\"",
+                (Claude, &subscription),
+                AnthropicSubscription,
+                Limit::Bytes(2_000_000),
+            ),
+            (
+                "\"openai:subscription\" = \"1 MB\"",
+                (Provider::OpenAi, &key),
+                OpenAi,
+                Limit::Bytes(1_000_000),
+            ),
+            ("anthropic = \"1 MB\"", (Provider::OpenAi, &key), OpenAi, Limit::None),
+        ] {
+            let file = format!("[network.upload]\n{limits}");
+            let policy = policy(Some(&file), &[], &[], Mode::Deny, Some(model)).expect("policy");
+            assert_eq!(policy.upload(Source::Preset(used)), want, "{limits}");
         }
         assert!(Claude.wants_subscription(Some(both), &[]));
         assert!(!Provider::OpenAi.wants_subscription(Some(both), &[]));

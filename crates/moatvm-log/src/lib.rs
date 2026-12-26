@@ -90,6 +90,16 @@ pub enum Event<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<&'a str>,
     },
+    /// The proxy asks the user about something the policy does not decide.
+    Question {
+        /// Counts the questions of a session. The [`Event::Answer`] has the same.
+        id: u64,
+        asks: Asked,
+        /// `None` if it is about an upload limit, which can hold for several.
+        host: Option<&'a str>,
+    },
+    /// The user has answered.
+    Answer { id: u64, answer: Answer },
     /// The firewall stopped a packet of the guest. Only some of many are recorded, see [`Event::Firewall`].
     Packet {
         reason: PacketReason,
@@ -110,6 +120,34 @@ pub enum Event<'a> {
 pub enum Decision {
     Allow,
     Deny,
+}
+
+/// What the agent wants to do when the user is asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Asked {
+    /// Read from a host.
+    Read,
+    /// Send something to a host.
+    Send,
+    /// Send more than the limit.
+    Upload,
+}
+
+/// What the user says to a question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    /// Yes, for one request.
+    Once,
+    /// Yes, for the session.
+    Session,
+    /// Yes, and the policy gets a rule.
+    Policy,
+    /// No, for the session.
+    Deny,
+    /// No, and no more questions.
+    Never,
 }
 
 /// Why the firewall stopped a packet.

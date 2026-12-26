@@ -132,8 +132,8 @@ policy proxy on the host. It is the only way out and the only place where policy
    and expires with the session. It checks that SNI and `Host` agree (against domain fronting), applies the L7 rules
    and opens its own, fully verified TLS connection to the destination. For hosts with certificate pinning there is a
    pass-through mode that checks only at the SNI level; it can then apply no path rules and inject no keys.
-5. **Budgets.** Per session and destination a limit for uploaded bytes (for example 10 MB to registries that should
-   only be read). Whoever wants to push out large amounts stands out, also over allowed channels.
+5. **Budgets.** If the policy sets one, a limit per session for uploaded bytes (for example 10 MB to registries that
+   should only be read). Whoever wants to push out large amounts then stands out, also over allowed channels.
 
 ### Policy
 
