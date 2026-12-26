@@ -5,64 +5,27 @@
 
 #![cfg(target_os = "linux")]
 
-use std::fs::{self, File};
-use std::io::{Read, Write};
-use std::os::fd::AsFd;
+mod common;
+
+use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use moatvm_policy::{Mode, Preset};
 use moatvm_session::agent::{self, Access, Agent};
-use moatvm_session::{Machine, Outcome, Repository, Server, Session, Spec, User};
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
-use rustix::termios::{Winsize, tcsetwinsize};
+use moatvm_session::{Outcome, Repository, Server, Session, Spec, User};
+
+use common::{Project, Terminal, assert_clean, assert_hidden, from_env, machine, moat};
 
 /// It looks like a key, but Anthropic does not know it.
 const KEY: &str = "sk-ant-api03-this-is-not-a-real-key";
-
-fn from_env(name: &str) -> PathBuf {
-    std::env::var_os(name)
-        .unwrap_or_else(|| panic!("{name} is set by make test-session"))
-        .into()
-}
-
-fn machine() -> Machine {
-    Machine {
-        state: from_env("MOAT_STATE_DIR"),
-        parts: from_env("MOAT_LIB_DIR"),
-    }
-}
-
-/// A repository of the user who called `make`, with one commit.
-struct Project(PathBuf);
+const MINUTE: Duration = Duration::from_secs(60);
 
 impl Project {
-    fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("moat-session-{name}-{}", std::process::id()));
-        let user = User::current().expect("user");
-        user.private_dir(&dir).expect("a directory for the repository");
-        let project = Self(dir);
-        project.sh(
-            r#"git init -q -b main; git config user.name Jane; git config user.email jane@example.com
-            echo hello >README; git add .; git commit -qm start"#,
-        );
-        project
-    }
-
-    /// Runs a shell script as the user.
-    fn sh(&self, script: &str) -> String {
-        let mut command = User::current().expect("user").command("sh");
-        let output = command.args(["-ec", script]).current_dir(&self.0).output().expect("sh");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{script}: {stderr}");
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
-    }
-
     /// A session that runs a shell script in place of Claude Code, with everything else as it is for Claude Code.
     fn session(&self, script: &str) -> Session {
         let access = Access::ApiKey(KEY.to_owned());
@@ -84,26 +47,6 @@ impl Project {
         let branch = &outcome.result.as_ref().expect("a result").branch;
         self.sh(&format!("git show {branch}:{file}"))
     }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// Nothing of any session is left, except for logs.
-fn assert_clean() {
-    let state = machine().state;
-    let work: Vec<_> = fs::read_dir(state.join("work"))
-        .expect("work")
-        .map(|entry| entry.expect("entry").file_name())
-        .filter(|name| name != ".lock")
-        .collect();
-    assert!(work.is_empty(), "{work:?}");
-    assert_eq!(fs::read_dir(state.join("run")).expect("run").count(), 0);
-    let jails = fs::read_dir(state.join("vms/jail/firecracker")).expect("jails").count();
-    assert_eq!(jails, 0);
 }
 
 /// Sends SIGTERM to this process after a while and returns when that was.
@@ -313,64 +256,6 @@ fn claude_code_reaches_the_api() {
     assert_clean();
 }
 
-/// A terminal with a person at it.
-struct Terminal {
-    screen: File,
-    program: Child,
-    seen: String,
-}
-
-impl Terminal {
-    fn new(rows: u16, cols: u16, mut command: Command) -> Self {
-        let screen = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC).expect("openpt");
-        grantpt(&screen).expect("grantpt");
-        unlockpt(&screen).expect("unlockpt");
-        let name = ptsname(&screen, Vec::new()).expect("ptsname");
-        let name = name.into_string().expect("name");
-        let end = || File::options().read(true).write(true).open(&name).expect("open");
-        let size = Winsize {
-            ws_row: rows,
-            ws_col: cols,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        tcsetwinsize(&screen, size).expect("size");
-        let program = command.stdin(end()).stdout(end()).stderr(end()).spawn().expect("start");
-        Self {
-            screen: screen.into(),
-            program,
-            seen: String::new(),
-        }
-    }
-
-    fn type_in(&mut self, keys: &[u8]) {
-        self.screen.write_all(keys).expect("type");
-    }
-
-    fn wait_for(&mut self, text: &str) {
-        let until = Instant::now() + Duration::from_secs(90);
-        while !self.seen.contains(text) {
-            assert!(Instant::now() < until, "waiting for {text:?}: {:?}", self.seen);
-            let pause = Timespec {
-                tv_sec: 0,
-                tv_nsec: 100_000_000,
-            };
-            if poll(&mut [PollFd::new(&self.screen.as_fd(), PollFlags::IN)], Some(&pause)).expect("poll") > 0 {
-                let mut buf = [0; 4096];
-                let n = self.screen.read(&mut buf).expect("read");
-                self.seen += &String::from_utf8_lossy(&buf[..n]);
-            }
-        }
-    }
-}
-
-/// Runs `moat` as the user, without root.
-fn moat(args: &[&str]) -> Output {
-    let mut command = User::current().expect("user").command(from_env("MOAT"));
-    let command = command.args(args).env("MOAT_STATE_DIR", from_env("MOAT_STATE_DIR"));
-    command.output().expect("moat")
-}
-
 /// Claude Code goes on when the terminal it was started in is closed. After that everything goes without root.
 #[test]
 #[ignore = "needs root, KVM and make dist: make test-session"]
@@ -388,13 +273,14 @@ fn claude_code_is_left_and_shown_again() {
     first.wait_for("leave: the agent goes on");
     first.type_in(b"d");
     first.wait_for("Come back with: moat attach");
-    assert!(first.program.wait().expect("wait").success());
+    assert!(first.finish(MINUTE).success());
     drop(first);
 
     let text = |output: &Output| {
         let out = [output.stdout.as_slice(), output.stderr.as_slice()].concat();
         String::from_utf8_lossy(&out).into_owned()
     };
+    assert_eq!(assert_hidden(KEY), 1);
     let list = moat(&["ls"]);
     assert!(text(&list).contains("detached"), "{list:?}");
     assert!(text(&list).contains(&project.0.display().to_string()), "{list:?}");
@@ -428,7 +314,9 @@ fn claude_code_is_left_and_shown_again() {
         "{stopped:?}"
     );
     second.wait_for("2 commits on the branch");
-    second.program.wait().expect("wait");
+    second.finish(MINUTE);
+    assert!(!second.text().contains(KEY));
+    assert_eq!(assert_hidden(KEY), 0);
 
     // Whoever comes too late still gets to know it.
     let late = moat(&["attach", &branch]);

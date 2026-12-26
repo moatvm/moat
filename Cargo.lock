@@ -590,8 +590,12 @@ dependencies = [
  "moatvm-policy",
  "moatvm-rootfs",
  "moatvm-session",
+ "rcgen",
  "rustix",
+ "rustls",
  "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

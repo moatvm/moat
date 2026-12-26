@@ -105,7 +105,8 @@ What Moat does not protect against, by design:
 
 ## How it is checked
 
-Each countermeasure gets a test that plays the adversary: a script inside the VM that tries to get a file out through
-DNS, fronting, `npm publish`, a gist and a foreign API key, and fails. The suite gates every phase and runs in CI on
-a runner with KVM from the first public version on. A way around a countermeasure that the suite misses is a
-vulnerability: see [SECURITY.md](../SECURITY.md).
+Each countermeasure gets a test that plays the adversary. The [red-team suite](red-team.md) does so in a whole session:
+as root in the VM it tries to get data out, to get in and to harm the host, and the tests count what arrives outside of
+the VM instead of believing the attacker. Its table says which test is for which attack. The suite gates every phase and
+runs in CI on a runner with KVM from the first public version on; until then, `make test-red-team` runs it by hand. A
+way around a countermeasure that the suite misses is a vulnerability: see [SECURITY.md](../SECURITY.md).

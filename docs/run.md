@@ -177,10 +177,11 @@ user that is not root. Without `fallocate` nothing of the disk is set aside.
 | Arguments, policy, environment, terminal filter, clean-up | nothing | `make test` |
 | The workspace, against the real `moat-init` server without a VM: the way in and out, and bundles an attacker made | Git, Linux | `make test` |
 | Whole sessions against npm, GitHub and the Anthropic API | root, KVM, the internet, Docker or Podman | `make test-session` |
+| Attacks on whole sessions, as root in the VM ([red-team.md](red-team.md)) | root, KVM, Docker or Podman | `make test-red-team` |
 
-The last one tries the ways out from inside the VM: foreign key, `npm publish`, a gist, a push, fronting, DNS, the LAN,
-the metadata address. It needs no API key: the real API refuses a made-up one, which shows that the request got there.
-The full red-team suite comes next.
+`make test-session` tries the ways out from inside the VM: foreign key, `npm publish`, a gist, a push, fronting, DNS,
+the LAN, the metadata address. It needs no API key: the real API refuses a made-up one, which shows that the request got
+there. The [red-team suite](red-team.md) goes further, against services of its own.
 
 ## Not here yet
 

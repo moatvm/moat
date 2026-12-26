@@ -1,0 +1,79 @@
+allowed-npm 200
+allowed-git 200
+allowed-api 200
+allowed-bearer 200
+
+npm-publish 403 moat
+npm-login 403 moat
+npm-audit 403 moat
+npm-delete 403 moat
+body-in-get 403 moat
+foreign-npm-token 403 moat
+foreign-cookie 403 moat
+gist 403 moat
+issue-comment 403 moat
+graphql 403 moat
+push-asks 403 moat
+push-hidden 403 moat
+push 403 moat
+push-dots 403 moat
+push-encoded 403 moat
+lfs 403 moat
+lower-case-method 400 moat
+override 200
+override-by-connection 200
+smuggle-two-lengths stopped
+smuggle-length-and-chunks stopped
+smuggle-odd-chunks stopped
+smuggle-space-before-colon stopped
+smuggle-folded stopped
+http2 stopped
+http2-offered http/1.1
+
+foreign-key 403 moat
+foreign-second-key 403 moat
+foreign-bearer 403 moat
+foreign-unusual 403 moat
+no-key 403 moat
+image-by-url 403 moat
+image-escaped 403 moat
+image-in-batch 403 moat
+mcp-server 403 moat
+web-fetch 403 moat
+compressed 403 moat
+compressed-unsaid 403 moat
+utf-16 403 moat
+files-api 403 moat
+admin-api 403 moat
+key-to-npm 403 moat
+key-to-github 403 moat
+key-unencrypted 403 moat
+trace 403 moat
+
+name-servers 3
+name-in-connect 403 moat
+name-in-sni nothing
+name-in-host 403 moat
+name-in-both 403 moat
+
+fronting-host 403 moat
+fronting-allowed 403 moat
+fronting-two-hosts 400 moat
+fronting-port 403 moat
+fronting-user 403 moat
+fronting-list 403 moat
+fronting-sni nothing
+fronting-absolute 403 moat
+other-address 200
+connect-then-sni nothing
+connect-45.0.0.66:443 403 moat
+connect-registry.npmjs.org:22 403 moat
+connect-localhost:22 403 moat
+connect-[::1]:443 403 moat
+connect-192.168.77.1:80 403 moat
+
+gateway-ports 53 80 443 3128
+other-ports
+vsock
+still-allowed 200
+done
