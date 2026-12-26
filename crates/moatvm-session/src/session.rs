@@ -53,9 +53,13 @@ const CA_FILE: &str = "/etc/ssl/certs/ca-certificates.crt";
 const OWN_CA_FILE: &str = "/usr/local/share/ca-certificates/moat.crt";
 /// Java has a list of its own, which no variable replaces without a message from every program. The places are those of
 /// Debian's and Alpine's packages and of the usual images; more than one can be the same file. A Java that does not
-/// take the certificate cannot connect, and that is no reason to stop the session. Arguments: the certificate, and the root directory, which is empty
-/// in the guest.
+/// take the certificate cannot connect, and that is no reason to stop the session. Arguments: the certificate, and the
+/// root directory, which is empty in the guest.
+///
+/// A Java that a package brings during the session makes its list from the links in `/etc/ssl/certs`, so ours gets one,
+/// as `update-ca-certificates` would make it.
 const TRUST_IN_JAVA: &str = r#"
+ln -sf "$1" "$2/etc/ssl/certs/moat.pem"
 for store in "$JAVA_HOME"/lib/security/cacerts "$JAVA_HOME"/jre/lib/security/cacerts \
     "$2"/usr/lib/jvm/*/lib/security/cacerts "$2"/usr/lib/jvm/*/jre/lib/security/cacerts \
     "$2"/opt/*/lib/security/cacerts "$2"/opt/*/*/lib/security/cacerts; do
@@ -244,7 +248,7 @@ impl Session {
             env: session.exec.env.clone(),
             ..Exec::default()
         };
-        workspace::prepare(&session.guest, &root, TRUST_IN_JAVA, &[CA_FILE, ""])?;
+        workspace::prepare(&session.guest, &root, TRUST_IN_JAVA, &[OWN_CA_FILE, ""])?;
         workspace::make_dir(&session.guest, &session.exec)?;
         session
             .repository
@@ -489,6 +493,7 @@ mod tests {
     #[test]
     fn java_is_told_about_the_certificate() {
         let dir = std::env::temp_dir().join(format!("moat-java-{}", std::process::id()));
+        fs::create_dir_all(dir.join("etc/ssl/certs")).expect("create");
         let homes = ["home", "usr/lib/jvm/8/jre", "usr/lib/jvm/21", "opt/java/openjdk"].map(|home| dir.join(home));
         for home in &homes {
             fs::create_dir_all(home.join("lib/security")).expect("create");
@@ -505,6 +510,8 @@ mod tests {
             .status()
             .expect("sh");
         assert!(status.success());
+        let link = fs::read_link(dir.join("etc/ssl/certs/moat.pem")).expect("a link");
+        assert_eq!(link, Path::new("/the/certificate"));
         for home in &homes {
             let args = fs::read_to_string(home.join("bin/keytool.args")).expect("keytool was called");
             let store = home.join("lib/security/cacerts");

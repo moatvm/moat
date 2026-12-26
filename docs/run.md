@@ -96,7 +96,8 @@ The environment of the image, and:
   the VM needs, since every connection ends at the proxy. Tools that bring their own list are pointed at the file:
   `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CARGO_HTTP_CAINFO` and so on. Java knows no such variable, so its
   `keytool` adds the certificate to the list of every Java in the image. The certificate is also in
-  `/usr/local/share/ca-certificates`, where `update-ca-certificates` finds it when a package is installed.
+  `/usr/local/share/ca-certificates`, with a link in `/etc/ssl/certs`, where `update-ca-certificates` and the Java of
+  Debian and Ubuntu find it when they are installed or updated during the session.
 - **Proxy:** `HTTPS_PROXY` and `HTTP_PROXY`. Connections end at the proxy without them as well, but with them a tool
   gets told why a host is denied instead of "unknown host".
 - **Claude Code:** `CLAUDE_CODE_GZIP_REQUEST_BODIES=0`, because the proxy has to read a body to check it;
