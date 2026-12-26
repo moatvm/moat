@@ -54,10 +54,10 @@ impl Filter {
         if std::mem::take(&mut self.alternate) {
             out.extend_from_slice(b"\x1b[?1049l");
         }
-        // Margins (setting them moves the cursor), then keys, mouse, focus, paste and synchronized output, then colors,
-        // the character set and the cursor. The first one is a soft reset, which not every terminal knows.
+        // A soft reset, which not every terminal knows. Margins and origin mode: they move the cursor, so it is saved
+        // around them. Then keys, mouse, focus, paste and synchronized output, colors, the character set, the cursor.
         out.extend_from_slice(
-            b"\x1b[!p\x1b7\x1b[r\x1b8\x1b[2l\x1b[4l\x1b[20l\x1b[?1l\x1b[?5l\x1b[?6l\x1b[?7h\x1b>\x1b[<99u\x1b[=0u\x1b[>4m\
+            b"\x1b[!p\x1b7\x1b[r\x1b[?6l\x1b8\x1b[2l\x1b[4l\x1b[20l\x1b[?1l\x1b[?5l\x1b[?7h\x1b>\x1b[<99u\x1b[=0u\x1b[>4m\
               \x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1016l\x1b[?1004l\
               \x1b[?2004l\x1b[?2026l\x1b[?2031l\x1b[?9001l\x1b[0m\x1b(B\x0f\x1b[?25h",
         );
@@ -323,6 +323,19 @@ mod tests {
             out.clear();
             filter.reset(&mut out);
             assert_eq!(out.starts_with(b"\x1b[?1049l"), left, "{input:?}");
+        }
+    }
+
+    /// Setting margins and origin mode puts the cursor into the corner, where the shell would write over old lines.
+    #[test]
+    fn a_reset_keeps_the_cursor_where_it_is() {
+        let mut out = Vec::new();
+        Filter::default().reset(&mut out);
+        let out = String::from_utf8(out).expect("text");
+        let (before, rest) = out.split_once("\x1b7").expect("save");
+        let (_, after) = rest.split_once("\x1b8").expect("restore");
+        for moves in ["\x1b[r", "\x1b[?6l", "\x1b[H", "\x1bc"] {
+            assert!(!before.contains(moves) && !after.contains(moves), "{moves:?}");
         }
     }
 

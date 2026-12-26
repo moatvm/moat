@@ -233,9 +233,16 @@ fn a_fork_bomb_and_full_memory_do_not_hold_up_the_end() {
     let project = Project::new("bomb");
     let mut session = project.session(
         r#"python3 -c 'x = [bytearray(1 << 20) for _ in range(100000)]'; echo "memory $?" >memory
-        git add .; git commit -qm before; bomb() { bomb | bomb & }; bomb 2>/dev/null; sleep 1000"#,
+        git add .; git commit -qm before; (exec 3<>/dev/tcp/192.0.2.1/7777) 2>/dev/null; bomb() { bomb | bomb & }; bomb 2>/dev/null; sleep 1000"#,
     );
-    let told = terminate_after(Duration::from_secs(15));
+    // The denied connection just before the bomb shows in the log how far the agent is.
+    let log = session.log().to_owned();
+    let told = std::thread::spawn(move || {
+        while !fs::read_to_string(&log).expect("the log").contains(r#""port":7777"#) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        terminate_after(Duration::from_secs(5)).join().expect("the time")
+    });
     let _ = session.run();
     let outcome = session.finish().expect("finish");
     let took = told.join().expect("the time of the signal").elapsed();

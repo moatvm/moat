@@ -69,6 +69,8 @@ impl Agent {
                 ("CLAUDE_CODE_GZIP_REQUEST_BODIES", "0"),
                 // Telemetry and the like. The policy denies it anyway; this way nobody waits for it.
                 ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+                // Otherwise it fetches a list of plugins in every session.
+                ("CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL", "1"),
                 // The version is that of the image.
                 ("DISABLE_UPDATES", "1"),
             ]

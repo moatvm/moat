@@ -234,8 +234,9 @@ impl Session {
             guest,
             vm,
             denials,
-            signals,
             runtime,
+            // After the runtime, so that it is dropped before it: it has timers there.
+            signals,
             log,
             dir,
             repository,
@@ -262,7 +263,6 @@ impl Session {
         drop(guest);
         let ended = Arc::into_inner(vm).map_or(Ok(()), Vm::kill);
         denials.stop();
-        runtime.shutdown_timeout(Duration::from_secs(1));
 
         let imported = collected.and_then(|any| {
             if !any {
@@ -277,6 +277,9 @@ impl Session {
                 }
             })
         });
+
+        drop(signals);
+        runtime.shutdown_timeout(Duration::from_secs(1));
 
         let result = imported.as_ref().ok().and_then(Option::as_ref);
         // What the session did is done; a full log changes nothing about it.

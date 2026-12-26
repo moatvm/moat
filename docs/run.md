@@ -81,9 +81,10 @@ The environment of the image, and:
 - **Proxy:** `HTTPS_PROXY` and `HTTP_PROXY`. Connections end at the proxy without them as well, but with them a tool
   gets told why a host is denied instead of "unknown host".
 - **Claude Code:** `CLAUDE_CODE_GZIP_REQUEST_BODIES=0`, because the proxy has to read a body to check it;
-  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `DISABLE_UPDATES=1`, because the policy denies that traffic anyway.
-  `~/.claude.json` answers the questions of the first start: the folder is trusted, since it is the user's own
-  repository and everything it can start runs in the VM, and the placeholder may be used.
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` and
+  `DISABLE_UPDATES=1`, because the policy denies that traffic anyway. `~/.claude.json` answers the questions of the
+  first start: the folder is trusted, since it is the user's own repository and everything it can start runs in the VM,
+  and the placeholder may be used.
 
 Moat does not add `--dangerously-skip-permissions`. Whether the agent asks is up to the user.
 
@@ -154,3 +155,5 @@ The full red-team suite comes next.
 - `ask` mode (it denies for now), byte budgets, `moat ls`, `attach`, `log` and `stop`, `--publish`, a cache for
   dependencies, other agents: phase 2.
 - Clean-up of old images and logs.
+- Going on with a conversation. Claude Code says `claude --resume …` when it ends, but the conversation is gone with the
+  VM.
