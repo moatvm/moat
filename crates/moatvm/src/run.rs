@@ -388,8 +388,8 @@ mod tests {
     #[test]
     fn unknown_presets_and_hosts_are_named() {
         assert_eq!(presets(&["npm".to_owned()]).ok(), Some(vec![Preset::Npm]));
-        let err = presets(&["pypi".to_owned()]).expect_err("unknown").to_string();
-        assert!(err.contains("'pypi'") && err.contains("github-read"), "{err}");
+        let err = presets(&["rubygems".to_owned()]).expect_err("unknown").to_string();
+        assert!(err.contains("'rubygems'") && err.contains("github-read"), "{err}");
         assert_eq!(allowed(&["*.example.com".to_owned()]).expect("a host").len(), 1);
         let err = allowed(&["*".to_owned()]).expect_err("everything").to_string();
         assert!(err.contains("--allow *"), "{err}");

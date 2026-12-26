@@ -141,6 +141,19 @@ fn enter<T: Send>(name: &str, f: impl FnOnce() -> T + Send) -> T {
     })
 }
 
+/// The services that [`SERVICES`] stands in for.
+const SERVICE_NAMES: [&str; 9] = [
+    "api.anthropic.com",
+    "api.openai.com",
+    "raw.githubusercontent.com",
+    "registry.npmjs.org",
+    "github.com",
+    "api.github.com",
+    "proxy.golang.org",
+    "pypi.org",
+    "deb.debian.org",
+];
+
 /// A certificate for all the services, and the authority that signed it, in a file for `SSL_CERT_FILE`.
 fn certificates(ca_file: &Path) -> Arc<ServerConfig> {
     let ca_key = KeyPair::generate().expect("a key");
@@ -150,15 +163,7 @@ fn certificates(ca_file: &Path) -> Arc<ServerConfig> {
     fs::write(ca_file, pem).expect("write the certificate authority");
     let issuer = Issuer::new(ca, ca_key);
 
-    let names = [
-        "api.anthropic.com",
-        "api.openai.com",
-        "raw.githubusercontent.com",
-        "registry.npmjs.org",
-        "github.com",
-        "api.github.com",
-    ]
-    .map(str::to_owned);
+    let names = SERVICE_NAMES.map(str::to_owned);
     let names: Vec<_> = names.into_iter().chain([format!("*.{INSIDE}")]).collect();
     let key = KeyPair::generate().expect("a key");
     let certificate = CertificateParams::new(names)
@@ -551,18 +556,7 @@ fn answer_names(socket: &UdpSocket, shared: &Shared) {
         let count = counts.entry(name.clone()).or_default();
         let addresses = match name.strip_suffix(INSIDE).and_then(|label| label.strip_suffix('.')) {
             Some(label) => inside(label, *count),
-            None if matches!(
-                name.as_str(),
-                "api.anthropic.com"
-                    | "api.openai.com"
-                    | "raw.githubusercontent.com"
-                    | "registry.npmjs.org"
-                    | "github.com"
-                    | "api.github.com"
-            ) =>
-            {
-                vec![SERVICES.into()]
-            }
+            None if SERVICE_NAMES.contains(&name.as_str()) => vec![SERVICES.into()],
             None => Vec::new(),
         };
         if kind == 1 {

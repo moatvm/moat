@@ -59,6 +59,20 @@ impl RequestPath {
         &self.0
     }
 
+    /// The path for a URL, in the one spelling that every path with this meaning has: only letters, digits, `-._~` and
+    /// slashes are not percent-encoded.
+    pub fn encode(&self) -> String {
+        let mut encoded = String::with_capacity(self.0.len());
+        for byte in self.0.bytes() {
+            if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+                encoded.push(char::from(byte));
+            } else {
+                encoded.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        encoded
+    }
+
     /// The segments after the leading slash.
     pub(crate) fn segments(&self) -> impl Iterator<Item = &str> {
         self.0[1..].split('/')
@@ -73,6 +87,23 @@ fn is_dots(segment: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_spelling() {
+        for (paths, want) in [
+            (
+                &["/simple/six/", "//simple///six//", "/simple%2Fsi%78/", "/%73imple/six/"][..],
+                "/simple/six/",
+            ),
+            (&["/a+b c", "/a%2bb%20c"][..], "/a%2Bb%20c"),
+            (&["/\u{e4}", "/%C3%a4"][..], "/%C3%A4"),
+            (&["/"][..], "/"),
+        ] {
+            for path in paths {
+                assert_eq!(RequestPath::parse(path).expect(path).encode(), want, "{path}");
+            }
+        }
+    }
 
     #[test]
     fn paths() {

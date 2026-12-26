@@ -449,10 +449,13 @@ impl Proxy {
         let has_length = headers.remove(header::CONTENT_LENGTH).is_some();
         headers.remove(header::EXPECT);
         if self.sealed(&target.host, &grant) {
-            if !encrypted {
+            if !encrypted && self.secrets.has(&target.host) {
                 return Err(Refusal::denied("credentials for this host are only used over HTTPS"));
             }
             self.secrets.seal(&mut headers, &target.host).map_err(Refusal::denied)?;
+        }
+        for &(name, value) in grant.headers {
+            headers.insert(HeaderName::from_static(name), HeaderValue::from_static(value));
         }
 
         let body = match grant.body {
@@ -475,7 +478,12 @@ impl Proxy {
             }
         }
 
-        let path_and_query = head.uri.path_and_query().map_or("/", |path| path.as_str());
+        let path_and_query = if grant.respell_path {
+            let query = head.uri.query().map(|query| format!("?{query}")).unwrap_or_default();
+            format!("{}{query}", target.path.encode())
+        } else {
+            head.uri.path_and_query().map_or("/", |path| path.as_str()).to_owned()
+        };
         let host = HeaderValue::from_str(target.host.as_str()).map_err(|_| Refusal::invalid("invalid host"))?;
         headers.insert(header::HOST, host);
         let mut request = Request::new(body);

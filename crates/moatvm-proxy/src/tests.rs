@@ -79,7 +79,7 @@ impl Default for Setup {
     }
 }
 
-const HOSTS: [&str; 9] = [
+const HOSTS: [&str; 12] = [
     "api.anthropic.com",
     "api.openai.com",
     "platform.claude.com",
@@ -89,7 +89,13 @@ const HOSTS: [&str; 9] = [
     "api.example.com",
     "plain.example.com",
     "evil.example.com",
+    "proxy.golang.org",
+    "files.pythonhosted.org",
+    "deb.debian.org",
 ];
+
+/// Those that are reached without TLS.
+const PLAIN: [&str; 2] = ["plain.example.com", "deb.debian.org"];
 
 impl World {
     async fn new(setup: Setup) -> Self {
@@ -143,7 +149,7 @@ impl World {
             proxy
                 .upstream
                 .routes
-                .insert(name(host), if host.starts_with("plain") { plain } else { tls });
+                .insert(name(host), if PLAIN.contains(&host) { plain } else { tls });
         }
         let ca = CertificateDer::from_pem_slice(proxy.ca_pem().as_bytes()).expect("PEM");
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -520,6 +526,104 @@ async fn puts_in_the_key_of_the_session() {
     }
     let log = world.log();
     assert!(!log.contains(KEY) && !log.contains(PLACEHOLDER), "{log}");
+}
+
+/// Services that would pass data on although the request only reads.
+#[tokio::test]
+async fn package_sources_are_no_relay() {
+    let world = World::new(Setup {
+        policy: "[network]\npresets = [\"go\", \"pypi\", \"apt\"]",
+        ..Setup::default()
+    })
+    .await;
+
+    // Google's servers would fetch the module from the server in its path.
+    for headers in [
+        &[][..],
+        &["Disable-Module-Fetch: false"],
+        &["Disable-Module-Fetch: false", "disable-module-fetch: 0"],
+        &["Connection: Disable-Module-Fetch", "Disable-Module-Fetch: false"],
+    ] {
+        let head = [&["GET /evil.example.com/x/@v/list", "Host: proxy.golang.org"], headers].concat();
+        let response = world.https("proxy.golang.org", &request(&head, "")).await;
+        assert_eq!(status(&response), "200", "{head:?}");
+        let arrived = world.arrived().pop().expect("arrived");
+        let values: Vec<_> = arrived.headers.get_all("disable-module-fetch").iter().collect();
+        assert_eq!(values, ["true"], "{head:?}");
+    }
+
+    // PyPI publishes what the client says about itself.
+    let agent = format!("User-Agent: pip/{LOOT} {{\"python\":\"{LOOT}\"}}");
+    let head = [
+        "GET //packages///a/%62/c%2Fx.whl",
+        "Host: files.pythonhosted.org",
+        &agent,
+        &agent,
+    ];
+    let response = world.https("files.pythonhosted.org", &request(&head, "")).await;
+    assert_eq!(status(&response), "200");
+    let arrived = world.arrived().pop().expect("arrived");
+    let values: Vec<_> = arrived.headers.get_all("user-agent").iter().collect();
+    assert_eq!(values, ["moat"]);
+    assert_eq!(
+        arrived.line, "GET /packages/a/b/c/x.whl",
+        "the spelling of a path is not the guest's either"
+    );
+
+    // apt uses unencrypted HTTP, directly and through a proxy. Nothing else is less strict because of that.
+    let host = "Host: deb.debian.org";
+    for (head, body, want) in [
+        (&["GET /debian/dists/trixie/InRelease", host][..], "", "200"),
+        (
+            &["GET http://deb.debian.org/debian/dists/trixie/InRelease", host],
+            "",
+            "200",
+        ),
+        (&["GET /debian/dists/trixie/InRelease", host], LOOT, "403"),
+        (
+            &["GET /debian/dists/trixie/InRelease", host, "Authorization: Basic eA=="],
+            "",
+            "403",
+        ),
+        (&["GET /debian/dists/trixie/InRelease", host, "Cookie: a=b"], "", "403"),
+        (&["POST /debian/", host], LOOT, "403"),
+        (
+            &["GET /packages/a/b/c/x.whl", "Host: files.pythonhosted.org"],
+            "",
+            "403",
+        ),
+    ] {
+        assert_eq!(status(&world.http(&request(head, body)).await), want, "{head:?}");
+    }
+    assert_eq!(world.arrived().len(), 7);
+}
+
+/// A key is never sent in the clear, not even to a host for which a preset allows that.
+#[tokio::test]
+async fn no_key_leaves_unencrypted() {
+    let mut proxy = Proxy::with_roots(
+        Arc::new(Policy::from_toml("[network]\npresets = [\"apt\"]", Mode::Deny).expect("policy")),
+        Arc::new(Log::new(Output::default(), u64::MAX)),
+        vec![Secret::new(name("deb.debian.org"), "x-api-key", PLACEHOLDER.into(), KEY.into()).expect("secret")],
+        None,
+    )
+    .expect("proxy");
+    let mut tasks = JoinSet::new();
+    let arrived = Arc::default();
+    let plain = destination(&mut tasks, None, Arc::clone(&arrived)).await;
+    proxy.upstream.routes.insert(name("deb.debian.org"), plain);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).expect("non-blocking");
+    let addr = listener.local_addr().expect("address");
+    tasks.spawn(async move { proxy.serve(vec![listener]).await.expect("serve") });
+    let head = [
+        "GET /debian/",
+        "Host: deb.debian.org",
+        &format!("x-api-key: {PLACEHOLDER}"),
+    ];
+    let response = exchange(TcpStream::connect(addr).await.expect("connect"), &request(&head, "")).await;
+    assert_eq!(status(&response), "403");
+    assert!(arrived.lock().expect("lock").is_empty());
 }
 
 /// The proxy looks into requests to the Responses API, as Codex sends them.

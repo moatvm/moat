@@ -48,6 +48,25 @@ const OPEN_FILES: u64 = 65_536;
 
 /// Where Debian and Alpine keep the certificate authorities, and what we tell every tool to use.
 const CA_FILE: &str = "/etc/ssl/certs/ca-certificates.crt";
+/// Where a system keeps certificate authorities of its own. When a package makes `update-ca-certificates` write
+/// [`CA_FILE`] anew, ours is still in it.
+const OWN_CA_FILE: &str = "/usr/local/share/ca-certificates/moat.crt";
+/// Java has a list of its own, which no variable replaces without a message from every program. The places are those of
+/// Debian's and Alpine's packages and of the usual images; more than one can be the same file. A Java that does not
+/// take the certificate cannot connect, and that is no reason to stop the session. Arguments: the certificate, and the
+/// root directory, which is empty in the guest.
+///
+/// A Java that a package brings during the session makes its list from the links in `/etc/ssl/certs`, so ours gets one,
+/// as `update-ca-certificates` would make it.
+const TRUST_IN_JAVA: &str = r#"
+ln -sf "$1" "$2/etc/ssl/certs/moat.pem"
+for store in "$JAVA_HOME"/lib/security/cacerts "$JAVA_HOME"/jre/lib/security/cacerts \
+    "$2"/usr/lib/jvm/*/lib/security/cacerts "$2"/usr/lib/jvm/*/jre/lib/security/cacerts \
+    "$2"/opt/*/lib/security/cacerts "$2"/opt/*/*/lib/security/cacerts; do
+    [ -f "$store" ] || continue
+    "${store%/lib/security/cacerts}/bin/keytool" -importcert -noprompt -alias moat -file "$1" -keystore "$store" \
+        -storepass changeit </dev/null >/dev/null 2>&1 || :
+done"#;
 /// The variables with which tools are told so.
 const CA_VARIABLES: [&str; 8] = [
     "CARGO_HTTP_CAINFO",
@@ -219,10 +238,17 @@ impl Session {
         session.runtime.spawn(follow(notice, Arc::clone(server)));
         let failed = |e| Error::Guest(format!("start the VM: {e}"));
         session.guest.wait_ready(BOOT).map_err(failed)?;
-        session
-            .guest
-            .put_file(CA_FILE, 0o644, "0:0", ca.as_bytes(), BOOT)
-            .map_err(failed)?;
+        for file in [CA_FILE, OWN_CA_FILE] {
+            session
+                .guest
+                .put_file(file, 0o644, "0:0", ca.as_bytes(), BOOT)
+                .map_err(failed)?;
+        }
+        let root = Exec {
+            env: session.exec.env.clone(),
+            ..Exec::default()
+        };
+        workspace::prepare(&session.guest, &root, TRUST_IN_JAVA, &[OWN_CA_FILE, ""])?;
         for (path, content) in &agent.files {
             session
                 .guest
@@ -452,6 +478,8 @@ fn raise_open_files() {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     #[test]
@@ -468,5 +496,37 @@ mod tests {
             assert_eq!(env[name], value);
         }
         assert!(!env.contains_key("broken"));
+    }
+
+    /// Every Java gets the certificate, and one that refuses it does not keep the others from it.
+    #[test]
+    fn java_is_told_about_the_certificate() {
+        let dir = std::env::temp_dir().join(format!("moat-java-{}", std::process::id()));
+        fs::create_dir_all(dir.join("etc/ssl/certs")).expect("create");
+        let homes = ["home", "usr/lib/jvm/8/jre", "usr/lib/jvm/21", "opt/java/openjdk"].map(|home| dir.join(home));
+        for home in &homes {
+            fs::create_dir_all(home.join("lib/security")).expect("create");
+            fs::create_dir_all(home.join("bin")).expect("create");
+            fs::write(home.join("lib/security/cacerts"), "").expect("write");
+            let keytool = home.join("bin/keytool");
+            fs::write(&keytool, "#!/bin/sh\necho \"$@\" >\"$0.args\"; exit 1\n").expect("write");
+            fs::set_permissions(&keytool, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        let status = std::process::Command::new("sh")
+            .args(["-c", TRUST_IN_JAVA, "moat", "/the/certificate"])
+            .arg(&dir)
+            .env("JAVA_HOME", &homes[0])
+            .status()
+            .expect("sh");
+        assert!(status.success());
+        let link = fs::read_link(dir.join("etc/ssl/certs/moat.pem")).expect("a link");
+        assert_eq!(link, Path::new("/the/certificate"));
+        for home in &homes {
+            let args = fs::read_to_string(home.join("bin/keytool.args")).expect("keytool was called");
+            let store = home.join("lib/security/cacerts");
+            let want = format!("-file /the/certificate -keystore {}", store.display());
+            assert!(args.contains(&want), "{args}");
+        }
+        fs::remove_dir_all(&dir).expect("remove");
     }
 }
