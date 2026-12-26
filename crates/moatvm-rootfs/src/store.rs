@@ -69,7 +69,7 @@ pub struct Image {
     pub size: u64,
     /// The file system. It is shared and read-only: what a VM writes has to go elsewhere.
     path: PathBuf,
-    /// The same file, with a shared lock.
+    /// A shared lock on the image.
     _held: File,
 }
 
@@ -158,9 +158,9 @@ impl Store {
         let dir = self.images.path(&self.key(digest));
         let path = dir.join(ROOTFS);
         // From here on nobody removes it.
-        let held = match images::hold(&path) {
+        let held = match images::hold(&dir) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            other => other.context(|| format!("open {}", path.display()))?,
+            other => other.context(|| format!("use the image in {}", dir.display()))?,
         };
         let info = dir.join(INFO);
         let what = || format!("read {}", info.display());
@@ -171,7 +171,7 @@ impl Store {
         let Ok(info) = serde_json::from_slice::<Info>(&bytes) else {
             return Ok(None);
         };
-        let whole = held.metadata().is_ok_and(|m| m.len() == info.size);
+        let whole = fs::metadata(&path).is_ok_and(|m| m.len() == info.size);
         Ok(whole.then(|| Image::new(info, path, held)))
     }
 
@@ -218,7 +218,7 @@ impl Store {
                 File::open(path)?.sync_all()?;
             }
             // Before anybody else can see it, and remove it.
-            images::hold(&rootfs)
+            images::hold(&out)
         };
         let what = || "publish the image".to_owned();
         let held = write().context(what)?;

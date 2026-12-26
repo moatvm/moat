@@ -1,7 +1,7 @@
 //! The images that a store has: which ones there are, who uses them, and how they go.
 //!
-//! Whoever uses an image has a shared lock on its file system. Whoever removes one needs the exclusive lock and does not
-//! wait for it. The kernel gives a lock back when its process ends, however that happens.
+//! Whoever uses an image has a shared lock on the file `lock` next to it. Whoever removes one needs the exclusive lock and
+//! does not wait for it. The kernel gives a lock back when its process ends, however that happens.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, TryLockError};
@@ -27,7 +27,9 @@ pub(crate) const INFO: &str = "image.json";
 /// Who has used it last, and when. This is not the time of the file system's last change: setting that would make
 /// `moat-vmd` take it for another image.
 const USED: &str = "used.json";
-/// Whoever holds the lock on this file may change which images there are. Nobody holds it for long.
+/// Whoever holds the lock on this file of the store may change which images there are. Nobody holds it for long. In the
+/// directory of an image it is the one that says whether somebody uses the image. That is not the file system itself:
+/// nobody can write to that, and on NFS an exclusive lock needs a file that is open for writing.
 const LOCK: &str = "lock";
 
 /// The images in the directory of a [`crate::Store`]. For this it needs none of what it makes images with.
@@ -94,9 +96,7 @@ impl Images {
     /// Takes the lock that whoever changes which images there are has to have. It fails with `NotFound` if there is no
     /// store.
     pub(crate) fn lock(&self) -> io::Result<File> {
-        let mut options = File::options();
-        let options = options.write(true).create(true).truncate(false);
-        let lock = options.open(self.dir.join(LOCK))?;
+        let lock = open_lock(&self.dir)?;
         lock.lock()?;
         Ok(lock)
     }
@@ -143,9 +143,9 @@ impl Images {
         Ok(())
     }
 
-    /// Everything that looks like an image. As long as somebody has the file that comes with one, nobody can begin to use
-    /// it. Only for whoever has the [`Images::lock`]: another one would take the image for one in use.
-    fn look(&self) -> Result<Vec<(Stored, Option<File>)>> {
+    /// Everything that looks like an image. As long as somebody has the file that comes with one that is not in use, nobody
+    /// can begin to use it. Only for whoever has the [`Images::lock`]: another one would take the image for one in use.
+    fn look(&self) -> Result<Vec<(Stored, File)>> {
         let dir = self.dir.join("images");
         let what = || format!("look for images in {}", dir.display());
         let entries = match fs::read_dir(&dir) {
@@ -210,34 +210,41 @@ impl Images {
     }
 }
 
-/// Opens the file system at `path` and holds it, so that nobody removes its image. If there is none, this fails with
-/// `NotFound`.
-pub(crate) fn hold(path: &Path) -> io::Result<File> {
+/// Opens the lock in the directory `dir`, and makes it if there is none. It fails with `NotFound` if there is no
+/// directory.
+fn open_lock(dir: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    let options = options.read(true).write(true).create(true).truncate(false);
+    options.open(dir.join(LOCK))
+}
+
+/// Holds the image in the directory `dir`, so that nobody removes it as long as the file is open. If there is none, this
+/// fails with `NotFound`.
+pub(crate) fn hold(dir: &Path) -> io::Result<File> {
     loop {
-        let file = File::open(path)?;
+        let file = open_lock(dir)?;
         // Whoever has the exclusive lock removes the image or only looks whether somebody uses it.
         file.lock_shared()?;
         // Between the two, the image can have been removed and made again.
-        let (ours, there) = (file.metadata()?, fs::metadata(path)?);
-        if (ours.dev(), ours.ino()) == (there.dev(), there.ino()) {
-            return Ok(file);
+        let ours = file.metadata()?;
+        match fs::metadata(dir.join(LOCK)) {
+            Ok(there) if (ours.dev(), ours.ino()) == (there.dev(), there.ino()) => return Ok(file),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
         }
     }
 }
 
 /// The image in the directory `path`, with the lock on it if nobody else has it.
-fn look_at(path: &Path) -> io::Result<(Stored, Option<File>)> {
-    let (file, in_use) = match File::open(path.join(ROOTFS)) {
-        Ok(file) => match file.try_lock() {
-            Ok(()) => (Some(file), false),
-            Err(TryLockError::WouldBlock) => (Some(file), true),
-            Err(TryLockError::Error(e)) => return Err(e),
-        },
-        // Damaged. Nobody can use it.
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (None, false),
-        Err(e) => return Err(e),
+fn look_at(path: &Path) -> io::Result<(Stored, File)> {
+    let lock = open_lock(path)?;
+    let in_use = match lock.try_lock() {
+        Ok(()) => false,
+        Err(TryLockError::WouldBlock) => true,
+        Err(TryLockError::Error(e)) => return Err(e),
     };
-    let metadata = file.as_ref().map(File::metadata).transpose()?;
+    // A damaged image can be without it.
+    let size = fs::symlink_metadata(path.join(ROOTFS)).map_or(0, |m| m.blocks() * 512);
     let made = match fs::metadata(path.join(INFO)) {
         Ok(info) => info.modified()?,
         Err(_) => fs::metadata(path)?.modified()?,
@@ -246,13 +253,13 @@ fn look_at(path: &Path) -> io::Result<(Stored, Option<File>)> {
     let at = |used: &Used| UNIX_EPOCH.checked_add(Duration::from_secs(used.seconds));
     let image = Stored {
         digest: read(&path.join(INFO)).map(|Info { digest }| digest),
-        size: metadata.map_or(0, |m| m.blocks() * 512),
+        size,
         used: used.as_ref().and_then(at).unwrap_or(made),
         reference: used.map(|used| used.reference),
         in_use,
         path: path.to_owned(),
     };
-    Ok((image, file.filter(|_| !in_use)))
+    Ok((image, lock))
 }
 
 /// What the file says, if it is there and whole.
@@ -337,8 +344,8 @@ mod tests {
         let dir = Dir::new();
         let (old, used) = (dir.add("old", 3), dir.add("used", 90));
         dir.add("new", 0);
-        let held = hold(&used.join(ROOTFS)).expect("hold");
-        let also = hold(&used.join(ROOTFS)).expect("somebody else");
+        let held = hold(&used).expect("hold");
+        let also = hold(&used).expect("somebody else");
         assert_eq!(dir.names(), ["used", "new", "old"]);
         let list = dir.images().list().expect("list");
         assert_eq!(list.iter().map(|i| i.in_use).collect::<Vec<_>>(), [true, false, false]);
@@ -348,6 +355,10 @@ mod tests {
         let removed = dir.images().prune().expect("prune");
         assert_eq!((removed.removed.len(), removed.in_use, removed.failed.len()), (2, 1, 0));
         assert!(!old.exists() && used.exists() && dir.is_tidy());
+        // An older version of Moat has made images without a lock. This one counts as removable, too.
+        let without = dir.add("without", 1);
+        assert!(!without.join(LOCK).exists());
+        assert_eq!(dir.images().prune().expect("prune").removed.len(), 1);
         assert_eq!(dir.images().remove_old().expect("remove").removed, []);
 
         drop(held);
@@ -453,17 +464,16 @@ mod tests {
     fn an_image_that_goes_meanwhile_is_not_held() {
         let dir = Dir::new();
         let path = dir.add("image", 0);
-        let rootfs = path.join(ROOTFS);
         for again in [false, true] {
-            let remover = File::open(&rootfs).expect("open");
+            let remover = open_lock(&path).expect("open");
             remover.lock().expect("lock");
             let inode = remover.metadata().expect("metadata").ino();
             let (started, start) = channel();
             let finder = thread::spawn({
-                let rootfs = rootfs.clone();
+                let path = path.clone();
                 move || {
                     started.send(()).expect("say");
-                    hold(&rootfs).and_then(|file| file.metadata()).map(|m| m.ino())
+                    hold(&path).and_then(|file| file.metadata()).map(|m| m.ino())
                 }
             });
             start.recv().expect("it starts");

@@ -56,8 +56,8 @@ which the kernel tells it (`SO_PEERCRED`), and answers how many there were and h
 
 ## Which images are in use
 
-**A session holds a shared lock (`flock`) on the image's file, `rootfs.ext4`, from the moment it has found the image until
-it ends.** Whoever removes an image needs the exclusive lock and does not wait for it: an image that is locked is in use.
+**A session holds a shared lock (`flock`) on the file `lock` next to the image, from the moment it has found the image
+until it ends.** Whoever removes an image needs the exclusive lock and does not wait for it: an image that is locked is in use.
 The kernel gives the lock back when a session process dies, so nothing can be left locked, and there is no list of users
 that could be wrong.
 
@@ -67,8 +67,11 @@ The VM would not need the image that long, because it reads a [copy](vm.md#disks
   which `moat-vmd` notices that an image was changed while it was copied. The session would fail to start.
 - **An image of a running session is likely to be needed again**, so `prune` leaves it alone.
 
+The lock is not on `rootfs.ext4` itself, because nobody can write to that file: where the home directory is on NFS, an
+exclusive lock needs a file that is open for writing.
+
 Between finding an image and locking it, somebody can remove it. So after locking, the session looks whether the path
-still leads to the same file, and starts over if not. A new image is locked before it is put into the store.
+still leads to the same lock, and starts over if not. A new image is locked before it is put into the store.
 
 **Whoever changes which images there are, or looks which ones are in use, holds the lock on the file `lock` in the store**,
 for a moment. Otherwise two of them could take each other for sessions, because whether an image is in use shows only by
