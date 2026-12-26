@@ -253,7 +253,7 @@ impl Session {
         let mut file = File::create_new(&bundle).map_err(failed)?;
         user.give_file(&file).map_err(failed)?;
         // If something survives this, it can only spoil the agent's own work.
-        let _ = workspace::stop(&guest, &exec);
+        let _ = workspace::stop(&guest);
         let collected = repository.collect(&guest, &exec, &mut file);
         drop(file);
 

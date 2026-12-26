@@ -33,6 +33,9 @@ use crate::{log, net};
 const OPEN_FILES: (u64, u64) = (1 << 16, 1 << 20);
 /// Memory maps per process, as the large distributions set it. The kernel's own limit is 65,530.
 const MEMORY_MAPS: &str = "1048576";
+/// Processes and threads of each user but root. With the kernel's own limit a fork bomb takes all of the memory; with
+/// this one, root still gets something done: ending the agent and what it started.
+const PROCESSES: u64 = 4096;
 /// How long processes get to disappear after SIGKILL.
 const KILLED: Duration = Duration::from_secs(1);
 
@@ -60,6 +63,9 @@ fn start() -> Result<Infallible, String> {
     }
     if let Err(err) = setrlimit(Resource::RLIMIT_NOFILE, OPEN_FILES.0, OPEN_FILES.1) {
         log!("limit of open files: {}", err.desc());
+    }
+    if let Err(err) = setrlimit(Resource::RLIMIT_NPROC, PROCESSES, PROCESSES) {
+        log!("limit of processes: {}", err.desc());
     }
 
     let cmdline = fs::read_to_string("/proc/cmdline").map_err(|err| format!("/proc/cmdline: {err}"))?;

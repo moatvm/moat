@@ -22,7 +22,7 @@ sudo --preserve-env=ANTHROPIC_API_KEY target/dist/bin/moat run claude --policy n
 4. **The VM boots.** Over vsock it gets the certificate of the session's certificate authority, the
    [workspace](#workspace) and the first settings of the agent.
 5. **The agent runs** as the user of the image, on the user's [terminal](#terminal).
-6. **The result:** when the agent ends, however it ends, what still runs as its user is killed, and its work is packed
+6. **The result:** when the agent ends, however it ends, everything else in the VM is killed, and its work is packed
    and fetched. Then the VM is ended. Only after that does the host look at what it got.
 7. **The branch** `moat/<session>` appears in the user's repository, if there is something new.
 

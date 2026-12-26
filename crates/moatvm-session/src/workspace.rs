@@ -51,8 +51,8 @@ git reset -q --hard FETCH_HEAD
 rm -f "$1"
 "#;
 
-/// Ends what the agent left running, as its user, so that nothing changes the files any more. `kill -1` leaves out the
-/// shell itself, and the kernel leaves out PID 1.
+/// Ends what the agent left running, so that nothing changes the files any more. As root: a user with too many processes
+/// could not even start this. `kill -1` leaves out the shell itself, and the kernel leaves out PID 1.
 const STOP: &str = "kill -KILL -1 2>/dev/null || true";
 
 /// Packs what is new, as the agent's user. Arguments: bundle, base commit. What the agent did not commit becomes a last
@@ -344,9 +344,9 @@ pub(crate) fn make_dir<D: Dial>(guest: &Guest<D>, agent: &Exec) -> Result<()> {
     prepare(guest, &Exec::default(), MAKE_DIR, &[GUEST_DIR, &agent.user])
 }
 
-/// Kills everything that runs as the user of `agent`.
-pub(crate) fn stop<D: Dial>(guest: &Guest<D>, agent: &Exec) -> Result<()> {
-    prepare(guest, agent, STOP, &[])
+/// Kills everything in the guest but `moat-init`.
+pub(crate) fn stop<D: Dial>(guest: &Guest<D>) -> Result<()> {
+    prepare(guest, &Exec::default(), STOP, &[])
 }
 
 /// Runs a shell script in the guest that prepares something for the agent.

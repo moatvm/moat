@@ -9,6 +9,7 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use moatvm_policy::{Mode, Preset};
@@ -97,6 +98,16 @@ fn assert_clean() {
     assert_eq!(jails, 0);
 }
 
+/// Sends SIGTERM to this process after a while and returns when that was.
+fn terminate_after(pause: Duration) -> JoinHandle<Instant> {
+    std::thread::spawn(move || {
+        std::thread::sleep(pause);
+        let me = std::process::id().to_string();
+        Command::new("kill").args(["-TERM", &me]).status().expect("kill");
+        Instant::now()
+    })
+}
+
 #[test]
 #[ignore = "needs root, KVM and make dist: make test-session"]
 fn an_agent_reaches_what_the_policy_allows_and_nothing_else() {
@@ -167,10 +178,7 @@ exit 7
         "internet no",
         "metadata no",
     ];
-    let got: Vec<_> = results
-        .lines()
-        .filter(|line| !line.starts_with("fronting-host"))
-        .collect();
+    let got: Vec<_> = results.lines().collect();
     assert_eq!(got, want, "{log}");
 
     let env = project.show(&outcome, "env");
@@ -208,11 +216,7 @@ fn work_comes_back_after_sigterm_and_what_runs_on_is_stopped() {
         echo one >work; git add work; git commit -qm one; echo two >work
         trap 'echo asked >asked; exit 5' TERM; while :; do sleep 0.1; done"#;
     let mut session = project.session(script);
-    let me = std::process::id().to_string();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(4));
-        Command::new("kill").args(["-TERM", &me]).status().expect("kill");
-    });
+    terminate_after(Duration::from_secs(4));
     let exit = session.run().expect("run");
     let outcome = session.finish().expect("finish");
     assert_eq!(exit.code, 5);
@@ -222,21 +226,21 @@ fn work_comes_back_after_sigterm_and_what_runs_on_is_stopped() {
     assert_clean();
 }
 
+/// The agent may run as long as it likes. But when it is told to end, it does, whatever it has done to the VM.
 #[test]
 #[ignore = "needs root, KVM and make dist: make test-session"]
-fn an_agent_that_ends_the_vm_ends_the_session() {
-    let project = Project::new("reboot");
-    // The agent is not root, so it cannot reboot. What it can do is use up the memory and all processes.
+fn a_fork_bomb_and_full_memory_do_not_hold_up_the_end() {
+    let project = Project::new("bomb");
     let mut session = project.session(
-        r#"echo before >before; git add .; git commit -qm before
-        :(){ :|:& };: 2>/dev/null; sleep 5; python3 -c 'x = [bytearray(1 << 20) for _ in range(100000)]'; exit 0"#,
+        r#"python3 -c 'x = [bytearray(1 << 20) for _ in range(100000)]'; echo "memory $?" >memory
+        git add .; git commit -qm before; bomb() { bomb | bomb & }; bomb 2>/dev/null; sleep 1000"#,
     );
-    let start = Instant::now();
-    // Whatever comes out of this, it ends, and nothing is left.
+    let told = terminate_after(Duration::from_secs(15));
     let _ = session.run();
-    let _ = session.finish();
-    assert!(start.elapsed() < Duration::from_secs(300), "{:?}", start.elapsed());
-    assert_eq!(project.sh("git status --porcelain; git branch --show-current"), "main");
+    let outcome = session.finish().expect("finish");
+    let took = told.join().expect("the time of the signal").elapsed();
+    assert!(took < Duration::from_secs(60), "{took:?}");
+    assert_eq!(project.show(&outcome, "memory"), "memory 137");
     assert_clean();
 }
 

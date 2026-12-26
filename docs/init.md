@@ -35,7 +35,8 @@ Two things it does keep up, because they cost nothing and make life harder for c
 1. Mount `/proc`, `/sys`, `/dev`, `/dev/pts` and `/dev/shm`, and make `/` writable. `/run` and `/tmp` are created if
    the image has none; they are on the root disk, which is gone with the session.
 2. Raise the limits for open files (65,536 soft, 1,048,576 hard) and memory maps (1,048,576): the kernel's own are too
-   low for builds and file watchers.
+   low for builds and file watchers. Lower the one for processes and threads to 4,096 per user. Root is exempt, so
+   `moat-init` can still end an agent that has started a fork bomb.
 3. Read the parameters below, set the hostname, bring up `lo` and `eth0`, write `/etc/hostname`, `/etc/hosts` and
    `/etc/resolv.conf`.
 4. Listen on vsock port 1024. The host notices with `hello`, which also says how long this took.
@@ -87,7 +88,8 @@ device may never end.
 A directory goes through a program instead, for example `tar`, and the workspace as a Git bundle.
 
 The session CA is an ordinary file: the host puts it into the VM and points the tools at it through the environment
-(`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and so on). That belongs to [`moat run`](run.md#the-agents-environment), not here.
+(`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and so on). That belongs to [`moat run`](run.md#the-agents-environment), not
+here.
 
 ## Shutdown
 
