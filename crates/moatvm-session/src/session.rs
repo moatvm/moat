@@ -251,6 +251,7 @@ impl Session {
         user.private_dir(&import).map_err(failed)?;
         let bundle = import.join("result.bundle");
         let mut file = File::create_new(&bundle).map_err(failed)?;
+        user.give_file(&file).map_err(failed)?;
         // If something survives this, it can only spoil the agent's own work.
         let _ = workspace::stop(&guest, &exec);
         let collected = repository.collect(&guest, &exec, &mut file);
@@ -267,7 +268,6 @@ impl Session {
             if !any {
                 return Ok(None);
             }
-            user.give(&bundle).map_err(failed)?;
             repository.import(&bundle, &import, &branch).map_err(|e| {
                 // Better a file that needs a closer look than work that is lost.
                 let kept = dir.log.with_extension("bundle");

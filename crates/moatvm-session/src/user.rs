@@ -2,9 +2,9 @@
 //! files it does as the user.
 
 use std::ffi::OsStr;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::unix::fs::chown;
+use std::os::unix::fs::{chown, fchown};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -62,7 +62,15 @@ impl User {
         command
     }
 
-    /// Makes a file or directory the user's.
+    /// Makes a file the user's. By its descriptor: a process of the user could put a link in its place, and we are root.
+    pub fn give_file(&self, file: &File) -> io::Result<()> {
+        match self.switch_to {
+            Some((uid, gid)) => fchown(file, Some(uid), Some(gid)),
+            None => Ok(()),
+        }
+    }
+
+    /// Makes something the user's that is in a directory only root can change.
     pub fn give(&self, path: &Path) -> io::Result<()> {
         match self.switch_to {
             Some((uid, gid)) => chown(path, Some(uid), Some(gid)),

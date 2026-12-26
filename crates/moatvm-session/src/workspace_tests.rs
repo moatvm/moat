@@ -52,7 +52,8 @@ fn guest_process() {
     let _ = fs::remove_file(&socket);
 }
 
-fn guest() -> Guest<impl Dial> {
+/// The guest of the tests, also for other modules.
+pub(crate) fn guest() -> Guest<impl Dial + Send + Sync + 'static> {
     Guest::new(|_| UnixStream::connect(&*GUEST))
 }
 

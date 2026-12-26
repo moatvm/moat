@@ -202,3 +202,112 @@ mod tests {
         assert!(sink.write(b"x"));
     }
 }
+
+/// The whole way of keys and output, with a terminal at both ends. The program that has it is this one, started again,
+/// because the code works on the standard streams of its process.
+#[cfg(all(test, target_os = "linux"))]
+mod pty_tests {
+    use std::fs::File;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use rustix::process::{Pid, Signal, getegid, geteuid, kill_process};
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+    use rustix::termios::{LocalModes, Winsize, tcsetwinsize};
+
+    use super::*;
+    use crate::workspace::tests::guest;
+
+    const SCRIPT: &str = r#"printf '\033]52;c;AAAA\007'; stty size; stty raw -echo
+        echo "key $(head -c 1 | od -An -tx1)"; until [ "$(stty size)" = "50 132" ]; do sleep 0.05; done
+        printf '\033[?1049hbye'; exit 4"#;
+
+    #[test]
+    #[ignore = "not a test, but the other half of one"]
+    fn attached_process() {
+        if !interactive() {
+            return;
+        }
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let signals = Signals::start(runtime.handle(), std::path::Path::new("/nowhere")).expect("signals");
+        let exec = Exec {
+            args: ["sh", "-c", SCRIPT].map(str::to_owned).to_vec(),
+            user: format!("{}:{}", geteuid(), getegid()),
+            tty: Some(size()),
+            ..Exec::default()
+        };
+        let exit = attach(&Arc::new(guest()), &exec, &signals).expect("attach");
+        println!("<exit {}>", exit.code);
+    }
+
+    #[test]
+    fn a_terminal_from_end_to_end() {
+        let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("openpt");
+        grantpt(&ours).expect("grantpt");
+        unlockpt(&ours).expect("unlockpt");
+        let name = ptsname(&ours, Vec::new())
+            .expect("ptsname")
+            .into_string()
+            .expect("name");
+        let theirs = File::options().read(true).write(true).open(name).expect("open");
+        let resize = |rows, cols| {
+            let size = Winsize {
+                ws_row: rows,
+                ws_col: cols,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            tcsetwinsize(&ours, size).expect("resize");
+        };
+        resize(30, 100);
+        let end = || Stdio::from(theirs.try_clone().expect("clone"));
+        let mut child = Command::new(std::env::current_exe().expect("this program"))
+            .args(["--exact", "--ignored", "--nocapture"])
+            .arg("terminal::pty_tests::attached_process")
+            .stdin(end())
+            .stdout(end())
+            .stderr(end())
+            .spawn()
+            .expect("start");
+        let canonical = || {
+            tcgetattr(&theirs)
+                .expect("tcgetattr")
+                .local_modes
+                .contains(LocalModes::ICANON)
+        };
+
+        let mut screen = File::from(ours);
+        let (mut seen, mut buf) = (String::new(), [0; 4096]);
+        let start = Instant::now();
+        let mut wait_for = |screen: &mut File, text: &str| {
+            while !seen.contains(text) {
+                assert!(
+                    start.elapsed() < Duration::from_secs(30),
+                    "waiting for {text:?}: {seen:?}"
+                );
+                let n = screen.read(&mut buf).expect("read");
+                seen += &String::from_utf8_lossy(&buf[..n]);
+            }
+            seen.clone()
+        };
+        wait_for(&mut screen, "30 100");
+        assert!(!canonical(), "keys are passed on one by one");
+        // Ctrl-C is a key like any other.
+        std::thread::sleep(Duration::from_millis(300));
+        screen.write_all(b"\x03").expect("type");
+        wait_for(&mut screen, "key  03");
+        let size = Winsize {
+            ws_row: 50,
+            ws_col: 132,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        tcsetwinsize(&screen, size).expect("resize");
+        kill_process(Pid::from_child(&child), Signal::WINCH).expect("signal");
+        let seen = wait_for(&mut screen, "<exit 4>");
+        assert!(!seen.contains("]52;"), "{seen:?}");
+        assert!(seen.contains("bye\x1b[?1049l"), "the screen is put back: {seen:?}");
+        assert!(canonical(), "the terminal is as it was");
+        assert!(child.wait().expect("wait").success());
+    }
+}

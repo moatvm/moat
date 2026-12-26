@@ -1,5 +1,6 @@
 //! What signals to the session process mean, depending on how far the session is.
 
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -143,7 +144,11 @@ impl Shared {
             (_, Action::Resize) => return,
             (Phase::Finishing { asked: asked @ false }, _) => {
                 *asked = true;
-                eprintln!("moat: still fetching the agent's work. Interrupt again to give it up.");
+                // Not eprintln!, which panics when the terminal is gone.
+                let _ = writeln!(
+                    io::stderr(),
+                    "moat: still fetching the agent's work. Interrupt again to give it up."
+                );
                 return;
             }
             (_, Action::Send(number)) => *number,

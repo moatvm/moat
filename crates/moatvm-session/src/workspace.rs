@@ -363,4 +363,4 @@ pub(crate) fn remove(dir: &Path) {
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "workspace_tests.rs"]
-mod tests;
+pub(crate) mod tests;

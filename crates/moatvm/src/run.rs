@@ -1,6 +1,6 @@
 //! `moat run`: reads the policy and the credentials, and starts a session with them.
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
 use moatvm_policy::{Mode, Preset};
@@ -35,7 +35,8 @@ pub fn run(args: RunArgs) -> u8 {
 /// Everything Moat itself says goes to standard error: standard output belongs to the agent.
 fn say(text: &str) {
     for line in text.lines() {
-        eprintln!("moat: {line}");
+        // Not eprintln!, which panics when the terminal is gone. The result still has to be fetched then.
+        let _ = writeln!(std::io::stderr(), "moat: {line}");
     }
 }
 
