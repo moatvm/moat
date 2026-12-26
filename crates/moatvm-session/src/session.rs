@@ -58,10 +58,12 @@ const CA_VARIABLES: [&str; 8] = [
 /// What sessions need of this machine.
 #[derive(Clone, Debug)]
 pub struct Machine {
-    /// Moat's own directory: images, disks and logs. It belongs to root.
+    /// Moat's own directory: images, disks and logs. It belongs to root, and on macOS to the user.
     pub state: PathBuf,
-    /// The directory with `firecracker`, `jailer`, `vmlinux`, `mke2fs` and `moat-init`.
+    /// The directory with `vmlinux`, `mke2fs` and `moat-init`, and on Linux `firecracker` and `jailer`.
     pub parts: PathBuf,
+    /// The program `moat`. On macOS it is started again for the network of the VM.
+    pub program: PathBuf,
 }
 
 /// One session.
@@ -139,7 +141,7 @@ impl Session {
             #[cfg(not(target_os = "macos"))]
             jailer: part("jailer"),
             #[cfg(target_os = "macos")]
-            network_process: std::env::current_exe().map_err(|e| Error::io("find this program", e))?,
+            network_process: machine.program.clone(),
             kernel: part("vmlinux"),
         })?;
         for problem in host.problems() {
@@ -477,5 +479,14 @@ mod tests {
             assert_eq!(env[name], value);
         }
         assert!(!env.contains_key("broken"));
+    }
+
+    /// Every connection of the guest takes two, and macOS starts programs with 256.
+    #[test]
+    fn many_files_can_be_open() {
+        raise_open_files();
+        let limit = getrlimit(Resource::Nofile);
+        let wanted = limit.maximum.map_or(OPEN_FILES, |maximum| maximum.min(OPEN_FILES));
+        assert!(limit.current.is_none_or(|current| current >= wanted), "{limit:?}");
     }
 }

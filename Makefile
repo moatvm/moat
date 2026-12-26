@@ -50,15 +50,21 @@ mke2fs: ## Build the pinned mke2fs, which makes the root file systems
 
 dist: build-init image-claude mke2fs ## Build moat with all it needs for `moat run`, into target/dist
 	$(CARGO) build --release --locked -p moatvm
-	deploy/fetch-firecracker.sh "$(ARTIFACTS)"
 	deploy/kernel/build.sh "$(ARTIFACTS)"
-	@set -e; . deploy/versions.env; mkdir -p "$(DIST)/bin"; \
-	install -m 755 target/release/moat "$(DIST)/bin/moat"; \
-	install -m 755 "target/$(INIT_TARGET)/release/moat-init" "$(ARTIFACTS)/firecracker" "$(ARTIFACTS)/jailer" \
-		"$(ARTIFACTS)/mke2fs" \
-		"$(DIST)/lib/moat/"; \
-	install -m 644 "$(ARTIFACTS)/vmlinux-$$KERNEL_VERSION-$$KERNEL_BUILD" "$(DIST)/lib/moat/vmlinux"; \
-	echo "$(DIST)/bin/moat"
+	mkdir -p "$(DIST)/bin"
+	install -m 755 target/release/moat "$(DIST)/bin/moat"
+	install -m 755 "target/$(INIT_TARGET)/release/moat-init" "$(ARTIFACTS)/mke2fs" "$(DIST)/lib/moat/"
+ifeq ($(shell uname -s),Darwin)
+	deploy/macos/sign.sh "$(DIST)/bin/moat"
+	@set -e; . deploy/versions.env; \
+	install -m 644 "$(ARTIFACTS)/vmlinux-$$KERNEL_VERSION-$$KERNEL_BUILD-aarch64" "$(DIST)/lib/moat/vmlinux"
+else
+	deploy/fetch-firecracker.sh "$(ARTIFACTS)"
+	install -m 755 "$(ARTIFACTS)/firecracker" "$(ARTIFACTS)/jailer" "$(DIST)/lib/moat/"
+	@set -e; . deploy/versions.env; \
+	install -m 644 "$(ARTIFACTS)/vmlinux-$$KERNEL_VERSION-$$KERNEL_BUILD" "$(DIST)/lib/moat/vmlinux"
+endif
+	@echo "$(DIST)/bin/moat"
 
 test: mke2fs ## Run all tests
 	MOAT_TEST_ARTIFACTS="$(ARTIFACTS)" $(CARGO) test --workspace --locked
@@ -66,7 +72,7 @@ test: mke2fs ## Run all tests
 test-root test-vm test-session test-red-team: export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER = $(AS_ROOT)
 
 # On macOS a program that starts VMs has to be signed, and needs no root.
-test-vm: export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER = $(CURDIR)/deploy/macos/run-signed.sh
+test-vm test-session: export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER = $(CURDIR)/deploy/macos/run-signed.sh
 
 test-root: ## Firewall and network tests, on Linux as root (AS_ROOT=env if you are root)
 	$(CARGO) test -p moatvm-vm --lib --locked -- --ignored
@@ -83,7 +89,7 @@ else
 endif
 
 # The parts together, and the real services at the other end of the proxy.
-test-session: dist ## Tests of whole sessions against npm, GitHub and Anthropic, on Linux with KVM as root
+test-session: dist ## Tests of whole sessions against npm, GitHub and Anthropic, on Linux with KVM as root or on macOS
 	MOAT_LIB_DIR="$(CURDIR)/$(DIST)/lib/moat" MOAT_STATE_DIR="$(ARTIFACTS)/sessions" MOAT="$(CURDIR)/$(DIST)/bin/moat" \
 	$(CARGO) test -p moatvm --test session --locked -- --ignored --test-threads=1
 

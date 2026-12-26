@@ -13,6 +13,8 @@ sudo -E target/dist/bin/moat run claude --policy npm,github-read -- \
   --dangerously-skip-permissions -p "Fix the failing tests"
 ```
 
+**On macOS it is the same without `sudo -E`:** nothing there needs root, and `moat` refuses to run with it.
+
 `sudo -E` passes the key on. **With the usual `sudo`, do not use `--preserve-env=ANTHROPIC_API_KEY`:** it writes the
 value of variables that are named there into the system's log. sudo-rs, which is Ubuntu's `sudo` since 25.10, does not log
 it. It knows only that form and ignores `-E`.
@@ -66,7 +68,8 @@ bytes. So
 - from there a `git fetch` with `fsckObjects` takes the commits into the user's repository. It refuses trees that
   would write into `.git`, `.gitmodules` that run commands, and commits with something missing, and then takes nothing;
 - hooks are off (`core.hooksPath=/dev/null`), also the user's own, and nothing is checked out, so no filter runs;
-- Git may use at most 4 GiB of address space there, because a small pack can describe a huge object;
+- Git may use at most 4 GiB of address space there, because a small pack can describe a huge object. macOS has no such
+  limit, so Moat looks at the memory of Git every 100 ms there and ends it above 4 GiB;
 - the name of the branch comes from the host, never from the guest.
 
 If a result is refused, the bundle stays next to the log and Moat says where, so the work is not lost.
@@ -147,11 +150,11 @@ then.
 
 ## Files on the host
 
-| `MOAT_STATE_DIR`, default `/var/lib/moat` | |
+| `MOAT_STATE_DIR`, default `/var/lib/moat`, on macOS `~/Library/Application Support/moat` | |
 |---|---|
 | `images/` | converted images |
 | `vms/` | the jails of running VMs |
-| `work/<session>/` | disk and transfer of a running session, gone with it. Only root can read the disk |
+| `work/<session>/` | disk and transfer of a running session, gone with it. Only root can read the disk, on macOS only the user |
 | `sessions/<session>.jsonl` | its log, which belongs to the user. It takes at most 1 GiB; then nothing gets through any more |
 | `sessions/<session>.txt` | what Moat said during the session, also the user's |
 | `run/<session>` | the [socket](attach.md#the-socket) of a running session |
@@ -176,7 +179,7 @@ user that is not root. Without `fallocate` nothing of the disk is set aside.
 |---|---|---|
 | Arguments, policy, environment, terminal filter, clean-up | nothing | `make test` |
 | The workspace, against the real `moat-init` server without a VM: the way in and out, and bundles an attacker made | Git, Linux | `make test` |
-| Whole sessions against npm, GitHub and the Anthropic API | root, KVM, the internet, Docker or Podman | `make test-session` |
+| Whole sessions against npm, GitHub and the Anthropic API | the internet, Docker or Podman, on Linux also root and KVM | `make test-session` |
 | Attacks on whole sessions, as root in the VM ([red-team.md](red-team.md)) | root, KVM, Docker or Podman | `make test-red-team` |
 
 `make test-session` tries the ways out from inside the VM: foreign key, `npm publish`, a gist, a push, fronting, DNS,

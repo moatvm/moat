@@ -34,7 +34,7 @@ const SHORT: Duration = Duration::from_secs(30);
 const MAX_POLICY: u64 = 1 << 20;
 /// Address space in KiB of a Git process that reads what the guest wrote. A pack of a few kilobytes can describe an
 /// object of many gigabytes.
-const MEMORY_KIB: &str = "4194304";
+const MEMORY_KIB: u64 = 4 << 20;
 
 /// How long the guest may take to kill its processes. A guest that is out of memory needs some seconds.
 const STOP_TIME: Duration = Duration::from_secs(60);
@@ -340,8 +340,9 @@ impl Repository {
         let checked = |dir: &Path, args: &[&str]| {
             let mut command = self.user.command("sh");
             command
+                // This fails on macOS, where `output_within` looks after the memory.
                 .args(["-c", r#"ulimit -v "$1" 2>/dev/null; shift; exec git "$@""#, "moat-git"])
-                .arg(MEMORY_KIB);
+                .arg(MEMORY_KIB.to_string());
             if dir == quarantine {
                 // Named, because Git can be told not to find a bare repository by itself (safe.bareRepository).
                 command.arg("--git-dir").arg(dir);
@@ -354,7 +355,7 @@ impl Repository {
             for setting in SAFE {
                 command.args(["-c", setting]);
             }
-            user::output(command.args(args), LONG).map_err(failed)
+            user::output_within(command.args(args), LONG, Some(MEMORY_KIB)).map_err(failed)
         };
         let path = bundle
             .to_str()

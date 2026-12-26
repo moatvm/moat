@@ -56,14 +56,14 @@ Options:
 
 Environment:
   ANTHROPIC_API_KEY  The key for the Anthropic API. The VM gets a placeholder; the proxy puts in the key.
-  MOAT_STATE_DIR     Images, disks and session logs, default /var/lib/moat
-  MOAT_LIB_DIR       Firecracker, the kernel and so on, default ../lib/moat next to the program
-
+  MOAT_STATE_DIR     Images, disks and session logs, default /var/lib/moat, and on macOS
+                     ~/Library/Application Support/moat
+  MOAT_LIB_DIR       The kernel, Firecracker and so on, default ../lib/moat next to the program
   MOAT_KEY           The key that opens Moat's menu, such as ctrl-], or none; default ctrl-q
 
 On a terminal the session goes on if you leave it (Ctrl-Q, then d) or close the window: moat attach shows it again.
 
-Starting a VM needs root: sudo -E moat run claude
+On Linux, starting a VM needs root: sudo -E moat run claude
 ";
 
 const USAGE_LS: &str = "\

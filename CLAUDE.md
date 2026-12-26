@@ -72,8 +72,8 @@ or let rustup install it on first use. To change the Rust version, edit both fil
 | Firewall tests, on Linux as root | `make test-root` |
 | Tests with real microVMs, on Linux with KVM as root, or on macOS on Apple silicon | `make test-vm` |
 | The pinned `mke2fs` for the tests of `moatvm-rootfs` (`make test` runs it) | `make mke2fs` |
-| `moat` with Firecracker, kernel and image, into `target/dist` | `make dist` |
-| Tests of whole sessions against the real services, on Linux with KVM as root | `make test-session` |
+| `moat` with kernel, image and on Linux Firecracker, into `target/dist` | `make dist` |
+| Tests of whole sessions against the real services, on Linux with KVM as root, or on macOS on Apple silicon | `make test-session` |
 | Attacks from inside of whole sessions ([docs/red-team.md](docs/red-team.md)), on Linux with KVM as root | `make test-red-team` |
 | Format | `make fmt` |
 | The static `moat-init` / its tests in a microVM (needs KVM, [docs/init.md](docs/init.md#tests)) | `make build-init` / `make test-init-vm KERNEL=…` |

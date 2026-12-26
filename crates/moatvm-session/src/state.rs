@@ -38,7 +38,8 @@ pub(crate) fn prepare(state: &Path) -> Result<()> {
         if let Some(parent) = state.parent() {
             fs::create_dir_all(parent).map_err(|e| Error::io(&format!("create {}", parent.display()), e))?;
         }
-        make(state, 0o755)?;
+        // On macOS everything in it is the user's, also the disks of the VMs, so nobody else gets in at all.
+        make(state, if cfg!(target_os = "macos") { 0o700 } else { 0o755 })?;
     }
     // Nobody else needs to know which sessions there are.
     make(&state.join("work"), 0o711)?;

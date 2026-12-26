@@ -74,7 +74,7 @@ Questions of the agent to the terminal get no answer while nobody is there.
 
 Every session listens at `run/<session>` in the state directory. Root owns the directory `run`, so nobody can put
 another socket there. The socket itself belongs to the user, with mode 0600, and the session process also asks the
-kernel who is at the other end (`SO_PEERCRED`): the user or root, nobody else.
+kernel who is at the other end (`SO_PEERCRED`, on macOS `getpeereid`): the user or root, nobody else.
 
 The messages are frames as in the [guest protocol](proto.md#frames), with JSON in them. The first one names the
 version of the protocol and what the connection is for:
@@ -83,15 +83,15 @@ version of the protocol and what the connection is for:
 |---|---|
 | `info` | name, agent, state, age and repository of the session, and how programs run in its VM |
 | `attach` | keys and sizes in one direction, output in the other |
-| `dial` | hands over an open connection to `moat-init` in the VM |
+| `dial` | hands over an open connection to `moat-init` in the VM. The other side confirms it with one byte, and until then the session process keeps the connection open, too: macOS closes one that is on its way otherwise |
 | `stop` | ends the agent as SIGTERM does, and says how the session goes on until it is over |
 
 A session keeps the version it was started with. A newer `moat` is told so instead of guessing.
 
-**The session process is root and its clients are not**, so it does nothing for them that the user could not do anyway.
-No operation takes a path, a command or an environment. `exec` and `pull` do their work in the client, as the user, over
-the connection from `dial`: the session process only opens it. The size of messages, the time to send the first
-one and the number of connections (64) are limited.
+**On Linux the session process is root and its clients are not**, so it does nothing for them that the user could not
+do anyway. No operation takes a path, a command or an environment. `exec` and `pull` do their work in the client, as
+the user, over the connection from `dial`: the session process only opens it. The size of messages, the time to send
+the first one and the number of connections (64) are limited.
 
 The agent cannot reach the socket: it is on the host, and the VM has no connection that starts there.
 
@@ -144,4 +144,4 @@ because they have not done anything.
 | The screen: random output drawn from memory equals the original; keys, queues, messages | nothing | `make test` |
 | Session process and view on pseudo-terminals, against the real `moat-init` server without a VM: leaving, coming back, displacing, a terminal that takes nothing, strangers at the socket | Linux | `make test` |
 | `pull` during a session, history that was rewritten, a branch that is checked out | Git, Linux | `make test` |
-| The program itself: `moat run claude`, leave, and everything else as the user without root | root, KVM, Docker or Podman | `make test-session` |
+| The program itself: `moat run claude`, leave, and everything else as the user without root | Docker or Podman, on Linux also root and KVM | `make test-session` |

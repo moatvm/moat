@@ -24,6 +24,7 @@ pub fn machine() -> Machine {
     Machine {
         state: from_env("MOAT_STATE_DIR"),
         parts: from_env("MOAT_LIB_DIR"),
+        program: from_env("MOAT"),
     }
 }
 
@@ -69,11 +70,45 @@ pub fn assert_clean() {
         .collect();
     assert!(work.is_empty(), "{work:?}");
     assert_eq!(fs::read_dir(state.join("run")).expect("run").count(), 0);
-    let jails = fs::read_dir(state.join("vms/jail/firecracker")).expect("jails").count();
-    assert_eq!(jails, 0);
+    let vms = if cfg!(target_os = "macos") {
+        "vms"
+    } else {
+        "vms/jail/firecracker"
+    };
+    let left = fs::read_dir(state.join(vms)).expect("VMs");
+    let left: Vec<_> = left
+        .map(|entry| entry.expect("entry").file_name())
+        .filter(|name| name != ".lock")
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 /// The processes of sessions that were started at a terminal. They are not children of the test, and go on without it.
+#[cfg(target_os = "macos")]
+fn session_processes() -> Vec<Pid> {
+    let moat = fs::canonicalize(from_env("MOAT")).expect("moat");
+    let is_one = |command: &str| {
+        let program = command.strip_suffix(" session-process").map(Path::new);
+        program
+            .and_then(|program| fs::canonicalize(program).ok())
+            .is_some_and(|program| program == moat)
+    };
+    ps(&["-axo", "pid=,args="])
+        .lines()
+        .filter_map(|line| line.trim_start().split_once(' '))
+        .filter(|(_, command)| is_one(command.trim()))
+        .filter_map(|(pid, _)| Pid::from_raw(pid.parse().ok()?))
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn ps(args: &[&str]) -> String {
+    let output = Command::new("/bin/ps").args(args).output().expect("ps");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// The processes of sessions that were started at a terminal. They are not children of the test, and go on without it.
+#[cfg(target_os = "linux")]
 fn session_processes() -> Vec<Pid> {
     let moat = fs::canonicalize(from_env("MOAT")).expect("moat");
     let is_one = |dir: &Path| {
@@ -97,9 +132,20 @@ pub fn assert_hidden(key: &str) -> usize {
     let has_key = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains(key);
     let processes = session_processes();
     for pid in &processes {
-        let dir = Path::new("/proc").join(pid.as_raw_nonzero().to_string());
+        let pid = pid.as_raw_nonzero().to_string();
+        #[cfg(target_os = "macos")]
+        {
+            // With the environment, which shows that there is something to see.
+            let text = ps(&["-Ewwo", "command=", "-p", &pid]);
+            assert!(text.contains("session-process") && text.contains("HOME="), "{text}");
+            assert!(
+                !has_key(text.as_bytes()),
+                "the key is in the arguments or the environment"
+            );
+        }
+        #[cfg(target_os = "linux")]
         for file in ["cmdline", "environ"] {
-            let bytes = fs::read(dir.join(file)).expect(file);
+            let bytes = fs::read(Path::new("/proc").join(&pid).join(file)).expect(file);
             assert!(!has_key(&bytes), "the key is in {file}");
         }
     }
@@ -141,7 +187,12 @@ impl Drop for Terminal {
 
 impl Terminal {
     pub fn new(rows: u16, cols: u16, mut command: Command) -> Self {
-        let screen = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC).expect("openpt");
+        let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY;
+        // macOS has no flag for this. If the program got this end as well, it would not notice that the terminal closes.
+        #[cfg(target_os = "linux")]
+        let flags = flags | OpenptFlags::CLOEXEC;
+        let screen = openpt(flags).expect("openpt");
+        rustix::io::fcntl_setfd(&screen, rustix::io::FdFlags::CLOEXEC).expect("close it for others");
         grantpt(&screen).expect("grantpt");
         unlockpt(&screen).expect("unlockpt");
         let name = ptsname(&screen, Vec::new()).expect("ptsname");
@@ -153,8 +204,10 @@ impl Terminal {
             ws_xpixel: 0,
             ws_ypixel: 0,
         };
-        tcsetwinsize(&screen, size).expect("size");
-        let program = command.stdin(end()).stdout(end()).stderr(end()).spawn().expect("start");
+        // macOS takes a size only once the other end is open.
+        let first = end();
+        tcsetwinsize(&first, size).expect("size");
+        let program = command.stdin(first).stdout(end()).stderr(end()).spawn().expect("start");
         Self {
             screen: screen.into(),
             program,

@@ -1,7 +1,7 @@
 # The microVM on macOS
 
-**Status:** the backend is implemented and tested with real VMs. [The session](#the-session-on-macos) does not run on
-macOS yet, so `moat run` refuses to start there; what that needs is a proposal.
+**Status:** implemented. `moat run` works on macOS, and the tests of whole sessions pass. The gate of the macOS phase is
+the [red-team suite](red-team.md), which does not run there yet: see [Open](#open).
 
 The macOS backend of `moatvm-vm` runs a session's VM with Apple's
 [Virtualization.framework](https://developer.apple.com/documentation/virtualization), as
@@ -62,20 +62,20 @@ which attacks that is about.
 
 - **No root.** The state is in `~/Library/Application Support/moat`. Everything in there is the user's, so other
   programs of the user can read the disk of a session. The threat model says so already for the session's socket.
-- **The memory of Git.** When the result is taken over, `ulimit -v` keeps a crafted pack from filling the memory
-  ([run.md](run.md#workspace)). **On macOS that command fails, and the error is hidden.** The proposal: look at the
-  memory of the process every 100 ms, end it above 4 GiB, and let the import fail if the limit cannot be set or
-  watched.
-- `moat attach` passes connections with the guest from one process to another. macOS can lose what is in a Unix socket
-  on that way ([stack.md](stack.md#a-process-of-its-own)). These are vsock connections, so they should not be
-  affected, but that has to be tried.
+- **The memory of Git.** When the result is taken over, `ulimit -v` keeps a crafted pack from filling the memory on
+  Linux ([run.md](run.md#workspace)). macOS has nothing like it. So the session process looks every 100 ms how much
+  memory Git and what it has started take, and ends them above 4 GiB, or if it cannot find out. In between they can
+  take more.
+- `moat attach` and the other commands get their connection with the guest from the session process. macOS closes a
+  connection that is on its way to another process and that nobody else has open, so the session process keeps its
+  copy until the other side confirms ([attach.md](attach.md#the-socket)).
 - Who connects to the session's socket comes from `getpeereid` instead of `SO_PEERCRED`.
 
 ## Signing
 
 A program that starts a VM needs the entitlement `com.apple.security.virtualization`. For a build on the same machine an
 ad-hoc signature is enough. `make test-vm` has Cargo start the tests through
-[`run-signed.sh`](../deploy/macos/run-signed.sh), which signs them. `make dist` has to do the same with `moat`. Whether
+[`run-signed.sh`](../deploy/macos/run-signed.sh), which signs them. `make dist` signs `moat` in the same way. Whether
 downloads need a Developer ID and notarization is open until there is a release.
 
 ## Tests
@@ -86,7 +86,10 @@ networks of macOS and Docker for other VMs, to the tailnet and the internet, wit
 the test listens on all addresses of the machine meanwhile. The others kill the session, the network process and the
 guest, and look at what is left.
 
-They run on the maintainer's Mac, by hand. GitHub's Macs cannot
+`make test-session` runs the tests of whole sessions, which are the same as on Linux: against npm, GitHub and the
+Anthropic API.
+
+Both run on the maintainer's Mac, by hand. GitHub's Macs cannot
 [start VMs](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
 
 ## Requirements
@@ -97,7 +100,7 @@ supported. Images for `linux/arm64` only: Rosetta would need a shared directory 
 ## Open
 
 - **The red-team suite** counts what arrives outside of the VM, in network namespaces. macOS has none. It is the gate of
-  the macOS phase, so this needs an answer before the backend counts as done.
+  the macOS phase, so this needs an answer before macOS counts as supported.
 - **Sleep:** what the guest's clock and its connections do when the Mac wakes up.
 - **Memory** that the guest has freed does not come back to the host. Several sessions can fill a Mac.
 - **Snapshots** pay off only if there is more in them than a booted VM: a VM boots in 0.3 s, and to restore one took

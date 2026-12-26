@@ -1,9 +1,10 @@
 //! Whole sessions: a real microVM, the image of `moat run claude`, and the real npm, GitHub and Anthropic API at the
-//! other end of the proxy. They need root, KVM, the internet and `make dist`: `make test-session` sees to that.
+//! other end of the proxy. They need the internet, `make dist`, and root and KVM on Linux: `make test-session` sees to
+//! that.
 //!
 //! No test needs an API key. The Anthropic API refuses the made-up one, which shows that the request got there.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 mod common;
 

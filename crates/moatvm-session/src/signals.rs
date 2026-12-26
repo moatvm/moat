@@ -153,10 +153,16 @@ fn ignored(number: u32) -> bool {
         .is_some_and(|mask| mask & (1 << (number - 1)) != 0)
 }
 
-/// There are no sessions on other systems so far.
+/// macOS tells only the process itself, through a call that is not safe. But a shell cannot catch a signal that was
+/// ignored when it started, and it starts with what we ignore. So one of them says whether it has survived the signal.
 #[cfg(not(target_os = "linux"))]
-fn ignored(_: u32) -> bool {
-    false
+fn ignored(number: u32) -> bool {
+    let script = r#"trap exit "$1"; kill -s "$1" $$; echo ignored"#;
+    let output = std::process::Command::new("/bin/sh")
+        .args(["-c", script, "moat", &number.to_string()])
+        .stderr(std::process::Stdio::null())
+        .output();
+    output.is_ok_and(|output| output.stdout.starts_with(b"ignored"))
 }
 
 impl Drop for Signals {

@@ -2,8 +2,9 @@
 
 Moat runs coding agents (Claude Code, Codex or your own) in a microVM with egress and ingress you control.
 
-> **Status: early development.** On Linux, `moat run claude` runs Claude Code in a microVM; it still needs root, and
-> there is no release. The rest follows in the [phases](docs/concept.md#phases) of the concept.
+> **Status: early development.** `moat run claude` runs Claude Code in a microVM, on Linux as root and on macOS
+> without. On macOS the attacks on whole sessions are not tested yet. There is no release. The rest follows in the
+> [phases](docs/concept.md#phases) of the concept.
 
 ## The idea
 
@@ -39,6 +40,9 @@ make dist           # target/dist: moat, Firecracker, the guest kernel and the i
 cd ~/my-project
 sudo -E ~/moat/target/dist/bin/moat run claude --policy npm,github-read
 ```
+
+On a Mac with Apple silicon and macOS 26 or newer it is the same without `sudo -E`. `make dist` needs the Xcode Command
+Line Tools and Docker or Podman there ([docs/vm-macos.md](docs/vm-macos.md)).
 
 Claude Code starts on a clone of the repository, and its commits come back as the branch `moat/<session>`. How that
 works is in [docs/run.md](docs/run.md).

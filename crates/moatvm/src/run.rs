@@ -41,8 +41,8 @@ struct Request {
 
 /// Runs a session and returns the exit code of the agent.
 pub fn run(args: RunArgs) -> Result<u8, Error> {
-    if !cfg!(target_os = "linux") {
-        return Err(Error::Invalid("microVMs run only on Linux so far".to_owned()));
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return Err(Error::Invalid("microVMs run only on Linux and macOS".to_owned()));
     }
     let api_key = std::env::var(API_KEY).ok();
     if moatvm_session::interactive() {
@@ -84,6 +84,11 @@ fn finish(server: &Server, result: Result<u8, Error>) -> u8 {
 
 fn session(args: RunArgs, api_key: Option<String>, server: &Arc<Server>) -> Result<u8, Error> {
     let say = |text: &str| server.say(text);
+    if cfg!(target_os = "macos") && moatvm_session::is_root() {
+        return Err(Error::Invalid(
+            "on macOS moat needs no root and must not have it: run it without sudo".to_owned(),
+        ));
+    }
     let machine = machine()?;
     let dir = std::env::current_dir().map_err(|e| Error::Invalid(format!("the current directory: {e}")))?;
     let repository = Repository::open(&dir, User::current()?)?;
@@ -173,27 +178,41 @@ fn from_env(name: &str) -> Result<Option<PathBuf>, Error> {
 
 /// Where the state of all sessions is.
 pub fn state() -> Result<PathBuf, Error> {
-    Ok(from_env("MOAT_STATE_DIR")?.unwrap_or_else(|| PathBuf::from("/var/lib/moat")))
+    match from_env("MOAT_STATE_DIR")? {
+        Some(dir) => Ok(dir),
+        // Nothing there runs as root, so everything is the user's.
+        None if cfg!(target_os = "macos") => Ok(User::current()?.home().join("Library/Application Support/moat")),
+        None => Ok(PathBuf::from("/var/lib/moat")),
+    }
 }
 
 /// Where the parts and the state are. `make dist` lays out the first.
 fn machine() -> Result<Machine, Error> {
+    let program = std::env::current_exe().map_err(|e| Error::Invalid(format!("find this program: {e}")))?;
     let parts = match from_env("MOAT_LIB_DIR")? {
         Some(dir) => dir,
         None => {
-            let program = std::env::current_exe().map_err(|e| Error::Invalid(format!("find this program: {e}")))?;
             let prefix = program.parent().and_then(|dir| dir.parent());
             prefix.map(|dir| dir.join("lib/moat")).unwrap_or_default()
         }
     };
     if !parts.is_dir() {
+        let firecracker = if cfg!(target_os = "macos") {
+            ""
+        } else {
+            "firecracker, jailer, "
+        };
         return Err(Error::Invalid(format!(
-            "{} does not exist: it should have firecracker, jailer, vmlinux, mke2fs, moat-init and the image \
+            "{} does not exist: it should have {firecracker}vmlinux, mke2fs, moat-init and the image \
              (make dist, or set MOAT_LIB_DIR)",
             parts.display()
         )));
     }
-    Ok(Machine { state: state()?, parts })
+    Ok(Machine {
+        state: state()?,
+        parts,
+        program,
+    })
 }
 
 fn presets(names: &[String]) -> Result<Vec<Preset>, Error> {
@@ -221,6 +240,11 @@ fn access(subscription: bool, key: Option<String>) -> Result<Access, Error> {
                 .to_owned(),
         )),
         Some(key) => Ok(Access::ApiKey(key)),
+        None if cfg!(target_os = "macos") => Err(Error::Invalid(
+            "ANTHROPIC_API_KEY is not set.\n\
+             Or sign in to your Claude subscription inside the VM with --subscription"
+                .to_owned(),
+        )),
         None => Err(Error::Invalid(
             "ANTHROPIC_API_KEY is not set. With sudo it has to be passed on: \
              sudo -E moat run claude\n\
@@ -243,7 +267,9 @@ mod tests {
         assert_eq!(access(true, None).ok(), Some(Access::Subscription));
         for missing in [None, Some(String::new())] {
             let err = access(false, missing).expect_err("no key").to_string();
-            assert!(err.contains("sudo -E") && err.contains("--subscription"), "{err}");
+            assert!(err.contains("--subscription"), "{err}");
+            // Nobody should get used to that where it is not needed.
+            assert_eq!(err.contains("sudo -E"), !cfg!(target_os = "macos"), "{err}");
         }
     }
 
