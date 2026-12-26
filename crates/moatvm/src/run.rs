@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 
-use moatvm_policy::{Mode, Preset};
+use moatvm_policy::{HostName, HostPattern, Mode, Policy, Preset};
 use moatvm_rootfs::Reference;
-use moatvm_session::agent::{self, Access, Agent};
+use moatvm_session::agent::{self, Access, Agent, Provider};
 use moatvm_session::{Error, Imported, Machine, Repository, Server, Session, Spec, User, Viewed, client, hide_memory};
 use moatvm_vmd::SOCKET;
 use serde::{Deserialize, Serialize};
@@ -15,64 +15,135 @@ use serde::{Deserialize, Serialize};
 use crate::cli::{EXIT_MOAT, EXIT_OK};
 use crate::sessions::key;
 
-/// The arguments of `moat run claude`.
+/// What `moat run` runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Program {
+    #[default]
+    Claude,
+    Codex,
+    Shell,
+    /// The first of the arguments.
+    Command,
+}
+
+impl Program {
+    /// Who runs its model.
+    pub fn provider(self) -> Option<Provider> {
+        match self {
+            Self::Claude => Some(Provider::Anthropic),
+            Self::Codex => Some(Provider::OpenAi),
+            Self::Shell | Self::Command => None,
+        }
+    }
+
+    /// Its image in the directory with Moat's parts.
+    fn image(self) -> &'static str {
+        match self {
+            Self::Claude => "images/claude",
+            Self::Codex => "images/codex",
+            Self::Shell | Self::Command => "images/base",
+        }
+    }
+}
+
+/// `--secret NAME=HOST:HEADER`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretArg {
+    /// The variable, here and in the VM.
+    pub name: String,
+    pub host: String,
+    pub header: Option<String>,
+}
+
+/// The arguments of `moat run`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunArgs {
+    pub program: Program,
     /// Names of presets, on top of those in `moat.toml`.
     pub presets: Vec<String>,
+    /// Hosts where everything is allowed.
+    pub allowed: Vec<String>,
+    pub secrets: Vec<SecretArg>,
     pub image: Option<String>,
     pub subscription: bool,
-    /// For the agent.
+    /// For the program.
     pub args: Vec<String>,
 }
 
 /// The name of the command with which `moat` starts itself again, as the process a session runs in.
 pub const SESSION_PROCESS: &str = "session-process";
 
-/// The variable with the key for the Anthropic API.
-const API_KEY: &str = "ANTHROPIC_API_KEY";
-
 /// What the session process gets from `moat run`.
 #[derive(Serialize, Deserialize)]
 struct Request {
     args: RunArgs,
-    /// Not in the environment and not among the arguments, where other programs could see it.
-    api_key: Option<String>,
+    values: Values,
 }
 
-/// Runs a session and returns the exit code of the agent.
+/// The credentials. They are not in the environment and not among the arguments of the session process, where other
+/// programs could see them.
+#[derive(Serialize, Deserialize)]
+struct Values {
+    api_key: Option<String>,
+    /// For the secrets among the arguments, in their order.
+    secrets: Vec<String>,
+}
+
+impl Values {
+    fn from_env(args: &RunArgs) -> Result<Self, Error> {
+        let secrets = args.secrets.iter().map(|secret| {
+            let value = std::env::var(&secret.name).ok().filter(|value| !value.is_empty());
+            value.ok_or_else(|| Error::Invalid(format!("--secret {0}: {0} is not set, or no text", secret.name)))
+        });
+        Ok(Self {
+            secrets: secrets.collect::<Result<_, _>>()?,
+            api_key: args
+                .program
+                .provider()
+                .and_then(|provider| std::env::var(provider.key_variable()).ok()),
+        })
+    }
+}
+
+/// Runs a session and returns the exit code of the program.
 pub fn run(args: RunArgs) -> Result<u8, Error> {
     if !cfg!(target_os = "linux") {
         return Err(Error::Invalid("microVMs run only on Linux so far".to_owned()));
     }
     // Behind sudo this also gives up root, which nothing here needs.
     User::current()?;
-    hide_key()?;
-    let api_key = std::env::var(API_KEY).ok();
+    hide_credentials()?;
+    let values = Values::from_env(&args)?;
     if moatvm_session::interactive() {
         // The session gets a process of its own, so that it can go on without this terminal.
         let key = key()?;
         let program = std::env::current_exe().map_err(|e| Error::Invalid(format!("find this program: {e}")))?;
         let mut command = Command::new(program);
-        command.arg(SESSION_PROCESS).env_remove(API_KEY);
-        return client::start(command, key, Request { args, api_key }).map(Viewed::code);
+        command.arg(SESSION_PROCESS);
+        for provider in [Provider::Anthropic, Provider::OpenAi] {
+            command.env_remove(provider.key_variable());
+        }
+        for secret in &args.secrets {
+            command.env_remove(&secret.name);
+        }
+        return client::start(command, key, Request { args, values }).map(Viewed::code);
     }
     let server = Arc::new(Server::foreground());
-    let code = finish(&server, session(args, api_key, &server));
+    let code = finish(&server, session(args, values, &server));
     Ok(code)
 }
 
-/// Keeps the key from other programs of the user. This comes before this process has it, or as soon as it can.
-fn hide_key() -> Result<(), Error> {
-    hide_memory().map_err(|e| Error::Invalid(format!("protect the key: {e}")))
+/// Keeps the credentials from other programs of the user. This comes before this process has them, or as soon as it can.
+fn hide_credentials() -> Result<(), Error> {
+    hide_memory().map_err(|e| Error::Invalid(format!("protect the credentials: {e}")))
 }
 
 /// The process a session runs in. Its standard input is the connection to `moat run`.
 pub fn session_process() -> Result<u8, Error> {
-    hide_key()?;
-    let (server, Request { args, api_key }) = Server::background()?;
+    hide_credentials()?;
+    let (server, Request { args, values }) = Server::background()?;
     let server = Arc::new(server);
-    Ok(finish(&server, session(args, api_key, &server)))
+    Ok(finish(&server, session(args, values, &server)))
 }
 
 /// Tells everybody how the session has ended.
@@ -85,7 +156,7 @@ fn finish(server: &Server, result: Result<u8, Error>) -> u8 {
     code
 }
 
-fn session(args: RunArgs, api_key: Option<String>, server: &Arc<Server>) -> Result<u8, Error> {
+fn session(args: RunArgs, values: Values, server: &Arc<Server>) -> Result<u8, Error> {
     let say = |text: &str| server.say(text);
     let user = User::current()?;
     let machine = machine(&user)?;
@@ -94,29 +165,60 @@ fn session(args: RunArgs, api_key: Option<String>, server: &Arc<Server>) -> Resu
 
     let file = repository.policy_file()?;
     let presets = presets(&args.presets)?;
-    let subscription = args.subscription
-        || presets.contains(&Preset::AnthropicSubscription)
-        || agent::wants_subscription(file.as_deref());
-    let access = access(subscription, api_key)?;
+    let hosts = allowed(&args.allowed)?;
+    let access = match args.program.provider() {
+        Some(provider) => {
+            let subscription = args.subscription || provider.wants_subscription(file.as_deref(), &presets);
+            Some((provider, access(provider, subscription, values.api_key)?))
+        }
+        None => None,
+    };
     let interactive = server.has_terminal();
     // Without a terminal there is nobody to ask.
     let mode = if interactive { Mode::Ask } else { Mode::Deny };
-    let policy = agent::policy(file.as_deref(), &presets, mode, &access)?;
-    let image = match args.image {
-        Some(image) => image,
-        None => {
-            let dir = machine.parts.join("images/claude");
-            format!("oci:{}", dir.display())
-        }
+    let model = access.as_ref().map(|(provider, access)| (*provider, access));
+    let policy = agent::policy(file.as_deref(), &presets, &hosts, mode, model)?;
+    let image = match &args.image {
+        Some(image) => image.parse()?,
+        None => Reference::Layout(machine.parts.join(args.program.image())),
     };
-    let image: Reference = image.parse()?;
-    let agent = Agent::claude(args.args, &access)?;
+    let mut agent = match (args.program, model) {
+        (Program::Claude, Some((_, access))) => Agent::claude(args.args, access)?,
+        (Program::Codex, Some((_, access))) => Agent::codex(args.args, access)?,
+        (Program::Shell, _) => Agent::shell(args.args),
+        _ => Agent::command(args.args),
+    };
+    for (secret, value) in args.secrets.iter().zip(&values.secrets) {
+        let host = HostName::parse(&secret.host)
+            .ok_or_else(|| Error::Invalid(format!("--secret {}: not the name of a host", secret.name)))?;
+        agent.add_secret(&secret.name, &host, secret.header.as_deref(), value)?;
+        // Without somebody to ask, only a rule or a preset opens a host in the mode `ask`.
+        let mode = match policy.mode {
+            Mode::Ask if !interactive => Mode::Deny,
+            mode => mode,
+        };
+        if !(Policy { mode, ..policy.clone() }).resolves(&host) {
+            // Not if a rule in the file denies all of it: those come first.
+            let more: Vec<_> = hosts.iter().cloned().chain(HostPattern::parse(&secret.host)).collect();
+            let hint = if agent::policy(file.as_deref(), &presets, &more, mode, model)?.resolves(&host) {
+                format!("--allow {} would", secret.host)
+            } else {
+                "a rule in moat.toml denies it".to_owned()
+            };
+            say(&format!(
+                "the policy allows nothing at {}, which {} is for ({hint})",
+                secret.host, secret.name
+            ));
+        }
+    }
 
     if repository.dirty {
         say("there are uncommitted changes, and the agent does not get them: it starts from the last commit");
     }
-    if access == Access::Subscription {
-        say("with a subscription the agent can also send data to another account at Anthropic (docs/threat-model.md)");
+    for provider in Provider::with_a_subscription(&policy) {
+        say(&format!(
+            "with a subscription the agent can also send data to another account at {provider} (docs/threat-model.md)"
+        ));
     }
     let spec = Spec {
         image,
@@ -224,24 +326,31 @@ fn presets(names: &[String]) -> Result<Vec<Preset>, Error> {
         .collect()
 }
 
-/// How the tokens of a subscription begin, for example those of `claude setup-token`.
-const SUBSCRIPTION_TOKEN: &str = "sk-ant-oat";
+fn allowed(hosts: &[String]) -> Result<Vec<HostPattern>, Error> {
+    let parse = |host: &String| {
+        HostPattern::parse(host).ok_or_else(|| {
+            Error::Invalid(format!(
+                "--allow {host}: neither the name of a host nor such as *.example.com"
+            ))
+        })
+    };
+    hosts.iter().map(parse).collect()
+}
 
-fn access(subscription: bool, key: Option<String>) -> Result<Access, Error> {
+fn access(provider: Provider, subscription: bool, key: Option<String>) -> Result<Access, Error> {
+    let name = provider.key_variable();
     match key.filter(|key| !key.is_empty()) {
         _ if subscription => Ok(Access::Subscription),
         // The proxy would hold it and put it in, and Moat never handles these.
-        Some(key) if key.trim_start().starts_with(SUBSCRIPTION_TOKEN) => Err(Error::Invalid(
-            "ANTHROPIC_API_KEY holds the token of a Claude subscription, not an API key, and Moat does not take \
-             those. Sign in to your subscription inside the VM with --subscription"
-                .to_owned(),
-        )),
+        Some(key) if agent::is_subscription_token(&key) => Err(Error::Invalid(format!(
+            "{name} holds the token of a subscription, not an API key, and Moat does not take those. Sign in to your \
+             subscription inside the VM with --subscription"
+        ))),
         Some(key) => Ok(Access::ApiKey(key)),
-        None => Err(Error::Invalid(
-            "ANTHROPIC_API_KEY is not set. Moat needs no sudo, which would not pass it on.\n\
-             Or sign in to your Claude subscription inside the VM with --subscription"
-                .to_owned(),
-        )),
+        None => Err(Error::Invalid(format!(
+            "{name} is not set. Moat needs no sudo, which would not pass it on.\n\
+             Or sign in to your subscription inside the VM with --subscription"
+        ))),
     }
 }
 
@@ -251,28 +360,37 @@ mod tests {
 
     #[test]
     fn a_subscription_has_to_be_asked_for() {
-        let key = || Some("sk-ant-x".to_owned());
-        assert_eq!(access(false, key()).ok(), Some(Access::ApiKey("sk-ant-x".to_owned())));
-        assert_eq!(access(true, key()).ok(), Some(Access::Subscription));
-        assert_eq!(access(true, None).ok(), Some(Access::Subscription));
-        for missing in [None, Some(String::new())] {
-            let err = access(false, missing).expect_err("no key").to_string();
-            assert!(err.contains("no sudo") && err.contains("--subscription"), "{err}");
+        let key = || Some("sk-x".to_owned());
+        for provider in [Provider::Anthropic, Provider::OpenAi] {
+            let access = |subscription, key| access(provider, subscription, key);
+            assert_eq!(access(false, key()).ok(), Some(Access::ApiKey("sk-x".to_owned())));
+            assert_eq!(access(true, key()).ok(), Some(Access::Subscription));
+            assert_eq!(access(true, None).ok(), Some(Access::Subscription));
+            for missing in [None, Some(String::new())] {
+                let err = access(false, missing).expect_err("no key").to_string();
+                for part in [provider.key_variable(), "no sudo", "--subscription"] {
+                    assert!(err.contains(part), "{err}");
+                }
+            }
         }
     }
 
     #[test]
     fn the_token_of_a_subscription_is_refused() {
         for token in ["sk-ant-oat01-secret", " sk-ant-oat01-secret"] {
-            let err = access(false, Some(token.to_owned())).expect_err("a token").to_string();
+            let err = access(Provider::Anthropic, false, Some(token.to_owned()));
+            let err = err.expect_err("a token").to_string();
             assert!(err.contains("--subscription") && !err.contains("secret"), "{err}");
         }
     }
 
     #[test]
-    fn unknown_presets_are_named() {
+    fn unknown_presets_and_hosts_are_named() {
         assert_eq!(presets(&["npm".to_owned()]).ok(), Some(vec![Preset::Npm]));
         let err = presets(&["pypi".to_owned()]).expect_err("unknown").to_string();
         assert!(err.contains("'pypi'") && err.contains("github-read"), "{err}");
+        assert_eq!(allowed(&["*.example.com".to_owned()]).expect("a host").len(), 1);
+        let err = allowed(&["*".to_owned()]).expect_err("everything").to_string();
+        assert!(err.contains("--allow *"), "{err}");
     }
 }

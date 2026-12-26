@@ -516,7 +516,12 @@ fn run<D: Dial>(
         }),
         code => {
             let said = String::from_utf8_lossy(&done.stderr);
-            Err(format!("exit code {code} in the guest: {}", printable(said.trim())))
+            let what = match code {
+                // What a shell says about a command that it does not find.
+                127 => "the image lacks a program that Moat needs (docs/agents.md)".to_owned(),
+                _ => format!("exit code {code} in the guest"),
+            };
+            Err(format!("{what}: {}", printable(said.trim())))
         }
     }
 }
@@ -529,6 +534,12 @@ fn so_far() -> String {
 /// Makes the directory for the workspace, for the user of `agent`.
 pub(crate) fn make_dir<D: Dial>(guest: &Guest<D>, agent: &Exec) -> Result<()> {
     prepare(guest, &Exec::default(), MAKE_DIR, &[GUEST_DIR, &agent.user])
+}
+
+/// Writes a file that everybody can read, as the user of `like`, unless the image has one there.
+pub(crate) fn write_default<D: Dial>(guest: &Guest<D>, like: &Exec, path: &str, content: &str) -> Result<()> {
+    let script = r#"if [ ! -e "$1" ]; then mkdir -p "${1%/*}"; printf '%s' "$2" >"$1"; chmod 644 "$1"; fi"#;
+    prepare(guest, like, script, &[path, content])
 }
 
 /// Kills everything in the guest but `moat-init`.

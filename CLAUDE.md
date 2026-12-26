@@ -4,7 +4,7 @@ Moat runs coding agents (Claude Code, Codex, custom agents) in a microVM with eg
 The design and its ten decisions are in [docs/concept.md](docs/concept.md), the attacks it is built against in
 [docs/threat-model.md](docs/threat-model.md). Read both before designing anything new.
 
-**Status:** phase 1. The parts are library crates (table below), and `moat run claude` joins them.
+**Status:** phase 1. The parts are library crates (table below), and `moat run` joins them.
 The work follows the [phases](docs/concept.md#phases) of the concept. Concept first: agree the design of a part with
 the maintainer before implementing it.
 
@@ -32,7 +32,7 @@ the maintainer before implementing it.
 | Crate | What |
 |---|---|
 | `crates/moatvm` | the CLI, binary `moat` |
-| `crates/moatvm-session` | a session: joins the parts, the workspace, the terminal ([docs/run.md](docs/run.md)), leaving and coming back ([docs/attach.md](docs/attach.md)) |
+| `crates/moatvm-session` | a session: joins the parts, the workspace, the terminal ([docs/run.md](docs/run.md)), agents and other programs ([docs/agents.md](docs/agents.md)), leaving and coming back ([docs/attach.md](docs/attach.md)) |
 | `crates/moatvm-proto` | the protocol between the host and the guest init, and its host side ([docs/proto.md](docs/proto.md)) |
 | `crates/moatvm-init` | PID 1 in the VM, binary `moat-init`, a static Linux binary ([docs/init.md](docs/init.md)) |
 | `crates/moatvm-policy` | the policy: `moat.toml`, rules, presets ([docs/policy.md](docs/policy.md)) |
@@ -71,7 +71,8 @@ or let rustup install it on first use. To change the Rust version, edit both fil
 | Firewall tests, on Linux as root | `make test-root` |
 | Tests with real microVMs, on Linux with KVM as root | `make test-vm` |
 | The pinned `mke2fs` for the tests of `moatvm-rootfs` (`make test` runs it, on Linux) | `make mke2fs` |
-| `moat` with Firecracker, kernel and image, into `target/dist` | `make dist` |
+| The images of `moat run` (`images/Dockerfile`), part of the next one | `make images` |
+| `moat` with Firecracker, kernel and images, into `target/dist` | `make dist` |
 | Install that with the service `moat-vmd` ([docs/vmd.md](docs/vmd.md)), before the next three | `sudo make install` |
 | Attacks on `moat-vmd` by a user in the group `moat`, on Linux with KVM | `make test-vmd` |
 | Tests of whole sessions against the real services, on Linux with KVM, as that user | `make test-session` |

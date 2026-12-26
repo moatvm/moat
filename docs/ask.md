@@ -3,8 +3,8 @@
 A policy that is too tight stops the agent, and one that is too wide lets data out. Two things help with that:
 
 - **Questions:** in `ask` mode the proxy holds a request that no rule and no preset is about, and the user decides.
-- **Upload limits:** whatever is allowed may send only so much in a session. An allowed destination is still a channel,
-  and this makes it a narrow one.
+- **Upload limits:** whatever is allowed may send only so much in a session, if the user wants that. An allowed
+  destination is still a channel, and this makes it a narrow one.
 
 Both are decided in the [proxy](proxy.md) (`ask.rs` and `limit.rs` in [`moatvm-proxy`](../crates/moatvm-proxy)); the
 session shows the questions in [Moat's menu](attach.md).
@@ -83,10 +83,29 @@ The agent draws the screen the user looks at, and it chooses what is asked.
 | Hide the hint | While a question is open, the title is Moat's; the agent's comes back afterwards. A faked hint only leads to a menu without a question |
 | Use the question itself as a channel | While it is open nothing has left: no DNS query, no connection |
 
-The user can still be talked into a yes. That one is theirs to judge ([threat-model.md](threat-model.md#limits)), and an
-upload limit bounds what it costs.
+The user can still be talked into a yes. That one is theirs to judge ([threat-model.md](threat-model.md#limits)). An
+upload limit bounds what it costs, for whoever sets one.
 
 ## Upload limits
+
+**There is no limit unless `moat.toml` sets one.** What is too much depends on the project, and a limit that stops the
+agent in the middle of its work for no good reason would only be in the way. Whoever wants one writes:
+
+```toml
+[network.upload]
+default = "10 MB"       # everything without a limit of its own, except the APIs of models
+npm = "50 MB"           # a preset, by its name
+
+[[network.rule]]
+host = "uploads.example.com"
+action = "allow"
+upload = "200 MB"       # a rule. This works without the table above as well
+```
+
+Sizes are a whole number with `kB`, `MB` or `GB` (powers of ten), or `none`. For comparison: installing a thousand npm
+packages sends less than 1 MB. The `default` is not for the presets of model APIs (`anthropic`, `openai`, and both with
+`:subscription`): a long session sends its whole context again and again, some hundred MB. They have a limit only if one
+is set by their name.
 
 What counts is everything in a request that the destination gets to see: the request line, the headers and the body. A
 preset that only reads allows no body, but a path or a header carries data just as well.
@@ -95,31 +114,11 @@ preset that only reads allows no body, but a path or a header carries data just 
 one for every name the agent comes up with. So a rule has one limit for all its hosts, a preset has one, the mode `allow`
 has one, and every destination the user has said yes to has one for the host.
 
-| Allowed by | Limit per session |
-|---|---|
-| A preset for the API of a model (`anthropic`, `anthropic:subscription`) | none: a long session sends its whole context again and again, some hundred MB |
-| Everything else | 10 MB |
-
-`moat.toml` sets others. Sizes are a whole number with `kB`, `MB` or `GB` (powers of ten), or `none`:
-
-```toml
-[network.upload]
-default = "10 MB"       # everything without a limit of its own, except model APIs
-npm = "50 MB"           # a preset, by its name
-
-[[network.rule]]
-host = "uploads.example.com"
-action = "allow"
-upload = "200 MB"
-```
-
-For comparison: installing a thousand npm packages sends less than 1 MB.
-
 A request whose length is known counts before it is sent, as a whole, and is refused if it does not fit. A body that comes
 in chunks is cut off where the limit is. What was counted stays counted, also if the request fails.
 
-The limit for one of the two Anthropic presets holds for the other one as well, if that has none: which of them a session
-has depends on how the user pays.
+The limit for one of the two presets of a provider holds for the other one as well, if that has none: which of them a
+session has depends on how the user pays.
 
 In `ask` mode, a request that does not fit is a question as well: a yes allows this request and the same amount once
 more, a no is final. In the other modes it is refused, and the response says which limit it was.

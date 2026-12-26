@@ -32,8 +32,8 @@ Every listener takes TLS, HTTP and HTTP for a proxy (`CONNECT` and absolute URLs
 4. **The policy** allows, denies or has the user [asked](ask.md): then the request waits here. Unencrypted HTTP needs a
    rule with `http = true`, or a yes of the user to exactly that. A preset can also set terms for credentials and the
    body ([below](#what-a-preset-can-demand)).
-5. **The upload limit** of whatever has allowed the request ([ask.md](ask.md#upload-limits)). Its line, its headers and the
-   announced length of its body have to fit. A body without a length counts while it is sent.
+5. **The upload limit**, if there is one for what has allowed the request ([ask.md](ask.md#upload-limits)). Its line,
+   its headers and the announced length of its body have to fit. A body without a length counts while it is sent.
 6. **The log.** The decision is recorded before anything is sent. If that fails, the request is refused.
 7. **The new request.** Hop-by-hop headers (with `Upgrade`) are removed, and headers that ask a server for another
    method, path or host (`X-HTTP-Method-Override`, `X-Original-URL`, `X-Forwarded-Host`, ...). `Host` and the length of
@@ -57,15 +57,19 @@ refused`. If a name resolves to an address that is not public, the response says
   header with credentials: `Authorization`, `Cookie`, and names that end in `token`, `key`, `secret`, `password` or
   `credentials`, such as `PRIVATE-TOKEN` or `X-Goog-Api-Key`. `Set-Cookie` headers do not reach the guest, since it
   could not send the cookie back. A host the session has a secret for is always treated this way, whatever allowed the
-  request. `anthropic:subscription` turns this off: the credentials pass through unread.
+  request. `anthropic:subscription` and `openai:subscription` turn this off: the credentials pass through unread.
 - **No body**, for presets that only read.
 - **A checked body**, for `POST /v1/messages/**` of the Anthropic API. Some fields make Anthropic's servers contact
   another server, which would be a leak the proxy cannot see: sources of type `url`, `mcp_servers` and the web fetch
   tool. The body is read as a whole (at most 32 MB) and refused if it has one of them. It must not be compressed, so
   Claude Code in the VM needs `CLAUDE_CODE_GZIP_REQUEST_BODIES=0`. This holds with a subscription as well.
+- **The same for the Responses API of OpenAI** (`POST /v1/responses`), but the other way around: there is a list of the
+  tools a request may declare, because many of OpenAI's hosted tools contact others
+  ([agents.md](agents.md#the-preset-openai)).
 
 A `Secret` is a host, a header, a placeholder and a value. The Anthropic API takes its key in `x-api-key` and in
-`authorization`, so it gets one for each. The value is never in an error, a log event or `Debug` output.
+`authorization`, so it gets one for each. A user makes others with
+[`--secret`](agents.md#secrets-for-other-programs). The value is never in an error, a log event or `Debug` output.
 
 What this cannot see: a credential in a header with an unusual name, in the query, the path or the body. And if a host
 sends back what it got, for example an echo service, the guest learns the value. Give a session secrets only for hosts
@@ -86,7 +90,7 @@ that do not.
 | Resolving, connecting to one address, TLS with the destination | 10 s, 5 s, 10 s |
 | Open questions to the user, requests that wait for an answer, how long they do | 16, 128, 90 s |
 
-Other bodies are streamed, up to the [upload limit](ask.md#upload-limits) of what allows them.
+Other bodies are streamed, up to the [upload limit](ask.md#upload-limits) of what allows them, if it has one.
 
 ## Dependencies
 
@@ -99,5 +103,6 @@ much larger parser for hostile input.
 
 The tests in the crate play the guest against a destination on `127.0.0.1`: another SNI than `Host`, foreign keys,
 `npm publish`, a gist, request smuggling, relays through the Messages API, addresses that are not public, a destination
-that reads nothing, a full log, questions with every answer and with none, uploads around the limit. curl, git, npm and Claude Code were run against it by hand, with local stand-ins for
-GitHub and the Anthropic API. The [red-team suite](red-team.md) attacks it from inside a VM.
+that reads nothing, a full log, questions with every answer and with none, uploads around the limit. curl, git, npm,
+Claude Code and Codex were run against it by hand, with local stand-ins for GitHub and the APIs. The
+[red-team suite](red-team.md) attacks it from inside a VM.

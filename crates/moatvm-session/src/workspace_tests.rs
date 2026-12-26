@@ -623,3 +623,15 @@ fn an_approved_rule_goes_to_the_end_of_the_users_policy() {
     assert_eq!(fs::read_to_string(&other).expect("read"), one);
     fs::remove_dir_all(&dir).expect("remove");
 }
+
+#[test]
+fn defaults_leave_the_files_of_the_image_alone() {
+    let setup = Setup::new("defaults");
+    let (new, old) = (setup.dir.join("a b/new"), setup.dir.join("old"));
+    fs::write(&old, "of the image").expect("write");
+    for path in [&new, &old] {
+        super::write_default(&guest(), &setup.agent, path.to_str().expect("UTF-8"), "100%s\n").expect("write_default");
+    }
+    assert_eq!(fs::read_to_string(&new).expect("read"), "100%s\n");
+    assert_eq!(fs::read_to_string(&old).expect("read"), "of the image");
+}

@@ -55,15 +55,15 @@ Everything that crosses one of these boundaries is input from the adversary and 
 
 | # | Attack | Example | Countermeasure |
 |---|---|---|---|
-| 1 | Leak data through an allowed domain | `npm publish`, creating a gist, an issue comment, an upload to PyPI | L7 rules per protocol: only reading methods and paths, no body, no foreign credentials ([presets](policy.md#presets)); an [upload limit](ask.md#upload-limits) for whatever is allowed |
-| 2 | Leak through the model API | a prompt to an Anthropic or OpenAI account of the attacker; an image by URL, which Anthropic fetches from the attacker's server | the proxy puts in the key; requests with another key are denied, and so are requests that make the provider's servers contact another server |
+| 1 | Leak data through an allowed domain | `npm publish`, creating a gist, an issue comment, an upload to PyPI | L7 rules per protocol: only reading methods and paths, no body, no foreign credentials ([presets](policy.md#presets)); an optional [upload limit](ask.md#upload-limits) for whatever is allowed |
+| 2 | Leak through the model API | a prompt to an Anthropic or OpenAI account of the attacker; an image by URL, an MCP server or a hosted tool, with which the provider contacts the attacker's server | the proxy puts in the key; requests with another key are denied, and so are requests that make the provider's servers contact another server ([how](proxy.md#what-a-preset-can-demand)) |
 | 3 | Leak through DNS | resolving `secret.attacker.tld` | the host's [resolver](dns.md) answers only names from the policy and forwards nothing |
 | 4 | Get around the host list | domain fronting, shared CDN addresses, forged DNS answers | the proxy resolves names itself and compares SNI, the `Host` header and the policy after terminating TLS |
 | 5 | Reach internal systems | router, NAS, metadata endpoint, tailnet, Docker networks, the host's `localhost` | no routing out of the VM: its network namespace has no link to the host, and a firewall denies the rest; the proxy refuses private, link-local and Tailscale ranges and the networks of the host's own interfaces after resolving |
 | 6 | Steal credentials | API keys, Git tokens, SSH keys from `~` | no secrets in the VM, only placeholders; the home directory is not mounted |
 | 7 | Change the host | files outside the project, Git hooks, `.envrc`, a crafted Git object | the workspace is a copy; the result comes back as a branch or a patch, goes through a [quarantine and Git's checks](run.md#workspace), and nothing from it runs on the host |
 | 8 | Break out of the VM | a bug in the kernel or the VMM | hardware virtualization, the Firecracker jailer or the hypervisor's sandbox, a user of its own, seccomp |
-| 9 | Use up resources | mining, a fork bomb, filling the disk | cgroup limits, a disk image of fixed size, a limit on bandwidth, an [upload limit](ask.md#upload-limits) for each rule and preset |
+| 9 | Use up resources | mining, a fork bomb, filling the disk | cgroup limits, a disk image of fixed size, a limit on bandwidth, an optional [upload limit](ask.md#upload-limits) for each rule and preset |
 | 10 | Attack the session process over vsock | oversized or malformed messages, replies that never come, escape sequences in an error message | the host opens every connection and offers the guest none; frames, waiting times and collected output are bounded ([proto.md](proto.md#what-the-host-may-rely-on)) |
 | 11 | Drive the user's terminal | escape sequences in the agent's output that set the clipboard, type into the shell, print or leave the terminal in a state of their own; a guest that never ends | output to a terminal goes through a [filter](run.md#terminal) that lets only drawing through, and modes only if the reset at the end undoes them; after SIGTERM the host waits a limited time; what a terminal is shown [when the user comes back](attach.md#the-screen) has passed the same filter |
 | 12 | Get at the session of another user | a program of another user on the host connects to the socket of a session, or puts one in its place | the socket is in a directory that only the user can enter, and the kernel says who connects; the session process takes [no path, command or environment](attach.md#the-socket) from there |
@@ -96,10 +96,13 @@ What Moat does not protect against, by design:
 - **Reading is a narrow channel, too.** Which package, file or release the agent asks for tells something to whoever
   can see it: the service itself, and an attacker who watches the public download counter of a package or a release of
   their own. The presets leave out what shows more, such as pages with visitor statistics. Web search in the Messages
-  API stays allowed; its queries go to the search provider.
+  API stays allowed; its queries go to the search provider. With OpenAI only the search in its own index is.
 - **Credentials are recognized by the name of their header.** Foreign ones in an unusual header, the query or the body
   of an allowed request pass, and a host that sends back what it got shows the guest the session's key
   ([proxy.md](proxy.md#what-a-preset-can-demand)).
+- **A secret of the user is as good as the policy for its host.** With `--secret` the proxy puts a credential in, but
+  for a host without a preset it knows neither the API nor what a request does there. With `--allow` for the same host
+  the agent can do everything the credential allows ([agents.md](agents.md#secrets-for-other-programs)).
 - **Networks the host cannot see.** The proxy refuses private addresses and the networks of the host's interfaces. A
   device with a public address in another network, which trusts the host for its address (behind a VPN or a firewall
   rule), can be reached if the policy allows a name that resolves to it.
@@ -107,7 +110,7 @@ What Moat does not protect against, by design:
   there are no path rules and no check of the `Host` header for them. Pass-through is off unless the policy names the
   host, and it is marked in the log.
 - **An allowed channel is still a channel.** Rules, presets and upload limits bound what can leave through a
-  destination the policy allows; they do not make it zero, and presets of model APIs have no limit. A rule the user adds, or a connection they approve in
+  destination the policy allows; they do not make it zero, and there are no upload limits unless the user sets them. A rule the user adds, or a connection they approve in
   `ask` mode, is theirs to judge.
 - **Side channels** between the VM and the host (timing, CPU caches) are not addressed beyond what the hypervisor
   does.

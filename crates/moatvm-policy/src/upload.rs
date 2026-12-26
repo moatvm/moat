@@ -5,14 +5,12 @@ use std::fmt;
 use crate::{Policy, Preset, Source};
 
 /// The most bytes that may leave in a session: request lines, headers and bodies together.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Limit {
     Bytes(u64),
+    #[default]
     None,
 }
-
-/// For everything that has no limit of its own.
-pub(crate) const DEFAULT: Limit = Limit::Bytes(10_000_000);
 
 const UNITS: [(&str, u64); 3] = [("GB", 1_000_000_000), ("MB", 1_000_000), ("kB", 1_000)];
 
@@ -52,21 +50,13 @@ impl fmt::Display for Size {
     }
 }
 
-/// The limits of a policy, besides those of its rules.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The limits of a policy, besides those of its rules. There are none unless somebody sets them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Uploads {
+    /// For everything that has no limit of its own.
     pub default: Limit,
     /// Presets with a limit that is not the one they come with.
     pub presets: Vec<(Preset, Limit)>,
-}
-
-impl Default for Uploads {
-    fn default() -> Self {
-        Self {
-            default: DEFAULT,
-            presets: Vec::new(),
-        }
-    }
 }
 
 impl Policy {
@@ -138,11 +128,10 @@ mod tests {
         let mb = |n: u64| Limit::Bytes(n * 1_000_000);
         for (limits, by, want) in [
             ("", Source::Rule(0), mb(1)),
-            ("", Source::Rule(1), mb(10)),
-            ("", Source::Mode, mb(10)),
-            ("", Source::Preset(Preset::Npm), mb(10)),
+            ("", Source::Rule(1), Limit::None),
+            ("", Source::Mode, Limit::None),
+            ("", Source::Preset(Preset::Npm), Limit::None),
             ("", Source::Preset(Preset::Anthropic), Limit::None),
-            ("", Source::Preset(Preset::AnthropicSubscription), Limit::None),
         ] {
             assert_eq!(policy(limits).upload(by), want, "{by:?}");
         }
@@ -159,6 +148,6 @@ mod tests {
         ] {
             assert_eq!(policy(limits).upload(by), want, "{by:?}");
         }
-        assert_eq!(Policy::default().upload(Source::Mode), mb(10));
+        assert_eq!(Policy::default().upload(Source::Mode), Limit::None);
     }
 }

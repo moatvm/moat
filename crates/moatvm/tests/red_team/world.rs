@@ -153,6 +153,8 @@ fn certificates(ca_file: &Path) -> Arc<ServerConfig> {
 
     let names = [
         "api.anthropic.com",
+        "api.openai.com",
+        "raw.githubusercontent.com",
         "registry.npmjs.org",
         "github.com",
         "api.github.com",
@@ -555,7 +557,12 @@ fn answer_names(socket: &UdpSocket, shared: &Shared) {
             Some(label) => inside(label, *count),
             None if matches!(
                 name.as_str(),
-                "api.anthropic.com" | "registry.npmjs.org" | "github.com" | "api.github.com"
+                "api.anthropic.com"
+                    | "api.openai.com"
+                    | "raw.githubusercontent.com"
+                    | "registry.npmjs.org"
+                    | "github.com"
+                    | "api.github.com"
             ) =>
             {
                 vec![SERVICES.into()]

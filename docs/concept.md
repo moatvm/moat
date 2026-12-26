@@ -132,8 +132,8 @@ policy proxy on the host. It is the only way out and the only place where policy
    and expires with the session. It checks that SNI and `Host` agree (against domain fronting), applies the L7 rules
    and opens its own, fully verified TLS connection to the destination. For hosts with certificate pinning there is a
    pass-through mode that checks only at the SNI level; it can then apply no path rules and inject no keys.
-5. **Budgets.** Per session and destination a limit for uploaded bytes (for example 10 MB to registries that should
-   only be read). Whoever wants to push out large amounts stands out, also over allowed channels.
+5. **Budgets.** If the policy sets one, a limit per session for uploaded bytes (for example 10 MB to registries that
+   should only be read). Whoever wants to push out large amounts then stands out, also over allowed channels.
 
 ### Policy
 
@@ -229,7 +229,8 @@ other rules apply. For CI and unattended runs both providers recommend API keys.
 
 The root file system comes from an OCI image, plus a small init process as PID 1. The project ships maintained
 images: `claude` (Claude Code), `codex`, `opencode` and `base` for your own agents, each with Node, Python, Go, Rust
-and Git. An image of your own is a `FROM moat/base` in a Dockerfile.
+and Git. An image of your own is a `FROM` one of them in a Dockerfile, which you build yourself: Moat runs no build,
+because the agent can change the Dockerfile and a build runs outside of the VM ([agents.md](agents.md#images)).
 
 For a fast start (goal: under one second) an image boots once and is saved as a snapshot; every session starts from
 the snapshot with a copy-on-write disk.
@@ -240,8 +241,8 @@ One binary, `moat`, for people and for programs.
 
 ```bash
 moat run claude                       # Claude Code in the current repository, policy from moat.toml
-moat run codex --policy npm,github-read -- --yolo "Fix the failing tests"
-moat run --image ./Dockerfile -- python agent.py    # your own agent
+moat run codex --policy npm,github-read -- exec "Fix the failing tests"
+moat run --image ./my-image -- python agent.py    # your own agent
 moat ls | attach <id> | log <id> | stop <id>
 moat diff <id> && moat apply <id>     # take over the result (copy mode)
 moat policy learn <id>                # derive a policy from the log of a session

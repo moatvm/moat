@@ -44,7 +44,7 @@ is nobody to ask, `ask` means `deny`.
 | `path` | A path in which `*` stands for one segment; `/**` at the end stands for everything below. Upper and lower case differ. Matched against the [decoded path](#paths) without the query. Left out: all. |
 | `http` | `true`: an `allow` rule also holds for unencrypted HTTP on port 80. Left out: only for HTTPS. `deny` and `ask` rules always hold for both. |
 | `action` | `allow`, `deny` or `ask` |
-| `upload` | How much the agent may send because of this rule, to all its hosts together: `"200 MB"`, or `"none"` for no limit. Not for `deny`. Left out: the default. |
+| `upload` | How much the agent may send because of this rule, to all its hosts together: `"200 MB"`, or `"none"` for no limit. Not for `deny`. Left out: the [default](#upload-limits), which is no limit. |
 
 A policy is about names, never about addresses: `10.0.0.1` as `host` is an error. Host names are compared in lower
 case and without the trailing dot, wherever they come from (DNS query, SNI, `Host` header); `HostName` is the only type
@@ -56,9 +56,9 @@ ones.
 
 ## Upload limits
 
-Whatever allows a request also limits how much may be sent because of it in a session: 10 MB, except for the presets of
-model APIs, which have no limit. `[network.upload]` sets others, by the name of the preset, and `default` for everything
-that has none of its own. Sizes are a whole number with `kB`, `MB` or `GB`, or `none`. What counts, and why the limit
+Whatever allows a request can also limit how much may be sent because of it in a session. There is no limit unless the
+file sets one: `upload` for a rule, `[network.upload]` for a preset by its name, and `default` there for everything that
+has none of its own, except the presets of model APIs. Sizes are a whole number with `kB`, `MB` or `GB`, or `none`. What counts, and why the limit
 belongs to the rule and not to the host, is in [ask.md](ask.md#upload-limits).
 
 ## Paths
@@ -80,18 +80,22 @@ What a server does beyond that, such as ignoring upper and lower case or cutting
 |---|---|---|
 | `anthropic` | `api.anthropic.com` | `POST /v1/messages/**` with a [checked body](proxy.md#what-a-preset-can-demand), `GET` of `/v1/models/**` and `/api/**` (settings of Claude Code) |
 | `anthropic:subscription` | `api.anthropic.com`, `platform.claude.com` (where Claude Code exchanges and renews the token) | the same, and on `platform.claude.com` `POST /v1/oauth/token` and `GET /v1/oauth/**` |
+| `openai` | `api.openai.com` | `POST /v1/responses`, `/v1/responses/compact` and `/v1/responses/input_tokens` with a [checked body](proxy.md#what-a-preset-can-demand), `GET /v1/models/**` |
+| `openai:subscription` | `chatgpt.com`, `auth.openai.com` | [what Codex needs](agents.md#with-a-chatgpt-subscription) to work and to sign in |
 | `npm` | `registry.npmjs.org` | `GET` |
 | `github-read` | `github.com`, `api.github.com`, `codeload.github.com`, `raw.githubusercontent.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com` | on `github.com` cloning and fetching, releases, archives and raw files; on the others `GET` |
 
 Presets hold only for HTTPS, `GET` includes `HEAD`, and a request that reads may not have a body. Credentials must be
-the session's own ([proxy.md](proxy.md#what-a-preset-can-demand)), except with `anthropic:subscription`.
+the session's own ([proxy.md](proxy.md#what-a-preset-can-demand)), except with `anthropic:subscription` and
+`openai:subscription`.
 
 What they leave out on purpose: `npm audit` and `npm login` (both send data), the GraphQL API and Git LFS of GitHub
 (reading needs `POST` there), and the web pages of `github.com`, whose visits the owner of a repository can see.
 
-`anthropic:subscription` is a preset of its own because it gives up a countermeasure
-([threat-model.md](threat-model.md#limits)); it should be visible in the policy that it is on. The two Anthropic presets
-exclude each other.
+The presets for a subscription are presets of their own because they give up a countermeasure
+([threat-model.md](threat-model.md#limits)); it should be visible in the policy that one is on. The two of a provider
+exclude each other. An agent gets the one of its own provider, and those of others in `moat.toml` are left out and their
+hosts denied ([agents.md](agents.md#what-moat-knows-about-whom)).
 
 ## Whose policy it is
 

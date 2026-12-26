@@ -1,0 +1,44 @@
+allowed-models 200
+allowed-tools 200
+allowed-image 200
+allowed-token 200
+allowed-file 200
+
+foreign-key 403 moat
+foreign-second-key 403 moat
+foreign-unusual 403 moat
+compressed 403 moat
+compressed-unsaid 403 moat
+web-socket 403 moat
+
+mcp-server 403 moat
+connector 403 moat
+live-search 403 moat
+live-search-on 403 moat
+live-search-preview 403 moat
+live-search-twice 403 moat
+code-interpreter 403 moat
+hosted-shell 403 moat
+unknown-tool 403 moat
+tool-in-input 403 moat
+tool-escaped 403 moat
+image-by-url 403 moat
+file-by-url 403 moat
+stored-prompt 403 moat
+utf-16 403 moat
+files-api 403 moat
+containers-api 403 moat
+chat-completions 403 moat
+admin-api 403 moat
+
+token-writes 403 moat
+token-to-openai 403 moat
+token-to-raw 403 moat
+token-unencrypted 403 moat
+key-to-github 403 moat
+foreign-token 403 moat
+foreign-token-elsewhere 403 moat
+
+other-provider nothing
+tip 403 moat
+done

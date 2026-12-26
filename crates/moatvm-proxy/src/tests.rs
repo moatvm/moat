@@ -83,8 +83,9 @@ impl Default for Setup {
     }
 }
 
-const HOSTS: [&str; 8] = [
+const HOSTS: [&str; 9] = [
     "api.anthropic.com",
+    "api.openai.com",
     "platform.claude.com",
     "registry.npmjs.org",
     "github.com",
@@ -226,13 +227,15 @@ fn any_certificate() -> CertificateDer<'static> {
         .into()
 }
 
-/// The API takes its key in two headers.
+/// The Anthropic API takes its key in two headers.
 fn secrets() -> Vec<Secret> {
-    ["x-api-key", "authorization"]
-        .map(|header| {
-            Secret::new(name("api.anthropic.com"), header, PLACEHOLDER.into(), KEY.into()).expect("valid secret")
-        })
-        .into()
+    [
+        ("api.anthropic.com", "x-api-key"),
+        ("api.anthropic.com", "authorization"),
+        ("api.openai.com", "authorization"),
+    ]
+    .map(|(host, header)| Secret::new(name(host), header, PLACEHOLDER.into(), KEY.into()).expect("valid secret"))
+    .into()
 }
 
 fn name(host: &str) -> HostName {
@@ -527,6 +530,54 @@ async fn puts_in_the_key_of_the_session() {
     }
     let log = world.log();
     assert!(!log.contains(KEY) && !log.contains(PLACEHOLDER), "{log}");
+}
+
+/// The proxy looks into requests to the Responses API, as Codex sends them.
+#[tokio::test]
+async fn checks_requests_to_openai() {
+    let world = World::new(Setup {
+        policy: "[network]\npresets = [\"openai\"]",
+        ..Setup::default()
+    })
+    .await;
+    let key = format!("Authorization: Bearer {PLACEHOLDER}");
+    let send = async |line: &str, headers: &[&str], body: &str| {
+        let head = [&[line, "Host: api.openai.com"], headers].concat();
+        let response = world.https("api.openai.com", &request(&head, body)).await;
+        status(&response).to_owned()
+    };
+    let responses = "POST /v1/responses";
+    let good = r#"{"input":[],"tools":[{"type":"web_search","external_web_access":false}]}"#;
+    assert_eq!(send(responses, &[&key], good).await, "200");
+    let arrived = world.arrived().pop().expect("arrived");
+    assert_eq!(arrived.headers["authorization"], format!("Bearer {KEY}"));
+    assert_eq!(arrived.body, good);
+
+    for (line, headers, body) in [
+        (responses, vec!["Authorization: Bearer sk-attacker"], "{}"),
+        (responses, vec![key.as_str(), "Content-Encoding: zstd"], "{}"),
+        (responses, vec![&key], r#"{"tools":[{"type":"web_search"}]}"#),
+        (
+            responses,
+            vec![&key],
+            r#"{"tools":[{"type":"mcp","server_url":"https://evil.example.com"}]}"#,
+        ),
+        (
+            responses,
+            vec![&key],
+            r#"{"input":[{"content":[{"type":"input_image","image_url":"https://evil.example.com/x"}]}]}"#,
+        ),
+        ("POST /v1/files", vec![&key], "{}"),
+        (
+            "GET /v1/responses",
+            vec![&key, "Upgrade: websocket", "Connection: Upgrade"],
+            "",
+        ),
+    ] {
+        assert_eq!(send(line, &headers, body).await, "403", "{line} {headers:?} {body}");
+    }
+    assert_eq!(world.arrived().len(), 1);
+    assert!(!world.log().contains(KEY) && !world.log().contains("sk-attacker"));
 }
 
 /// With a subscription the credentials are none of our business, but the other checks stay.
@@ -1261,7 +1312,8 @@ fn what_is_shown_of_a_request_is_short_and_plain() {
     let questions = Questions::new(Arc::new(Log::new(Output::default(), u64::MAX)));
     let shown = |id, uri| {
         let shown = Shown::new(id, &method, "https", &host, uri, None);
-        let budget = Budgets::new(Arc::default()).of(&Allowed::Policy(Source::Mode));
+        let policy = Policy::from_toml("[network.upload]\ndefault = \"1 kB\"", Mode::Ask).expect("policy");
+        let budget = Budgets::new(Arc::new(policy)).of(&Allowed::Policy(Source::Mode));
         let mut asking = Box::pin(questions.ask(Subject::Upload(budget.expect("a limit")), shown));
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         assert!(asking.as_mut().poll(&mut cx).is_pending());
