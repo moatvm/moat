@@ -52,10 +52,11 @@ pub(crate) fn prepare(state: &Path) -> Result<()> {
 }
 
 /// Whether this directory is the user's and nobody else can write to it. In any other one, what looks like a session can
-/// be somebody else's.
+/// be somebody else's. It can be behind a link that the user has made.
 pub(crate) fn is_ours(dir: &Path) -> bool {
     let user = rustix::process::geteuid().as_raw();
-    fs::symlink_metadata(dir).is_ok_and(|dir| dir.is_dir() && dir.uid() == user && dir.mode() & 0o022 == 0)
+    fs::symlink_metadata(dir).is_ok_and(|link| link.uid() == user)
+        && fs::metadata(dir).is_ok_and(|dir| dir.is_dir() && dir.uid() == user && dir.mode() & 0o022 == 0)
 }
 
 /// Where the sockets of the running sessions are, each under the name of its session.
@@ -241,7 +242,15 @@ mod tests {
         fs::set_permissions(sockets(&state), Permissions::from_mode(0o755)).expect("chmod");
         prepare(&state).expect("others can only read there");
         assert_eq!(fs::metadata(sockets(&state)).expect("metadata").mode() & 0o777, 0o700);
+
+        // The user has them on another disk.
+        let link = state.with_extension("link");
+        std::os::unix::fs::symlink(&state, &link).expect("link");
+        prepare(&link).expect("the user's own link");
+        fs::set_permissions(&state, Permissions::from_mode(0o777)).expect("chmod");
+        assert!(!is_ours(&link));
+        fs::remove_file(&link).expect("clean up");
         fs::remove_dir_all(&state).expect("clean up");
-        assert!(!is_ours(Path::new("/tmp")) && !is_ours(Path::new("/proc/self")));
+        assert!(!is_ours(Path::new("/tmp")) && !is_ours(&state));
     }
 }
