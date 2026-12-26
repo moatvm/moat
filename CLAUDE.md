@@ -77,12 +77,13 @@ or let rustup install it on first use. To change the Rust version, edit both fil
 | Attacks on `moat-vmd` by a user in the group `moat`, on Linux with KVM | `make test-vmd` |
 | Tests of whole sessions against the real services, on Linux with KVM, as that user | `make test-session` |
 | Attacks from inside of whole sessions ([docs/red-team.md](docs/red-team.md)), on Linux with KVM as root | `make test-red-team` |
+| Sign-offs of the commits since `origin/main`, as CI checks them | `make signoff` |
 | Format | `make fmt` |
 | The static `moat-init` / its tests in a microVM (needs KVM, [docs/init.md](docs/init.md#tests)) | `make build-init` / `make test-init-vm KERNEL=…` |
 
 CI (`.github/workflows/ci.yml`) runs `make check` on pushes to `main` and on pull requests, on our own runner on the
-maintainer's server ([docs/ci.md](docs/ci.md)). Jobs there are not isolated from each other: what one leaves in the
-runner's home, the next one finds.
+maintainer's server ([docs/ci.md](docs/ci.md)); `signoff.yml` checks there that all commits of a pull request are signed
+off. Jobs there are not isolated from each other: what one leaves in the runner's home, the next one finds.
 
 Portability:
 
