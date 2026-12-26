@@ -4,7 +4,7 @@ Moat runs coding agents (Claude Code, Codex, custom agents) in a microVM with eg
 The design and its ten decisions are in [docs/concept.md](docs/concept.md), the attacks it is built against in
 [docs/threat-model.md](docs/threat-model.md). Read both before designing anything new.
 
-**Status:** scaffold. There is a workspace with a `moat` binary that prints its help and version, and nothing else.
+**Status:** phase 1 has begun. Its parts exist as crates of their own; the `moat` binary only prints its help and version.
 The work follows the [phases](docs/concept.md#phases) of the concept. Concept first: agree the design of a part with
 the maintainer before implementing it.
 
@@ -33,6 +33,7 @@ the maintainer before implementing it.
 |---|---|
 | `crates/moatvm` | the CLI, binary `moat` |
 | `crates/moatvm-proto` | the protocol between the host and the guest init, and its host side ([docs/proto.md](docs/proto.md)) |
+| `crates/moatvm-init` | PID 1 in the VM, binary `moat-init`, a static Linux binary ([docs/init.md](docs/init.md)) |
 
 ## Platforms
 
@@ -58,6 +59,7 @@ or let rustup install it on first use. To change the Rust version, edit both fil
 | Tests / one crate | `make test` / `cargo test -p moatvm` |
 | Lint (pinned versions agree, `cargo fmt --check`, clippy `-D warnings` for Linux and macOS) | `make lint` |
 | Format | `make fmt` |
+| The static `moat-init` / its tests in a microVM (needs KVM, [docs/init.md](docs/init.md#tests)) | `make build-init` / `make test-init-vm KERNEL=…` |
 
 CI (`.github/workflows/ci.yml`) runs `make check` on pushes to `main` and on pull requests, on our own runner on the
 maintainer's server ([docs/ci.md](docs/ci.md)). Jobs there are not isolated from each other: what one leaves in the

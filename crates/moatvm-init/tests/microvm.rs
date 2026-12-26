@@ -6,7 +6,7 @@
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use std::net::{Shutdown, TcpListener};
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use moatvm_proto::host::{Dial, Event, Guest, Limits};
-use moatvm_proto::{Exec, WinSize};
+use moatvm_proto::{Exec, PORT, Request, WinSize, frame};
 
 const LIMITS: Limits = Limits {
     bytes: 64 << 20,
@@ -323,6 +323,19 @@ fn a_lost_connection_kills_the_program() {
             );
         }
     }
+}
+
+/// Why the end of a stream is a frame of its own (docs/proto.md). If this fails, Firecracker has changed.
+#[test]
+#[ignore = "needs KVM: make test-init-vm"]
+fn firecracker_does_not_half_close() {
+    let vm = Vm::ready("", false);
+    let stream = dial(&vm.dir.join("vsock"), PORT).expect("dial");
+    frame::send(&stream, &Request::Exec(sh("", "sleep 0.5; echo late"))).expect("request");
+    frame::read(&stream).expect("reply").expect("started");
+    stream.shutdown(Shutdown::Write).expect("shutdown");
+    let next = frame::read(&stream);
+    assert!(!matches!(next, Ok(Some(_))), "{next:?}");
 }
 
 #[test]

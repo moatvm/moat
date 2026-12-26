@@ -41,6 +41,8 @@ struct Streams {
 
 /// Starts `program`, reports it on `stream` and serves the connection until the program has ended.
 pub fn serve(stream: &UnixStream, processes: &Processes, program: &Program, tty: Option<WinSize>) -> Result<(), Error> {
+    // Closing one end tells every pump, through poll, that the program has ended.
+    let (ended, running) = io::pipe()?;
     let (started, streams) = match start(processes, program, tty) {
         Ok(started) => started,
         Err(message) => return frame::send(stream, &Reply::Error { message }),
@@ -53,8 +55,6 @@ pub fn serve(stream: &UnixStream, processes: &Processes, program: &Program, tty:
     let Streams { stdin, outputs } = streams;
     // Standard output and standard error share the connection; a frame is written in one piece.
     let writer = Mutex::new(stream);
-    // Closing one end tells every pump, through poll, that the program has ended.
-    let (ended, running) = io::pipe()?;
     thread::scope(|scope| {
         scope.spawn(|| {
             feed(stream, stdin, tty.is_some());
@@ -117,29 +117,25 @@ fn start(processes: &Processes, program: &Program, tty: Option<WinSize>) -> Resu
         return Ok((started, streams));
     }
 
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    sys::new_session(&mut command, None, user);
-    let mut started = processes.spawn(&mut command, None).map_err(failed)?;
-    let child = &mut started.child;
-    let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
-    else {
-        return Err("no pipes to the program".to_owned());
-    };
-    let stdin = File::from(OwnedFd::from(stdin));
-    let (stdout, stderr) = (File::from(OwnedFd::from(stdout)), File::from(OwnedFd::from(stderr)));
+    let pipes = || -> io::Result<_> { Ok((io::pipe()?, io::pipe()?, io::pipe()?)) };
+    let ((stdin_end, stdin), (stdout, stdout_end), (stderr, stderr_end)) = pipes().map_err(text)?;
     // So that it can open /dev/stdout by name, as many programs do for their logs.
     if let Some(user) = user {
-        for pipe in [&stdout, &stderr] {
-            let _ = fchown(pipe, Some(user.uid), Some(user.gid));
+        for end in [stdin_end.as_fd(), stdout_end.as_fd(), stderr_end.as_fd()] {
+            fchown(end, Some(user.uid), Some(user.gid)).map_err(text)?;
         }
     }
+    command.stdin(stdin_end).stdout(stdout_end).stderr(stderr_end);
+    sys::new_session(&mut command, None, user);
+    let started = processes.spawn(&mut command, None).map_err(failed)?;
     let streams = Streams {
-        stdin,
-        outputs: vec![(Kind::Data, stdout), (Kind::Stderr, stderr)],
+        stdin: File::from(OwnedFd::from(stdin)),
+        outputs: vec![
+            (Kind::Data, File::from(OwnedFd::from(stdout))),
+            (Kind::Stderr, File::from(OwnedFd::from(stderr))),
+        ],
     };
+    // Dropping the command closes our copies of the program's ends.
     Ok((started, streams))
 }
 

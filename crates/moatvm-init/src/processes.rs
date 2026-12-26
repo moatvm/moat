@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io;
 use std::os::unix::process::ExitStatusExt;
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Command, ExitStatus};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -41,7 +41,6 @@ struct Running {
 /// A program that was started.
 pub struct Started {
     pub id: u64,
-    pub child: Child,
     /// Gets one message, when the program has ended.
     pub exited: Receiver<Exit>,
 }
@@ -83,7 +82,7 @@ impl Processes {
         );
         state.has_children = true;
         self.changed.notify_all();
-        Ok(Started { id, child, exited })
+        Ok(Started { id, exited })
     }
 
     /// Sends a signal to the main process of a program.

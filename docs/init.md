@@ -1,0 +1,106 @@
+# moat-init
+
+`moat-init` is PID 1 in the microVM. It sets the guest up and then does what the host asks for over vsock: run
+programs, move files, reach ports, end the VM. The protocol is in [proto.md](proto.md).
+
+It is a static binary (`make build-init`, linked with musl, about 1 MB), so it works in every image. The
+rootfs converter puts it at `/sbin/moat-init`, and the kernel starts it with `init=/sbin/moat-init`.
+
+| Part | Code in `crates/moatvm-init` |
+|---|---|
+| Boot, vsock listener, shutdown | `src/boot.rs` |
+| Kernel parameters, `/etc/hosts`, `/etc/resolv.conf` | `src/params.rs` |
+| Network interfaces (rtnetlink) | `src/net.rs` |
+| One operation per connection | `src/serve.rs` |
+| Users, `PATH`, environment | `src/resolve.rs` |
+| A program's streams and terminal | `src/exec.rs` |
+| Starting, signalling and reaping processes | `src/processes.rs` |
+| Files | `src/files.rs` |
+| System calls that need `unsafe` | `src/sys.rs` |
+
+## What it does not protect
+
+**`moat-init` is not a security boundary.** The agent may be root in the VM and can then do to PID 1 what it likes.
+Everything that holds the agent back is on the host: the network, the proxy, and a host side that believes nothing the
+guest says ([proto.md](proto.md#what-the-host-may-rely-on)). `moat-init` gets no secret that the agent must not have.
+
+Two things it does keep up, because they cost nothing and make life harder for code that is not root:
+
+- It accepts vsock connections from the host only, so no program in the VM can have it start something as another
+  user.
+- It runs a program as the user the host names, with that user's groups and nothing of its own environment.
+
+## Boot
+
+1. Mount `/proc`, `/sys`, `/dev`, `/dev/pts` and `/dev/shm`, and make `/` writable. `/run` and `/tmp` are created if
+   the image has none; they are on the root disk, which is gone with the session.
+2. Raise the limits for open files (65,536 soft, 1,048,576 hard) and memory maps (1,048,576): the kernel's own are too
+   low for builds and file watchers.
+3. Read the parameters below, set the hostname, bring up `lo` and `eth0`, write `/etc/hostname`, `/etc/hosts` and
+   `/etc/resolv.conf`.
+4. Listen on vsock port 1024. The host notices with `hello`, which also says how long this took.
+
+If a step fails, `moat-init` says so on the console and ends the VM. A guest that is set up only in part would lead to
+errors that are harder to find.
+
+| Kernel parameter | Meaning | Default |
+|---|---|---|
+| `moat.ip=198.18.0.2/30` | IPv4 address of `eth0` | none: only `lo` comes up |
+| `moat.gw=198.18.0.1` | default route | none |
+| `moat.dns=198.18.0.1` | name server | the image's `/etc/resolv.conf` |
+| `moat.hostname=fix-tests` | hostname, one label | `moat` |
+
+An unknown or invalid `moat.*` parameter ends the boot: host and guest come from the same build. The parameters are
+the same for every VM except for the hostname, and nothing on the command line is secret. Everything else comes over
+vsock.
+
+IPv6 is not configured, apart from `::1`.
+
+## Programs
+
+A program runs in a session of its own, as the user the host named. `PATH`, `HOME` and `HOSTNAME` are added to its
+environment when they are missing. A relative directory in `PATH` is ignored: it would mean the working directory,
+which the agent fills.
+
+There are no namespaces around it. The VM is the container, and several programs of one session, such as the agent and
+a `git bundle` afterwards, should see each other's files and processes.
+
+When the main process of a program has ended, its output is read until it is quiet for 100 ms, for at most 2 seconds.
+What it left in the background keeps running, as after a logout, until the VM ends. When the *host* goes away, the
+process group is killed.
+
+**Reaping.** One thread collects every child, because PID 1 inherits all orphans. Programs are started, signalled and
+collected under one lock. So a signal never goes to a process that got the pid of one that has ended, and a program
+that ends at once is not missed.
+
+## Files
+
+`put_file` writes to a temporary name in the same directory and renames when the content is complete. Missing
+directories are created and belong to the file's user. `get_file` reads regular files only: a pipe would block, and a
+device may never end.
+
+A directory goes through a program instead, for example `tar`, and the workspace as a Git bundle.
+
+The session CA is an ordinary file: the host puts it into the VM and points the tools at it through the environment
+(`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and so on). That belongs to `moat run`, not here.
+
+## Shutdown
+
+`shutdown` sends SIGTERM to every process and, after the grace period, SIGKILL to what is left. Then it syncs and
+reboots: with `reboot=k` on the kernel command line that ends Firecracker. If the VM does not end, the host kills it.
+
+## Tests
+
+`make check` runs the server against the host's client over a Unix socket, without a VM and without root
+(`tests/guest.rs`).
+
+`make test-init-vm` boots it as PID 1 in Firecracker (`tests/microvm.rs`): what the guest looks like, that programs in
+the VM reach neither it nor the host over vsock, that no byte is lost, and that the VM ends when it should. It needs
+Linux with KVM but no root, and `KERNEL=` with a guest kernel, a `firecracker` and a static `busybox`. CI does not run
+it yet.
+
+## Not here yet
+
+- **Disks** such as a cache per project: a `mount` operation, when there is something to mount.
+- **Snapshots** (phase 2): after a restore the guest's clock is wrong until somebody sets it.
+- **aarch64**, for macOS on Apple silicon (phase 3). There a reboot does not end the VM, it has to power off.
