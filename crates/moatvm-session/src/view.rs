@@ -224,14 +224,17 @@ impl View {
                 self.close(Viewed::Left(None));
                 return false;
             }
-            [b's' | b'S'] => self.outbox.push(wire::encode(&Control::Stop)),
-            [0x1b | b'q'] => {}
+            [b's' | b'S' | 0x1b | b'q'] => {}
             [byte] if self.key.byte() == Some(byte) => self.outbox.push_data(&[byte]),
             // Several keys at once were not typed, but pasted.
             _ => return true,
         }
         self.display().close_menu();
         self.outbox.push(wire::encode(&Control::Redraw));
+        // After that, so that the agent's last words are on the screen.
+        if matches!(*typed, [b's' | b'S']) {
+            self.outbox.push(wire::encode(&Control::Stop));
+        }
         true
     }
 }

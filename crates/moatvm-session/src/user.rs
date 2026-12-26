@@ -202,7 +202,7 @@ pub fn stop_programs() {
     running.1 = true;
     let groups = std::mem::take(&mut running.0);
     drop(running);
-    // Git removes its temporary files when it is asked to end.
+    // Git removes most of its temporary files when it is asked to end.
     for signal in [Signal::TERM, Signal::KILL] {
         for &group in &groups {
             let _ = kill_process_group(group, signal);

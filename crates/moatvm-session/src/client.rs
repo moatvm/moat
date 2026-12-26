@@ -8,6 +8,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::mpsc::channel;
+use std::thread;
 use std::time::Duration;
 
 use moatvm_proto::host::{Dial, Guest};
@@ -25,6 +27,9 @@ use crate::{Error, Result, state, terminal};
 
 /// How long a session may take to answer. To connect with its VM it may need a while.
 const ANSWER: Duration = Duration::from_secs(15);
+
+/// How long an interrupted pull may still take to clean up in the VM.
+const GOODBYE: Duration = Duration::from_secs(2);
 
 /// The shell for `moat exec` without a command.
 const SHELL: &str = "if command -v bash >/dev/null; then exec bash; else exec sh; fi";
@@ -238,7 +243,17 @@ impl Running {
         let runtime = runtime()?;
         let goodbye = {
             let (guest, exec, repository) = (Guest::new(self.clone()), info.exec.clone(), repository.clone());
-            Box::new(move |_| repository.forget_so_far(&guest, &exec))
+            let (guest, repository) = (Arc::new(guest), Arc::new(repository));
+            Box::new(move |_| {
+                let (guest, exec, repository) = (Arc::clone(&guest), exec.clone(), Arc::clone(&repository));
+                let (done, wait) = channel();
+                thread::spawn(move || {
+                    repository.abandon_so_far(&guest, &exec);
+                    let _ = done.send(());
+                });
+                // The VM may not answer, and the user wants to end this now.
+                let _ = wait.recv_timeout(GOODBYE);
+            })
         };
         let signals = Signals::start(runtime.handle(), &[&dir], Some(goodbye))?;
         user::output(user.command("sh").args(["-c", MAKE_DIR, "moat"]).arg(&dir), ANSWER)

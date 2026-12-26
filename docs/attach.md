@@ -24,7 +24,8 @@ While the agent has the terminal, one key belongs to Moat: **Ctrl-Q**. It opens 
 | Ctrl-Q | send Ctrl-Q to the agent |
 | Esc | back to the agent |
 
-`MOAT_KEY` chooses another key, such as `ctrl-g`, or none (`none`). `sudo -E` passes it on to `moat run`.
+`MOAT_KEY` chooses another key, such as `ctrl-g`, or none (`none`). `sudo -E` passes it on to `moat run`
+([with sudo-rs](run.md) it has to be named).
 
 ## Two processes
 
@@ -112,7 +113,8 @@ commits: if the agent has rewritten its history, or the user has added something
 new state goes to `moat/<session>-2`, and so on, and Moat says so.
 
 The result is on its way in `~/.cache/moat`. A pull that is interrupted removes it, and what one that was killed has
-left goes with the first pull a day later.
+left goes with the first pull a day later. If Git is interrupted while it writes into the repository, it leaves a file
+`tmp_pack_*` in `.git/objects/pack`, as it does without Moat; `git gc` removes old ones.
 
 ## The end
 

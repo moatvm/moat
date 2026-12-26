@@ -13,8 +13,9 @@ sudo -E target/dist/bin/moat run claude --policy npm,github-read -- \
   --dangerously-skip-permissions -p "Fix the failing tests"
 ```
 
-`sudo -E` passes the key on. **Do not use `sudo --preserve-env=ANTHROPIC_API_KEY`:** `sudo` writes the value of
-variables that are named there into the system's log.
+`sudo -E` passes the key on. **With the usual `sudo`, do not use `--preserve-env=ANTHROPIC_API_KEY`:** it writes the
+value of variables that are named there into the system's log. sudo-rs, which is Ubuntu's `sudo` since 25.10, does not log
+it. It knows only that form and ignores `-E`.
 
 ## A session from start to end
 

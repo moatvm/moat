@@ -201,6 +201,14 @@ fn commits_come_back_while_the_agent_works() {
     );
     assert_eq!(sh(&setup.dir.join("transfer"), "ls"), "", "nothing is left there");
 
+    // One that is interrupted before Git writes something.
+    setup.repository.abandon_so_far(&guest(), &setup.agent);
+    let mut file = File::create(setup.bundle()).expect("create");
+    let interrupted = setup.repository.collect_so_far(&guest(), &setup.agent, &mut file);
+    assert!(interrupted.is_err(), "{interrupted:?}");
+    assert_eq!(sh(&setup.dir.join("transfer"), "find . -type f"), "");
+    setup.in_guest("rmdir ../transfer/*.lock");
+
     // Nothing new, then something more. The end of the session brings the rest onto the same branch.
     assert!(pull().0.expect("commits").unchanged);
     setup.in_guest("git commit -qam four");

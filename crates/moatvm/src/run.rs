@@ -217,6 +217,7 @@ fn access(subscription: bool, key: Option<String>) -> Result<Access, Error> {
         None => Err(Error::Invalid(
             "ANTHROPIC_API_KEY is not set. With sudo it has to be passed on: \
              sudo -E moat run claude\n\
+             (or with sudo-rs, as on Ubuntu since 25.10: sudo --preserve-env=ANTHROPIC_API_KEY moat run claude)\n\
              Or sign in to your Claude subscription inside the VM with --subscription"
                 .to_owned(),
         )),
