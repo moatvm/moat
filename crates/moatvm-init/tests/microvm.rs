@@ -475,3 +475,18 @@ fn boot_times() {
         assert!(times.ready_us - times.started_us < 100_000);
     }
 }
+
+/// As after a host that has slept. It never goes back.
+#[test]
+#[ignore = "needs KVM: make test-init-vm"]
+fn the_clock_catches_up() {
+    let vm = Vm::boot("", false);
+    let clock = || vm.sh("", "date +%s").parse::<u64>().expect("a time");
+    vm.sh("", "date -s @1000000000");
+    assert!((1_000_000_000..1_000_000_100).contains(&clock()));
+    for (told, want) in [(1_900_000_000, 1_900_000_000), (1_800_000_000, 1_900_000_000)] {
+        let told = Duration::from_secs(told);
+        vm.guest().set_clock(told, Duration::from_secs(5)).expect("set");
+        assert!((want..want + 100).contains(&clock()), "{told:?}: {}", clock());
+    }
+}

@@ -296,6 +296,24 @@ fn a_hostile_init_cannot_hold_or_harm_the_host() {
     assert_eq!(world.strays(), [""; 0]);
 }
 
+/// Not an attack, but it takes root in the VM: the clock stands still while the Mac sleeps, and is set after that. If it
+/// is ahead, it stays so.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs more than cargo test: make test-red-team"]
+fn the_clock_of_the_vm_catches_up() {
+    let world = World::new();
+    let project = Project::hostile("clock", include_str!("clock.py"));
+    let ended = attack(&world, &project, &key(), &["--policy", "npm"]);
+    ended.assert_results(
+        "right at the start
+        two days behind: right again
+        an hour ahead: still ahead
+        allowed 200
+        done",
+    );
+}
+
 /// Attack 10: the VM ends in the middle of everything.
 #[test]
 #[ignore = "needs more than cargo test: make test-red-team"]

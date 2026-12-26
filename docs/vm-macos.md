@@ -53,6 +53,9 @@ which attacks that is about.
   five seconds when it has booted, and stops the VM if the answer is another one. That is for the user and not against
   the agent: a hostile one can answer what it likes, and gains nothing, because it is in the same VM behind the same
   walls.
+- **The Mac sleeps:** the VM stands still, and goes on when the Mac wakes up. Requests, a connection that was open, a
+  download and the terminal all went on after 1.5 s at most, on macOS 27.2.1 and after four naps of up to five minutes.
+  The guest's clock had stood still, so the host [sets it](init.md#the-clock).
 - **The network process ends:** the VM is stopped.
 - **The session ends:** the VM is stopped.
 - **The session process dies:** macOS ends the VM. There is no watchdog. The files are removed by the next session,
@@ -92,6 +95,8 @@ Anthropic API.
 `make test-red-team` attacks whole sessions from inside of the VM, with the attacks of Linux. How it does so without
 network namespaces is in [red-team.md](red-team.md#on-macos).
 
+`make test-sleep` is for somebody at the Mac: it says when to put it to sleep, and writes down what still works.
+
 All of them run on the maintainer's Mac, by hand. GitHub's Macs cannot
 [start VMs](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
 
@@ -102,10 +107,6 @@ supported. Images for `linux/arm64` only: Rosetta would need a shared directory 
 
 ## Open
 
-- **Sleep:** what the guest's clock and its connections do when the Mac wakes up. `make test-sleep` finds out: it runs
-  Claude Code, requests, a download and a command, says when to put the Mac to sleep, and writes down what still works.
-  Nothing sets the guest's clock after it has booted. If it is more than a day behind, the guest takes the proxy's new
-  certificates for ones that are not valid yet.
 - **Memory** that the guest has freed does not come back to the host. Several sessions can fill a Mac.
 - **Snapshots** pay off only if there is more in them than a booted VM: a VM boots in 0.3 s, and to restore one took
   0.5 s.

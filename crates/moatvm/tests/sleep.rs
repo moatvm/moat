@@ -127,16 +127,18 @@ fn look_around(report: &mut Report, new_host: &str) {
         let (found, took) = run(&script);
         report.check(found == want, what, &format!("{found} after {took:.1} s"));
     }
-    let (clock, took) = run("date +%s.%N");
-    // Half of the time that the command took is about when the clock was read.
-    let behind = clock.parse::<f64>().map(|clock| now() - took / 2.0 - clock);
-    match behind {
-        Ok(behind) => report.check(
-            behind.abs() < 5.0,
-            "the clock of the VM",
-            &format!("{behind:.1} s behind"),
-        ),
-        Err(_) => report.check(false, "the clock of the VM", &clock),
+    // The host sets it every five seconds.
+    let start = Instant::now();
+    loop {
+        let (clock, took) = run("date +%s.%N");
+        // Half of the time that the command took is about when the clock was read.
+        let behind = clock.parse::<f64>().map(|clock| now() - took / 2.0 - clock);
+        let good = behind.as_ref().is_ok_and(|behind| behind.abs() < 2.0);
+        if good || start.elapsed() > Duration::from_secs(15) {
+            let found = behind.map_or(clock, |behind| format!("{behind:.1} s behind"));
+            return report.check(good, "the clock of the VM", &found);
+        }
+        std::thread::sleep(Duration::from_millis(500));
     }
 }
 

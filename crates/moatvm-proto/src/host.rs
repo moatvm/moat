@@ -193,6 +193,13 @@ impl<D: Dial> Guest<D> {
         tunnel::splice(&stream, tcp)
     }
 
+    /// Tells the guest what time it is: `now` is since 1970.
+    pub fn set_clock(&self, now: Duration, timeout: Duration) -> Result<(), Error> {
+        let unix_ms = u64::try_from(now.as_millis()).unwrap_or(u64::MAX);
+        self.expect_ok(&Request::SetClock { unix_ms }, Instant::now() + timeout)
+            .map(drop)
+    }
+
     /// Asks the guest to end. It does so shortly after `grace`; the caller waits for the VM and kills it if not.
     pub fn shutdown(&self, grace: Duration) -> Result<(), Error> {
         let grace_ms = u32::try_from(grace.as_millis()).unwrap_or(u32::MAX);
@@ -545,10 +552,10 @@ mod tests {
     fn another_version_is_refused_at_once() {
         let guest = says(vec![(
             Kind::Reply,
-            br#"{"reply":"hello","version":2,"started_us":0,"ready_us":0}"#,
+            br#"{"reply":"hello","version":3,"started_us":0,"ready_us":0}"#,
         )]);
-        let err = guest.wait_ready(Duration::from_secs(60)).expect_err("version 2");
-        assert!(matches!(err, Error::Version(2)), "{err}");
+        let err = guest.wait_ready(Duration::from_secs(60)).expect_err("version 3");
+        assert!(matches!(err, Error::Version(3)), "{err}");
     }
 
     #[test]
