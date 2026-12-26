@@ -23,7 +23,7 @@ use tokio::runtime::Runtime;
 
 use crate::agent::Agent;
 use crate::signals::Signals;
-use crate::state::SessionDir;
+use crate::state::{self, SessionDir};
 use crate::workspace::{self, GUEST_DIR, Imported, Repository};
 use crate::{Error, Result, terminal};
 
@@ -73,6 +73,8 @@ pub struct Spec {
 pub struct Outcome {
     /// What the agent brought, if it brought anything.
     pub result: Option<Imported>,
+    /// What of the agent's work did not come back, in words for the user.
+    pub left_behind: Vec<String>,
     pub log: PathBuf,
 }
 
@@ -110,6 +112,7 @@ impl Session {
             policy,
             repository,
         } = spec;
+        state::prepare(&machine.state)?;
         let part = |name: &str| machine.parts.join(name);
         let host = Host::open(HostConfig {
             dir: machine.state.join("vms"),
@@ -264,8 +267,10 @@ impl Session {
         let ended = Arc::into_inner(vm).map_or(Ok(()), Vm::kill);
         denials.stop();
 
-        let imported = collected.and_then(|any| {
-            if !any {
+        let mut left_behind = Vec::new();
+        let imported = collected.and_then(|collected| {
+            left_behind = collected.left_behind;
+            if !collected.any {
                 return Ok(None);
             }
             repository.import(&bundle, &import, &branch).map_err(|e| {
@@ -293,6 +298,7 @@ impl Session {
         });
         let outcome = Outcome {
             result: imported?,
+            left_behind,
             log: dir.log.clone(),
         };
         ended?;

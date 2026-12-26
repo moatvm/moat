@@ -226,6 +226,29 @@ fn work_comes_back_after_sigterm_and_what_runs_on_is_stopped() {
     assert_clean();
 }
 
+/// The end of the work needs some space on the disk, which the agent must not have been able to use up. And Git, which
+/// runs as the user, gets to the result, also if root's new files are only for root.
+#[test]
+#[ignore = "needs root, KVM and make dist: make test-session"]
+fn work_comes_back_from_a_full_disk() {
+    let before = rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
+    let project = Project::new("disk");
+    // Without writing gigabytes: the space is only taken. What is left after that is small enough to be written.
+    let mut session = project.session(
+        r#"echo one >work; git add work; git commit -qm one; echo two >work
+        fallocate -l "$(df --output=avail -B1 / | tail -n 1)" /tmp/fill; cat /dev/zero >/tmp/rest 2>/dev/null
+        if head -c 100000 /dev/zero >/tmp/more; then exit 9; fi 2>/dev/null; exit 4"#,
+    );
+    let exit = session.run().expect("run");
+    let outcome = session.finish().expect("finish");
+    rustix::process::umask(before);
+    assert_eq!(exit.code, 4, "the disk is full");
+    assert_eq!(outcome.left_behind, [""; 0]);
+    assert_eq!(project.show(&outcome, "work"), "two");
+    assert_eq!(outcome.result.expect("result").commits, 2);
+    assert_clean();
+}
+
 /// The agent may run as long as it likes. But when it is told to end, it does, whatever it has done to the VM.
 #[test]
 #[ignore = "needs root, KVM and make dist: make test-session"]

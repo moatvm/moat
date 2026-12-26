@@ -59,7 +59,7 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | 8 | Break out of the VM | a bug in the kernel or the VMM | hardware virtualization, the Firecracker jailer or the hypervisor's sandbox, a user of its own, seccomp |
 | 9 | Use up resources | mining, a fork bomb, filling the disk | cgroup limits, a disk image of fixed size, a bandwidth and byte budget per session |
 | 10 | Attack the session process over vsock | oversized or malformed messages, replies that never come, escape sequences in an error message | the host opens every connection and offers the guest none; frames, waiting times and collected output are bounded ([proto.md](proto.md#what-the-host-may-rely-on)) |
-| 11 | Drive the user's terminal | escape sequences in the agent's output that set the clipboard, type into the shell or print | output to a terminal goes through a [filter](run.md#terminal) that lets only drawing through |
+| 11 | Drive the user's terminal | escape sequences in the agent's output that set the clipboard, type into the shell, print or leave the terminal in a state of their own; a guest that never ends | output to a terminal goes through a [filter](run.md#terminal) that lets only drawing through, and modes only if the reset at the end undoes them; after SIGTERM the host waits a limited time |
 
 Every denial is written to the session log together with every connection and every DNS lookup, so that an attempt
 is visible afterwards.

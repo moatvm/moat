@@ -62,7 +62,8 @@ impl Drop for RawMode {
 
 /// Runs `exec` until it ends. With `exec.tty` the user's terminal becomes that of the program.
 ///
-/// What goes to a terminal is filtered ([`Filter`]); what goes to a file or a pipe is data and stays as it is.
+/// What goes to a terminal is filtered ([`Filter`]); what goes to a file or a pipe is data and stays as it is. If the
+/// guest does not say that the program has ended although it was killed, the connection is closed ([`Signals`]).
 pub(crate) fn attach<D: Dial + Send + Sync + 'static>(
     guest: &Arc<Guest<D>>,
     exec: &Exec,
@@ -71,7 +72,7 @@ pub(crate) fn attach<D: Dial + Send + Sync + 'static>(
     let failed = |e: moatvm_proto::Error| Error::Guest(format!("run the agent: {e}"));
     let process = guest.exec(exec).map_err(failed)?;
     let (id, mut output) = (process.id, process.output);
-    signals.watch(Arc::clone(guest), id);
+    signals.watch(Arc::clone(guest), id, output.closer().map_err(failed)?);
 
     let raw = exec.tty.map(|_| RawMode::start()).transpose()?;
     let done = Arc::new(AtomicBool::new(false));
@@ -82,13 +83,24 @@ pub(crate) fn attach<D: Dial + Send + Sync + 'static>(
         thread::spawn(move || forward_input(stdin, nothing, &done))
     };
 
-    let mut stdout = Sink::new(io::stdout(), io::stdout().is_terminal());
-    let mut stderr = Sink::new(io::stderr(), io::stderr().is_terminal());
+    // With a terminal of its own the program writes everything to it, so what comes as standard error is not drawing.
+    let drawing = if exec.tty.is_some() {
+        Filter::default
+    } else {
+        Filter::text
+    };
+    let mut stdout = Sink::new(io::stdout(), io::stdout().is_terminal().then(drawing));
+    let mut stderr = Sink::new(io::stderr(), io::stderr().is_terminal().then(Filter::text));
     let result = loop {
         let written = match output.next() {
             Ok(Event::Stdout(bytes)) => stdout.write(&bytes),
             Ok(Event::Stderr(bytes)) => stderr.write(&bytes),
             Ok(Event::Exit(exit)) => break Ok(exit),
+            Err(_) if signals.gave_up() => {
+                break Err(Error::Guest(
+                    "the agent did not end, not even when it was killed".to_owned(),
+                ));
+            }
             Err(e) => break Err(failed(e)),
         };
         if !written {
@@ -98,10 +110,13 @@ pub(crate) fn attach<D: Dial + Send + Sync + 'static>(
     };
     signals.unwatch();
     done.store(true, Ordering::Relaxed);
+    // Closes the connection, on which the thread could still be writing: the guest does not have to read.
+    drop(output);
     let _ = input.join();
-    if raw.is_some() {
-        stdout.reset();
-    }
+    stderr.reset();
+    stdout.reset();
+    // Now the terminal is the user's again.
+    drop(raw);
     result
 }
 
@@ -114,10 +129,10 @@ struct Sink<W> {
 }
 
 impl<W: Write> Sink<W> {
-    fn new(to: W, terminal: bool) -> Self {
+    fn new(to: W, filter: Option<Filter>) -> Self {
         Self {
             to,
-            filter: terminal.then(Filter::default),
+            filter,
             buffer: Vec::new(),
             broken: false,
         }
@@ -173,6 +188,13 @@ fn forward_input(mut to: Stdin, nothing: bool, done: &AtomicBool) {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixStream;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use moatvm_proto::{Reply, Request, frame};
+    use rustix::process::{Signal, getpid, kill_process};
+
     use super::*;
 
     struct Closed;
@@ -188,16 +210,44 @@ mod tests {
     #[test]
     fn only_a_terminal_is_protected() {
         let evil = b"a\x1b]52;c;AAAA\x07b";
-        for (terminal, want) in [(true, b"ab".as_slice()), (false, evil)] {
+        for (filter, want) in [(Some(Filter::default()), b"ab".as_slice()), (None, evil)] {
             let mut out = Vec::new();
-            assert!(Sink::new(&mut out, terminal).write(evil));
+            assert!(Sink::new(&mut out, filter).write(evil));
             assert_eq!(out, want);
         }
     }
 
+    /// Such a guest was taken over, or it is out of memory for good. SIGTERM still has to end the session.
+    #[test]
+    fn a_guest_that_does_not_say_that_the_agent_has_ended_is_not_waited_for() {
+        let guest = Guest::new(|_| {
+            let (ours, theirs) = UnixStream::pair()?;
+            thread::spawn(move || {
+                let reply = match frame::receive(&theirs) {
+                    Ok(Request::Exec(_)) => Reply::Started { process: 1 },
+                    _ => Reply::Ok,
+                };
+                let _ = frame::send(&theirs, &reply);
+                thread::sleep(Duration::from_secs(60));
+            });
+            Ok(ours)
+        });
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let grace = Duration::from_millis(200);
+        let signals = Signals::start_with(runtime.handle(), Path::new("/nowhere"), (grace, grace)).expect("signals");
+        thread::spawn(|| {
+            thread::sleep(Duration::from_millis(100));
+            kill_process(getpid(), Signal::TERM).expect("signal");
+        });
+        let start = Instant::now();
+        let err = attach(&Arc::new(guest), &Exec::default(), &signals).expect_err("no end");
+        assert!(err.to_string().contains("did not end"), "{err}");
+        assert!(start.elapsed() < Duration::from_secs(20));
+    }
+
     #[test]
     fn a_closed_stream_is_reported_once() {
-        let mut sink = Sink::new(Closed, false);
+        let mut sink = Sink::new(Closed, None);
         assert!(!sink.write(b"x"));
         assert!(sink.write(b"x"));
     }

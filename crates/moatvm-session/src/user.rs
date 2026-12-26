@@ -43,6 +43,14 @@ impl User {
         })
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn with_home(self, home: &Path) -> Self {
+        Self {
+            home: home.to_owned(),
+            ..self
+        }
+    }
+
     /// A program that runs as the user. It gets a fresh environment: ours can hold credentials.
     pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
         let mut command = Command::new(program);

@@ -10,6 +10,16 @@ const MAX_CSI: usize = 128;
 /// How much of a title is shown, in bytes.
 const MAX_TITLE: usize = 256;
 
+/// The modes with a question mark that a program may set and reset. [`Filter::reset`] has to undo every one of them.
+/// Not here, among others: 2 (VT52: from then on the terminal reads sequences in another way than this filter), 3 (the
+/// width), 69 (left and right margins), 2048 (reports every new size as if typed).
+const MODES: [&[u8]; 22] = [
+    b"1", b"5", b"6", b"7", b"9", b"25", b"47", b"66", b"1000", b"1002", b"1003", b"1004", b"1005", b"1006", b"1015",
+    b"1016", b"1047", b"1048", b"1049", b"2004", b"2026", b"2031",
+];
+/// The modes without one: insert, and a line feed that is also a carriage return.
+const ANSI_MODES: [&[u8]; 2] = [b"4", b"20"];
+
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
 
@@ -21,6 +31,10 @@ pub struct Filter {
     pending: Vec<u8>,
     /// Whether the program has switched to the alternate screen.
     alternate: bool,
+    /// Whether the program has no terminal and only prints on this one: see [`Filter::text`].
+    text: bool,
+    /// Whether text can have a color now.
+    colored: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,6 +56,15 @@ enum State {
 }
 
 impl Filter {
+    /// For a program that does not have the terminal but whose output ends up on it. It gets text and colors, nothing
+    /// else: it could not read the answer to a question, so the user's shell would.
+    pub fn text() -> Self {
+        Self {
+            text: true,
+            ..Self::default()
+        }
+    }
+
     /// Appends to `out` what of `input` the terminal may get.
     pub fn push(&mut self, input: &[u8], out: &mut Vec<u8>) {
         for &byte in input {
@@ -51,18 +74,23 @@ impl Filter {
 
     /// Puts the terminal back into the state a shell expects, whatever the program has done to it.
     pub fn reset(&mut self, out: &mut Vec<u8>) {
+        self.enter(State::Ground);
+        if self.text {
+            if std::mem::take(&mut self.colored) {
+                out.extend_from_slice(b"\x1b[0m");
+            }
+            return;
+        }
         if std::mem::take(&mut self.alternate) {
             out.extend_from_slice(b"\x1b[?1049l");
         }
         // A soft reset, which not every terminal knows. Margins and origin mode: they move the cursor, so it is saved
         // around them. Then keys, mouse, focus, paste and synchronized output, colors, the character set, the cursor.
         out.extend_from_slice(
-            b"\x1b[!p\x1b7\x1b[r\x1b[?6l\x1b8\x1b[2l\x1b[4l\x1b[20l\x1b[?1l\x1b[?5l\x1b[?7h\x1b>\x1b[<99u\x1b[=0u\x1b[>4m\
+            b"\x1b[!p\x1b7\x1b[r\x1b[?6l\x1b8\x1b[4l\x1b[20l\x1b[?1l\x1b[?5l\x1b[?7h\x1b[?66l\x1b>\x1b[<99u\x1b[=0u\x1b[>4m\
               \x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1016l\x1b[?1004l\
-              \x1b[?2004l\x1b[?2026l\x1b[?2031l\x1b[?9001l\x1b[0m\x1b(B\x0f\x1b[?25h",
+              \x1b[?2004l\x1b[?2026l\x1b[?2031l\x1b[0m\x1b(B\x1b)B\x0f\x1b[0 q\x1b[?25h",
         );
-        self.state = State::Ground;
-        self.pending.clear();
     }
 
     fn enter(&mut self, state: State) {
@@ -82,11 +110,8 @@ impl Filter {
             State::Csi => match byte {
                 0x20..=0x3f if self.pending.len() <= MAX_CSI => self.pending.push(byte),
                 0x40..=0x7e => {
-                    if self.pending.len() <= MAX_CSI && draws(&self.pending, byte) {
-                        self.note_screen(byte);
-                        out.extend_from_slice(b"\x1b[");
-                        out.extend_from_slice(&self.pending);
-                        out.push(byte);
+                    if self.pending.len() <= MAX_CSI {
+                        self.control(byte, out);
                     }
                     self.enter(State::Ground);
                 }
@@ -117,8 +142,41 @@ impl Filter {
         }
     }
 
+    /// A control sequence is complete.
+    fn control(&mut self, last: u8, out: &mut Vec<u8>) {
+        if self.text {
+            let plain = self.pending.iter().all(|b| b.is_ascii_digit() || b";:".contains(b));
+            if !plain || !b"mK".contains(&last) {
+                return;
+            }
+            self.colored = true;
+        } else if matches!(last, b'h' | b'l') {
+            // One sequence can set several modes. Those that are not known are left out.
+            let (mark, modes, known) = match self.pending.strip_prefix(b"?") {
+                Some(modes) => (b"?".as_slice(), modes, &MODES[..]),
+                None => (b"".as_slice(), self.pending.as_slice(), &ANSI_MODES[..]),
+            };
+            let modes: Vec<_> = modes
+                .split(|&b| b == b';')
+                .filter(|mode| known.contains(mode))
+                .collect();
+            if modes.is_empty() {
+                return;
+            }
+            self.pending = [mark, &modes.join(&b';')].concat();
+            self.note_screen(last);
+        } else if !draws(&self.pending, last) {
+            return;
+        }
+        out.extend_from_slice(b"\x1b[");
+        out.extend_from_slice(&self.pending);
+        out.push(last);
+    }
+
     fn ground(&mut self, byte: u8, out: &mut Vec<u8>) {
         match byte {
+            // They change the character set.
+            0x0e | 0x0f if self.text => {}
             // Bell, backspace, tab, line feeds, carriage return, and the two that change the character set.
             BEL..=0x0f | 0x20..=0x7e => out.push(byte),
             ESC => self.enter(State::Escape),
@@ -164,8 +222,9 @@ impl Filter {
             b'P' | b'X' | b'^' | b'_' if self.pending.is_empty() => self.enter(State::Ignored),
             0x30..=0x7e => {
                 let known = match self.pending.as_slice() {
-                    // Save and restore the cursor, keypad modes, move by a line, set a tab stop, full reset.
-                    [] => b"78=>DEHMc".contains(&byte),
+                    _ if self.text => false,
+                    // Save and restore the cursor, keypad modes, move by a line, full reset.
+                    [] => b"78=>DEMc".contains(&byte),
                     // ASCII and line drawing.
                     [b'(' | b')'] => b"0B".contains(&byte),
                     _ => false,
@@ -184,7 +243,9 @@ impl Filter {
 
     /// An operating system command has ended. Only a new title gets through, as plain text.
     fn title(&mut self, out: &mut Vec<u8>) {
-        if let [b'0' | b'2', b';', title @ ..] = self.pending.as_slice() {
+        if let [b'0' | b'2', b';', title @ ..] = self.pending.as_slice()
+            && !self.text
+        {
             let title: String = String::from_utf8_lossy(title)
                 .chars()
                 .filter(|c| !c.is_control())
@@ -207,14 +268,20 @@ impl Filter {
     }
 }
 
-/// Whether a control sequence only draws, sets a mode, or asks something with a fixed answer. Not in the list, among
-/// others: `t` (reports the title as if typed, moves the window), `i` (prints), `*y` (reads the screen).
+/// Whether a control sequence only draws, or asks something with a fixed answer. Those that set modes are not decided
+/// here. Not in the list, among others: `t` (reports the title as if typed, moves the window), `i` (prints), `*y` (reads
+/// the screen), `g` (removes the tab stops), `?s` and `?r` (save and restore modes).
 fn draws(parameters: &[u8], last: u8) -> bool {
     let start = parameters.iter().position(|b| (0x20..0x30).contains(b));
     let (parameters, intermediate) = parameters.split_at(start.unwrap_or(parameters.len()));
     match (parameters.first(), intermediate) {
-        (Some(b'<' | b'=' | b'>' | b'?'), b"") => b"JKchlmnqrsu".contains(&last),
-        (_, b"") => b"@ABCDEFGHIJKLMPSTXZ`abcdefghlmnrsu".contains(&last),
+        (Some(b'?'), b"") => b"JKmnu".contains(&last),
+        // How keys with modifiers are sent. There are others than 4, which nothing here would undo.
+        (Some(b'>'), b"") if b"mn".contains(&last) => matches!(parameters, b">4") || parameters.starts_with(b">4;"),
+        (Some(b'>'), b"") => b"cqu".contains(&last),
+        (Some(b'='), b"") => b"cu".contains(&last),
+        (Some(b'<'), b"") => last == b'u',
+        (_, b"") => b"@ABCDEFGHIJKLMPSTXZ`abcdefmnrsu".contains(&last),
         // The shape of the cursor; whether a mode is set; soft reset.
         (_, b" ") => last == b'q',
         (_, b"$" | b"!") => last == b'p',
@@ -236,6 +303,62 @@ mod tests {
         }
         assert_eq!(whole, pieces);
         whole
+    }
+
+    /// Without a terminal of its own a program could leave this one in any state, and the answers to its questions would
+    /// go to the shell.
+    #[test]
+    fn output_of_a_program_without_a_terminal_is_text_and_colors() {
+        let (mut filter, mut out) = (Filter::text(), Vec::new());
+        filter.reset(&mut out);
+        filter.push(b"plain\r\n", &mut out);
+        filter.reset(&mut out);
+        assert_eq!(out, b"plain\r\n", "nothing to undo");
+        out.clear();
+        filter.push(
+            b"\x1b[1;31mred\x1b[K \x1b[?1003h\x1b[?1049h\x1b[?2004h\x1b[6n\x1b[c\x1b[>4;2m\x1b[>0q\x1b[?u\x1b[2J\x1b[5;5H\x1b[r\
+              \x1b]0;title\x07\x1bc\x1b(0\x0e\x1b=\x1b[2 q\x1b[?2026$p.",
+            &mut out,
+        );
+        filter.reset(&mut out);
+        assert_eq!(out.escape_ascii().to_string(), r"\x1b[1;31mred\x1b[K .\x1b[0m");
+    }
+
+    #[test]
+    fn only_known_modes_can_be_changed_and_a_reset_undoes_them() {
+        for (input, want) in [
+            ("\x1b[?25l\x1b[4h\x1b[?1;7l", "\x1b[?25l\x1b[4h\x1b[?1;7l"),
+            // VT52, in-band resize, margins, 132 columns, a locked keyboard, saved modes, tab stops.
+            (
+                "\x1b[?2l\x1b[?2048h\x1b[?69h\x1b[?3h\x1b[2h\x1b[?1049s\x1b[?1049r\x1b[3g\x1bHx",
+                "x",
+            ),
+            (
+                "\x1b[?12;25h\x1b[?2;1049;2048h\x1b[?02l\x1b[?h\x1b[h",
+                "\x1b[?25h\x1b[?1049h",
+            ),
+            ("\x1b[>1;2m\x1b[>4;2m\x1b[>4n\x1b[>n\x1b[>4h", "\x1b[>4;2m\x1b[>4n"),
+        ] {
+            assert_eq!(String::from_utf8_lossy(&filter(input.as_bytes())), want, "{input:?}");
+        }
+
+        let (mut filter, mut out) = (Filter::default(), Vec::new());
+        filter.push(b"\x1b[?1049h", &mut out);
+        filter.reset(&mut out);
+        let out = String::from_utf8(out).expect("text");
+        for mode in MODES {
+            let mode = std::str::from_utf8(mode).expect("a number");
+            let undone = match mode {
+                // Back from the alternate screen; the cursor that is saved with it is no state.
+                "47" | "1047" | "1048" => "\x1b[?1049l".to_owned(),
+                "7" | "25" => format!("\x1b[?{mode}h"),
+                _ => format!("\x1b[?{mode}l"),
+            };
+            assert!(out.contains(&undone), "{mode}");
+        }
+        for mode in ANSI_MODES {
+            assert!(out.contains(&format!("\x1b[{}l", std::str::from_utf8(mode).expect("a number"))));
+        }
     }
 
     #[test]

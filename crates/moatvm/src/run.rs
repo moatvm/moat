@@ -105,6 +105,9 @@ fn session(args: RunArgs) -> Result<u8, Error> {
         }
         None => say("the agent has not changed anything"),
     }
+    for what in &outcome.left_behind {
+        say(what);
+    }
     let exit = ended?;
     Ok(if exit.code == 0 { EXIT_OK } else { exit.code })
 }
@@ -127,9 +130,14 @@ fn machine() -> Result<Machine, Error> {
             parts.display()
         )));
     }
+    let state = from_env("MOAT_STATE_DIR").unwrap_or_else(|| PathBuf::from("/var/lib/moat"));
+    // Programs that run in another directory get these paths as well.
+    let absolute = |dir: PathBuf| {
+        std::path::absolute(&dir).map_err(|e| Error::Invalid(format!("the directory {}: {e}", dir.display())))
+    };
     Ok(Machine {
-        state: from_env("MOAT_STATE_DIR").unwrap_or_else(|| PathBuf::from("/var/lib/moat")),
-        parts,
+        state: absolute(state)?,
+        parts: absolute(parts)?,
     })
 }
 

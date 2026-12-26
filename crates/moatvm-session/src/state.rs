@@ -1,11 +1,12 @@
 //! Moat's directories on this machine.
 
-use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
+use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Read};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use crate::user::User;
+use crate::user::{self, User};
 use crate::{Error, Result, workspace};
 
 /// What a session has on disk while it runs, and its log, which stays.
@@ -25,20 +26,48 @@ pub(crate) struct SessionDir {
     _lock: File,
 }
 
+/// Makes the directories below `state` that every session uses. This comes before anything else makes some there.
+pub(crate) fn prepare(state: &Path) -> Result<()> {
+    let make = |dir: &Path, mode| make_dir(dir, mode).map_err(|e| Error::io(&format!("create {}", dir.display()), e));
+    if !state.is_dir() {
+        if let Some(parent) = state.parent() {
+            fs::create_dir_all(parent).map_err(|e| Error::io(&format!("create {}", parent.display()), e))?;
+        }
+        make(state, 0o755)?;
+    }
+    // Nobody else needs to know which sessions there are.
+    make(&state.join("work"), 0o711)?;
+    make(&state.join("sessions"), 0o755)
+}
+
+/// Makes a directory with exactly this mode, or gives it that mode. The umask can take away what the user needs: with
+/// `sudo` it is usually theirs.
+fn make_dir(dir: &Path, mode: u32) -> io::Result<()> {
+    match fs::create_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+        other => other?,
+    }
+    fs::set_permissions(dir, Permissions::from_mode(mode))
+}
+
+/// A lock is root's. Whoever can open one can also hold it.
+fn lock_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+}
+
 impl SessionDir {
-    /// Makes the directories and the empty log, and removes what sessions left behind that were killed.
+    /// Makes the session's directory and the empty log, and removes what sessions left behind that were killed.
+    /// [`prepare`] comes before.
     pub fn create(state: &Path, user: &User) -> Result<(Self, File)> {
         let (work, sessions) = (state.join("work"), state.join("sessions"));
-        for dir in [state, &work, &sessions] {
-            DirBuilder::new()
-                .recursive(true)
-                .mode(0o755)
-                .create(dir)
-                .map_err(|e| Error::io(&format!("create {}", dir.display()), e))?;
-        }
         let failed = |e| Error::io(&format!("prepare a session in {}", state.display()), e);
         // One at a time: a directory without a lock is one that was left behind.
-        let all = File::create(work.join(".lock")).map_err(failed)?;
+        let all = lock_file(&work.join(".lock")).map_err(failed)?;
         all.lock().map_err(failed)?;
         sweep(&work).map_err(failed)?;
 
@@ -52,8 +81,8 @@ impl SessionDir {
             user.give(&log).map_err(failed)?;
             let work = work.join(&name);
             // The user has to get to the directory in it that belongs to them.
-            DirBuilder::new().mode(0o711).create(&work).map_err(failed)?;
-            let lock = File::create(work.join("lock")).map_err(failed)?;
+            make_dir(&work, 0o711).map_err(failed)?;
+            let lock = lock_file(&work.join("lock")).map_err(failed)?;
             lock.lock().map_err(failed)?;
             let dir = Self {
                 name,
@@ -61,6 +90,15 @@ impl SessionDir {
                 log,
                 _lock: lock,
             };
+            // Better now than when the agent has done its work.
+            let mut enter = user.command("sh");
+            enter.args(["-c", r#"cd "$1""#, "moat"]).arg(&dir.work);
+            user::output(&mut enter, Duration::from_secs(30)).map_err(|e| {
+                let state = state.display();
+                Error::Workspace(format!(
+                    "the user cannot get into {state}, where the result will be: {e}"
+                ))
+            })?;
             return Ok((dir, file));
         }
     }
@@ -105,6 +143,7 @@ mod tests {
         let state = std::env::temp_dir().join(format!("moat-state-{}", std::process::id()));
         let _ = fs::remove_dir_all(&state);
         let user = User::current().expect("user");
+        prepare(&state).expect("prepare");
         let (alive, _log) = SessionDir::create(&state, &user).expect("create");
         let dead = state.join("work/dead");
         fs::create_dir(&dead).expect("mkdir");
@@ -120,6 +159,28 @@ mod tests {
         drop(alive);
         assert!(!work.exists());
         assert!(log.exists(), "the log stays");
+        fs::remove_dir_all(&state).expect("clean up");
+    }
+
+    /// The user's Git has to get to the session's directory, whatever the umask of `sudo` is. To set one here would
+    /// change it for all tests, so the directories start with the modes it would have left.
+    #[test]
+    fn directories_of_a_strict_umask_are_opened() {
+        let state = std::env::temp_dir().join(format!("moat-umask-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        let mode = |dir: &Path| fs::metadata(dir).expect("metadata").permissions().mode() & 0o777;
+        fs::create_dir(&state).expect("mkdir");
+        for dir in ["work", "sessions"] {
+            fs::create_dir(state.join(dir)).expect("mkdir");
+            fs::set_permissions(state.join(dir), Permissions::from_mode(0o700)).expect("chmod");
+        }
+        prepare(&state).expect("prepare");
+        let (dir, _log) = SessionDir::create(&state, &User::current().expect("user")).expect("create");
+        assert_eq!(mode(&state.join("work")), 0o711);
+        assert_eq!(mode(&state.join("sessions")), 0o755);
+        assert_eq!(mode(&dir.work), 0o711);
+        assert_eq!(mode(&dir.work.join("lock")), 0o600);
+        drop(dir);
         fs::remove_dir_all(&state).expect("clean up");
     }
 }

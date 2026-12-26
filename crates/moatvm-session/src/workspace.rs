@@ -35,11 +35,21 @@ const MAX_POLICY: u64 = 1 << 20;
 /// object of many gigabytes.
 const MEMORY_KIB: &str = "4194304";
 
+/// How long the guest may take to kill its processes. A guest that is out of memory needs some seconds.
+const STOP_TIME: Duration = Duration::from_secs(60);
+/// How much of what a script in the guest prints is accepted.
+const MAX_SAID: u64 = 1 << 20;
+/// How many of the things that stayed behind are named, and how long each may be.
+const MAX_NOTES: usize = 20;
+const MAX_NOTE: usize = 300;
+
 /// Exit code of [`COLLECT`] if there is nothing new.
 const NOTHING_NEW: u8 = 3;
 
-/// Makes the workspace directory, as root in the guest. Arguments: directory, user.
-const MAKE_DIR: &str = r#"mkdir -p "$1" && chown "${2:-0}" "$1""#;
+/// Makes the workspace directory, as root in the guest. Arguments: directory, user. The reserve is space that the agent
+/// cannot use up, because packing its work needs some.
+const MAKE_DIR: &str =
+    r#"mkdir -p "$1" && chown "${2:-0}" "$1" && { fallocate -l 256M /.moat-reserve 2>/dev/null || true; }"#;
 
 /// Unpacks the workspace, as the agent's user. Arguments: bundle, branch, object format, user name, email.
 const UNPACK: &str = r#"set -eu
@@ -52,29 +62,12 @@ rm -f "$1"
 "#;
 
 /// Ends what the agent left running, so that nothing changes the files any more. As root: a user with too many processes
-/// could not even start this. `kill -1` leaves out the shell itself, and the kernel leaves out PID 1.
-const STOP: &str = "kill -KILL -1 2>/dev/null || true";
+/// could not even start this. `kill -1` leaves out the shell itself, and the kernel leaves out PID 1. Then it frees the
+/// space from [`MAKE_DIR`].
+const STOP: &str = "kill -KILL -1 2>/dev/null; rm -f /.moat-reserve";
 
-/// Packs what is new, as the agent's user. Arguments: bundle, base commit. What the agent did not commit becomes a last
-/// commit: the VM is about to go away. The assignments are there because a command that fails inside a test counts as no
-/// output, and that would mean that there is no work.
-const COLLECT: &str = r#"set -eu
-export GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-$(git config user.name || echo moat)}"
-export GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-$(git config user.email || echo moat@localhost)}"
-export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
-rm -f "$(git rev-parse --git-dir)/index.lock"
-changes=$(git status --porcelain)
-if [ -n "$changes" ]; then
-  git add -A --ignore-errors || true
-  git diff --cached --quiet ||
-    git -c core.hooksPath=/dev/null -c commit.gpgSign=false commit -q --no-verify \
-      -m "Uncommitted changes at the end of the Moat session"
-fi
-new=$(git rev-list -n 1 HEAD "^$2")
-if [ -z "$new" ]; then exit 3; fi
-rm -f "$1"
-git bundle create -q "$1" HEAD "^$2"
-"#;
+/// Packs what is new. What it prints is for [`note`].
+const COLLECT: &str = include_str!("collect.sh");
 
 /// The repository the session works on.
 #[derive(Clone, Debug)]
@@ -88,8 +81,19 @@ pub struct Repository {
     /// [`GUEST_DIR`] and [`GUEST_TRANSFER`], except in tests, where the guest is this machine.
     guest_dir: String,
     guest_transfer: String,
+    /// [`MAX_RESULT`], except in tests.
+    max_result: u64,
     /// Whether there are changes that are not committed. They stay out of the VM.
     pub dirty: bool,
+}
+
+/// What [`Repository::collect`] has fetched.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Collected {
+    /// Whether there is anything new.
+    pub any: bool,
+    /// What of the agent's work is not in it, in words for the user.
+    pub left_behind: Vec<String>,
 }
 
 /// What a session has brought.
@@ -112,6 +116,7 @@ impl Repository {
             author: Default::default(),
             guest_dir: GUEST_DIR.to_owned(),
             guest_transfer: GUEST_TRANSFER.to_owned(),
+            max_result: MAX_RESULT,
             dirty: false,
         };
         let invalid = |what: &str, why: String| Error::Workspace(format!("{what}: {why}"));
@@ -123,6 +128,14 @@ impl Repository {
         if repository.ask(&["rev-parse", "--is-shallow-repository"]).as_deref() != Ok("false") {
             return Err(Error::Workspace(
                 "this is a shallow clone, which cannot be passed on: run git fetch --unshallow".to_owned(),
+            ));
+        }
+        // Git cannot have a branch `moat/<session>` beside it, and would say so only when the work is done.
+        if repository.ask(&["show-ref", "--verify", "refs/heads/moat"]).is_ok() {
+            return Err(Error::Workspace(
+                "there is a branch called moat, so there can be no branch moat/<session> for the result: rename it \
+                 with git branch -m moat <other name>"
+                    .to_owned(),
             ));
         }
         repository.object_format = repository
@@ -187,7 +200,8 @@ impl Repository {
     }
 
     /// Puts a clone of the repository into the guest, on the new branch `branch`: everything `HEAD` can reach, and
-    /// nothing else. [`make_dir`] comes before. Other branches, the stash, the configuration and files that are not committed stay here.
+    /// nothing else. [`make_dir`] comes before. Other branches, the stash, the configuration and files that are not
+    /// committed stay here.
     pub fn send<D: Dial>(&self, guest: &Guest<D>, agent: &Exec, branch: &str) -> Result<()> {
         let failed = |e: String| Error::Workspace(format!("copy the repository into the VM: {e}"));
         let inbox = format!("{}/workspace.bundle", self.guest_transfer);
@@ -210,23 +224,28 @@ impl Repository {
         }
         let (name, email) = &self.author;
         let args = [&inbox, branch, &self.object_format, name, email];
-        run(guest, agent, &self.guest_dir, UNPACK, &args).map_err(failed)?;
+        run(guest, agent, &self.guest_dir, UNPACK, &args, LONG).map_err(failed)?;
         Ok(())
     }
 
-    /// Fetches what is new in the guest into `to`, a bundle. Returns whether there is anything.
-    pub fn collect<D: Dial>(&self, guest: &Guest<D>, agent: &Exec, to: &mut File) -> Result<bool> {
+    /// Fetches what is new in the guest into `to`, a bundle.
+    pub fn collect<D: Dial>(&self, guest: &Guest<D>, agent: &Exec, to: &mut File) -> Result<Collected> {
         let failed = |e: String| Error::Workspace(format!("fetch the result from the VM: {e}"));
         let outbox = format!("{}/result.bundle", self.guest_transfer);
-        if !run(guest, agent, &self.guest_dir, COLLECT, &[&outbox, &self.base]).map_err(failed)? {
-            return Ok(false);
+        let most = self.max_result.to_string();
+        let args = [outbox.as_str(), &self.base, &most];
+        let done = run(guest, agent, &self.guest_dir, COLLECT, &args, LONG).map_err(failed)?;
+        if done.any {
+            let limits = Limits {
+                bytes: self.max_result,
+                time: LONG,
+            };
+            guest.get_file(&outbox, to, limits).map_err(|e| failed(e.to_string()))?;
         }
-        let limits = Limits {
-            bytes: MAX_RESULT,
-            time: LONG,
-        };
-        guest.get_file(&outbox, to, limits).map_err(|e| failed(e.to_string()))?;
-        Ok(true)
+        Ok(Collected {
+            any: done.any,
+            left_behind: done.said.lines().filter_map(note).take(MAX_NOTES).collect(),
+        })
     }
 
     /// Takes the commits in `bundle` over as the branch `branch`. `dir` is an empty directory of the user's. Returns
@@ -246,8 +265,16 @@ impl Repository {
             let mut command = self.user.command("sh");
             command
                 .args(["-c", r#"ulimit -v "$1" 2>/dev/null; shift; exec git "$@""#, "moat-git"])
-                .args([MEMORY_KIB, "-C"])
-                .arg(dir);
+                .arg(MEMORY_KIB);
+            if dir == quarantine {
+                // Named, because Git can be told not to find a bare repository by itself (safe.bareRepository).
+                command.arg("--git-dir").arg(dir);
+                command
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null");
+            } else {
+                command.arg("-C").arg(dir);
+            }
             for setting in SAFE {
                 command.args(["-c", setting]);
             }
@@ -294,12 +321,13 @@ impl Repository {
 }
 
 /// Settings for Git when it reads what the guest wrote: check objects, run nothing, and do not take all of the memory.
-const SAFE: [&str; 11] = [
+const SAFE: [&str; 12] = [
     "fetch.fsckObjects=true",
     "transfer.fsckObjects=true",
     "core.hooksPath=/dev/null",
     "core.fsmonitor=false",
     "protocol.file.allow=always",
+    "safe.bareRepository=all",
     "gc.auto=0",
     "maintenance.auto=false",
     "core.bigFileThreshold=32m",
@@ -308,14 +336,36 @@ const SAFE: [&str; 11] = [
     "pack.threads=2",
 ];
 
-/// Runs a shell script in the guest, with the user and the environment of `like`. `Ok(false)`: it has nothing new.
+/// A line of [`COLLECT`] in words for the user.
+fn note(line: &str) -> Option<String> {
+    let (kind, what) = line.split_once(' ')?;
+    let what: String = printable(what).chars().take(MAX_NOTE).collect();
+    Some(match kind {
+        "uncommitted" => format!("not everything that was uncommitted is on the branch: {what}"),
+        "nested" => format!("{what} was a Git repository of its own: its files are on the branch, its history is not"),
+        "submodule" => format!("the submodule {what} had changes that did not come back"),
+        "worktree" => format!("the worktree {what} had changes that did not come back"),
+        _ => return None,
+    })
+}
+
+/// What a script in the guest has done.
+struct Done {
+    /// False if it says that there is nothing new.
+    any: bool,
+    /// What it has printed, as the guest sent it.
+    said: String,
+}
+
+/// Runs a shell script in the guest, with the user and the environment of `like`.
 fn run<D: Dial>(
     guest: &Guest<D>,
     like: &Exec,
     cwd: &str,
     script: &str,
     args: &[&str],
-) -> std::result::Result<bool, String> {
+    time: Duration,
+) -> std::result::Result<Done, String> {
     let mut words = vec!["sh", "-c", script, "moat"];
     words.extend(args);
     let exec = Exec {
@@ -324,14 +374,13 @@ fn run<D: Dial>(
         tty: None,
         ..like.clone()
     };
-    let limits = Limits {
-        bytes: 64 << 10,
-        time: LONG,
-    };
+    let limits = Limits { bytes: MAX_SAID, time };
     let done = guest.run(&exec, limits).map_err(|e| e.to_string())?;
     match done.exit.code {
-        0 => Ok(true),
-        NOTHING_NEW => Ok(false),
+        code @ (0 | NOTHING_NEW) => Ok(Done {
+            any: code == 0,
+            said: String::from_utf8_lossy(&done.stdout).into_owned(),
+        }),
         code => {
             let said = String::from_utf8_lossy(&done.stderr);
             Err(format!("exit code {code} in the guest: {}", printable(said.trim())))
@@ -346,12 +395,14 @@ pub(crate) fn make_dir<D: Dial>(guest: &Guest<D>, agent: &Exec) -> Result<()> {
 
 /// Kills everything in the guest but `moat-init`.
 pub(crate) fn stop<D: Dial>(guest: &Guest<D>) -> Result<()> {
-    prepare(guest, &Exec::default(), STOP, &[])
+    run(guest, &Exec::default(), "/", STOP, &[], STOP_TIME)
+        .map(drop)
+        .map_err(|e| Error::Guest(format!("stop what runs in the guest: {e}")))
 }
 
 /// Runs a shell script in the guest that prepares something for the agent.
 pub(crate) fn prepare<D: Dial>(guest: &Guest<D>, agent: &Exec, script: &str, args: &[&str]) -> Result<()> {
-    run(guest, agent, "/", script, args)
+    run(guest, agent, "/", script, args, LONG)
         .map(drop)
         .map_err(|e| Error::Guest(format!("prepare the guest: {e}")))
 }

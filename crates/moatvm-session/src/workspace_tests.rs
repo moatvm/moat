@@ -130,9 +130,16 @@ impl Setup {
         self.dir.join("import/result.bundle")
     }
 
-    fn collect(&self) -> Result<bool> {
+    fn collected(&self) -> Result<Collected> {
         let mut file = File::create(self.bundle()).expect("create");
         self.repository.collect(&guest(), &self.agent, &mut file)
+    }
+
+    /// Collects, and nothing stays behind. Returns whether there is anything.
+    fn collect(&self) -> Result<bool> {
+        let collected = self.collected()?;
+        assert_eq!(collected.left_behind, [""; 0]);
+        Ok(collected.any)
     }
 
     fn import(&self) -> Result<Option<Imported>> {
@@ -216,6 +223,110 @@ fn work_survives_a_mess() {
 }
 
 #[test]
+fn commits_come_back_even_if_the_rest_does_not() {
+    // The last commit fails, because a file cannot be added.
+    let setup = Setup::new("filter");
+    setup.send();
+    setup.in_guest(
+        "echo three >file; git commit -qam three
+        git config filter.broken.clean false; git config filter.broken.required true
+        echo '*.x filter=broken' >.git/info/attributes; echo x >a.x",
+    );
+    let collected = setup.collected().expect("collect");
+    assert!(collected.any);
+    assert!(
+        matches!(&collected.left_behind[..], [what] if what.contains("uncommitted") && what.contains("a.x")),
+        "{:?}",
+        collected.left_behind
+    );
+    assert_eq!(setup.import().expect("import").expect("new").commits, 1);
+    assert_eq!(setup.user("git show moat/test:file"), "three");
+
+    // The last commit makes the result too large.
+    let mut setup = Setup::new("large");
+    setup.repository.max_result = 100_000;
+    setup.send();
+    setup.in_guest("echo three >file; git commit -qam three; head -c 200000 /dev/urandom >build");
+    let collected = setup.collected().expect("collect");
+    assert!(collected.any);
+    assert!(collected.left_behind[0].contains("larger than 100000 bytes"));
+    assert_eq!(setup.import().expect("import").expect("new").commits, 1);
+
+    // There is nothing else that could come back. The user still hears about it.
+    let mut setup = Setup::new("only-large");
+    setup.repository.max_result = 100_000;
+    setup.send();
+    setup.in_guest("head -c 200000 /dev/urandom >build");
+    let collected = setup.collected().expect("collect");
+    assert!(!collected.any && collected.left_behind.len() == 1, "{collected:?}");
+
+    // The commits themselves are too large.
+    setup.in_guest("git add build; git commit -qm build");
+    let err = setup.collected().expect_err("too large").to_string();
+    assert!(err.contains("larger than 100000 bytes"), "{err}");
+}
+
+#[test]
+fn locks_of_a_git_that_was_killed_do_not_matter() {
+    let setup = Setup::new("locks");
+    setup.send();
+    setup.in_guest("echo x >x; touch .git/index.lock .git/HEAD.lock .git/refs/heads/moat/test.lock .git/config.lock");
+    assert!(setup.collect().expect("collect"));
+    assert_eq!(setup.import().expect("import").expect("new").commits, 1);
+}
+
+/// Git would take over only a link to them.
+#[test]
+fn repositories_in_the_repository_come_back_as_files() {
+    let setup = Setup::new("nested");
+    setup.send();
+    setup.in_guest(
+        r#"git() { command git -c user.name=x -c user.email=x@example.com -c protocol.file.allow=always "$@"; }
+        for dir in linked new unborn "with space*" ignored/x; do
+          mkdir -p "$dir"; git -C "$dir" init -q; echo "in $dir" >"$dir/file"
+        done
+        for dir in linked new "with space*" ignored/x; do git -C "$dir" add .; git -C "$dir" commit -qm in; done
+        echo /ignored >.gitignore; mkdir new/deep; git -C new/deep init -q; echo deep >new/deep/file
+        git add linked .gitignore 2>/dev/null; git commit -qm 'with a link'
+        git submodule --quiet add "$PWD/../user/.git" module 2>/dev/null; git commit -qm module
+        git worktree add -q tree -b other; git worktree add -q 'tree[2]' -b another; echo x >'tree[2]/x'"#,
+    );
+    let mut collected = setup.collected().expect("collect");
+    collected.left_behind.sort();
+    let names = ["linked", "new", "new/deep", "unborn", "with space*"];
+    let mut want: Vec<_> = names
+        .map(|name| format!("{name} was a Git repository of its own: its files are on the branch, its history is not"))
+        .into();
+    want.push("the worktree tree[2] had changes that did not come back".to_owned());
+    want.sort();
+    assert_eq!(collected.left_behind, want);
+    setup.import().expect("import").expect("something new");
+    assert_eq!(
+        setup.user("git ls-tree -r --format='%(objecttype) %(path)' moat/test"),
+        "blob .gitignore\nblob .gitmodules\nblob file\nblob linked/file\ncommit module\nblob new/deep/file\n\
+         blob new/file\nblob unborn/file\nblob with space*/file"
+    );
+
+    setup.in_guest("echo changed >module/file");
+    assert_eq!(
+        setup.collected().expect("collect").left_behind[0],
+        "the submodule module had changes that did not come back"
+    );
+}
+
+/// With this setting Git does not find a bare repository by itself, and the quarantine is one.
+#[test]
+fn a_strict_configuration_of_the_user_does_not_refuse_the_result() {
+    let mut setup = Setup::new("strict");
+    fs::write(setup.dir.join(".gitconfig"), "[safe]\n\tbareRepository = explicit\n").expect("write");
+    setup.repository.user = setup.repository.user.clone().with_home(&setup.dir);
+    setup.send();
+    setup.in_guest("echo x >x");
+    assert!(setup.collect().expect("collect"));
+    assert_eq!(setup.import().expect("import").expect("new").commits, 1);
+}
+
+#[test]
 fn repositories_that_cannot_be_used_say_why() {
     let setup = Setup::new("unusable");
     let open = |dir: &str| {
@@ -226,6 +337,8 @@ fn repositories_that_cannot_be_used_say_why() {
     assert!(open("guest").contains("Git repository"));
     setup.in_guest("git init -q");
     assert!(open("guest").contains("no commit"));
+    setup.user("git branch moat");
+    assert!(open("user").contains("a branch called moat"));
     sh(
         &setup.dir,
         "git clone -q --depth 1 file://$PWD/user shallow; git clone -q --bare user bare",

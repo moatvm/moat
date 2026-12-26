@@ -39,12 +39,25 @@ says so if there are any. Shallow clones cannot be passed on.
 **Out.** What `HEAD` in the VM points to, minus what the user has already. Changes the agent did not commit become a
 last commit, because the VM is about to go away. Commits that are only on other branches in the VM are lost.
 
+What cannot come back must not take the rest with it, and Moat says what is missing:
+
+- If the last commit fails, or makes the result too large, the agent's own commits come back without it.
+- 256 MiB of the VM's disk are set aside until the agent has ended, so that its work can be packed from a full disk.
+- A Git repository that the agent has made in the workspace comes back as ordinary files, without its history. Git
+  itself would take over only a link to a commit that stays in the VM.
+- Changes in submodules and in further worktrees do not come back.
+
+Two things are lost with the VM: commits that are larger than 1 GiB together, and everything if the agent has destroyed
+the repository.
+
+The branch is `moat/<session>`, so there cannot be one called `moat`. Moat checks that before the session.
+
 **The way back is an attack surface** (attack 7 in the [threat model](threat-model.md)): the bundle can hold any
 bytes. So
 
 - it is at most 1 GiB, and every step has a time limit;
 - it is unpacked in a quarantine, a bare repository that borrows the objects of the user's, without hooks and
-  templates;
+  templates; Git gets no configuration there, neither the user's nor the system's;
 - from there a `git fetch` with `fsckObjects` takes the commits into the user's repository. It refuses trees that
   would write into `.git`, `.gitmodules` that run commands, and commits with something missing, and then takes nothing;
 - hooks are off (`core.hooksPath=/dev/null`), also the user's own, and nothing is checked out, so no filter runs;
@@ -100,7 +113,11 @@ clipboard, answer with text as if the user had typed it, print, save files. So o
 apart and only what drawing needs is written again: text, colors, cursor movement, erasing, modes, the title. Dropped
 are, among others, the clipboard (OSC 52), links that show another address than they open (OSC 8), device control
 strings, window operations and reports, and 8-bit control characters. When the agent has ended, the terminal is reset,
-and answers it has not delivered yet are discarded. Output that goes to a file or a pipe is data and stays as it is.
+and answers it has not delivered yet are discarded. Modes get through only if that reset undoes them.
+
+If the agent has no terminal but its output goes to one (`echo … | moat run claude -- -p`), only text and colors get
+through: it could not read an answer of the terminal, so the user's shell would. Output that goes to a file or a pipe is
+data and stays as it is.
 
 What a filter cannot do: the agent draws the whole screen, so it can also draw something that looks like the user's
 shell and asks for a password. **As long as `moat` runs, do not type into that terminal what the agent must not know.**
@@ -114,7 +131,9 @@ Lines of Moat itself start with `moat:`, but the agent can print that as well.
 | The agent runs | goes to the agent | the agent gets SIGTERM, after 10 s SIGKILL; its work is still fetched |
 | The result is fetched | first a warning, the second one gives the work up | the same |
 
-At a terminal, Ctrl-C is a key like any other and goes to the agent. If the session process is killed, the VM's
+At a terminal, Ctrl-C is a key like any other and goes to the agent. A guest that was taken over, or that is out of
+memory, may never say that the agent has ended. 30 s after the SIGKILL Moat closes the connection, gives the terminal
+back and tries to fetch the work. If the session process is killed, the VM's
 [watchdog](vm.md#lifetime-and-crashes) ends the VM, and the next session removes the files. The agent's work is lost
 then.
 
@@ -124,8 +143,10 @@ then.
 |---|---|
 | `images/` | converted images |
 | `vms/` | the jails of running VMs |
-| `work/<session>/` | disk and transfer of a running session, gone with it |
+| `work/<session>/` | disk and transfer of a running session, gone with it. Only root can read the disk |
 | `sessions/<session>.jsonl` | its log, which belongs to the user. It takes at most 1 GiB; then nothing gets through any more |
+
+The user has to be able to get into that directory, because Git takes the result over from there as the user.
 
 `MOAT_LIB_DIR`, default `../lib/moat` next to the program, has `firecracker`, `jailer`, `vmlinux`, `moat-init` and
 `images/claude`. `make dist` makes it.
@@ -136,7 +157,8 @@ then.
 Node, Python, a C compiler and Git, pinned by digest and version. `make image-claude` builds it with Docker or Podman;
 there is none in a registry yet. Go and Rust are not in it: their registries have no preset before phase 2.
 
-`--image` takes another one. It needs a shell, Git 2.28 or newer, `claude`, and a user that is not root.
+`--image` takes another one. It needs a shell with the usual tools (`find`, `sed`), Git 2.28 or newer, `claude`, and a
+user that is not root. Without `fallocate` nothing of the disk is set aside.
 
 ## How it is tested
 
