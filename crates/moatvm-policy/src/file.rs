@@ -15,7 +15,7 @@ pub enum Error {
     Preset(String),
     /// A `host` that is neither a host name nor `*.` and a host name.
     Host(String),
-    /// A `methods` that is empty or holds something that is not an HTTP method in upper case.
+    /// A `methods` that is empty or holds something that is not in [`METHODS`].
     Methods(String),
     /// A `path` that is not a path pattern.
     Path(String),
@@ -33,7 +33,8 @@ impl fmt::Display for Error {
             Self::Methods(host) => {
                 write!(
                     f,
-                    "policy: methods of the rule for {host:?} must be HTTP methods in upper case, at least one"
+                    "policy: methods of the rule for {host:?} must be at least one of {}",
+                    METHODS.join(", ")
                 )
             }
             Self::Path(path) => write!(
@@ -53,8 +54,33 @@ impl std::error::Error for Error {
     }
 }
 
-/// `moat.toml`. Tables other than `[network]` belong to other parts of Moat.
+/// The methods a rule can name: those of HTTP (RFC 9110, PATCH, QUERY) and WebDAV. A closed list, because a `deny` rule
+/// with a misspelled method would never match. `CONNECT` is not one of them: the proxy takes it for itself.
+const METHODS: [&str; 18] = [
+    "GET",
+    "HEAD",
+    "POST",
+    "PUT",
+    "PATCH",
+    "DELETE",
+    "OPTIONS",
+    "TRACE",
+    "QUERY",
+    "PROPFIND",
+    "PROPPATCH",
+    "MKCOL",
+    "COPY",
+    "MOVE",
+    "LOCK",
+    "UNLOCK",
+    "REPORT",
+    "SEARCH",
+];
+
+/// `moat.toml`. Another part of Moat that gets a table of its own has to add it here: a table that nobody knows can be
+/// a misspelled `[network]`, and to ignore it would be to ignore the policy.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct File {
     #[serde(default)]
     network: Network,
@@ -98,7 +124,7 @@ enum ActionName {
 impl Policy {
     /// Reads the `[network]` table of a `moat.toml`. `default_mode` applies if the file does not set a mode.
     ///
-    /// Everything in the table must be understood: a policy with a typo is an error, not a policy that means something
+    /// Everything in the file must be understood: a policy with a typo is an error, not a policy that means something
     /// else.
     pub fn from_toml(text: &str, default_mode: Mode) -> Result<Self, Error> {
         let Network { mode, presets, rule } = toml::from_str::<File>(text).map_err(Error::Syntax)?.network;
@@ -123,7 +149,7 @@ fn parse_rule(rule: RuleTable) -> Result<Rule, Error> {
         return Err(Error::Host(rule.host));
     };
     if let Some(methods) = &rule.methods
-        && (methods.is_empty() || !methods.iter().all(|m| is_method(m)))
+        && (methods.is_empty() || !methods.iter().all(|m| METHODS.contains(&m.as_str())))
     {
         return Err(Error::Methods(rule.host));
     }
@@ -143,22 +169,15 @@ fn parse_rule(rule: RuleTable) -> Result<Rule, Error> {
     })
 }
 
-fn is_method(method: &str) -> bool {
-    !method.is_empty() && method.bytes().all(|b| b.is_ascii_uppercase() || b == b'-')
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn reads_a_policy() {
-        // The example from docs/concept.md, with a path and a table that is not the policy's.
+        // The example from docs/concept.md, with a path.
         let policy = Policy::from_toml(
             r#"
-            [workspace]
-            mode = "git"
-
             [network]
             mode = "allow"
             presets = ["anthropic", "npm", "github-read"]
@@ -225,7 +244,18 @@ mod tests {
             ),
             (
                 rule("host = \"a.example\"\nmethods = [\"get\"]\naction = \"allow\""),
-                "in upper case",
+                "at least one of GET, HEAD, ",
+            ),
+            (
+                rule("host = \"a.example\"\nmethods = [\"GET\", \"DELTE\"]\naction = \"deny\""),
+                "at least one of GET, HEAD, ",
+            ),
+            ("[Network]\nmode = \"deny\"".into(), "unknown field `Network`"),
+            ("[netwrok]\nmode = \"deny\"".into(), "unknown field `netwrok`"),
+            ("mode = \"deny\"".into(), "unknown field `mode`"),
+            (
+                "[[networks.rule]]\nhost = \"a.example\"\naction = \"deny\"".into(),
+                "unknown field `networks`",
             ),
             (
                 rule("host = \"a.example\"\npath = \"v1\"\naction = \"allow\""),

@@ -42,32 +42,50 @@ pub struct Query<'a> {
 
 /// Why there is no [`Query`].
 #[derive(Debug, PartialEq, Eq)]
-pub enum Invalid {
-    /// Not a query at all: nothing is sent back.
-    Ignore,
-    /// Send this back.
-    Reply(Vec<u8>),
+pub struct Invalid {
+    /// For the log.
+    pub reason: &'static str,
+    /// What to send back. `None` if it is not a query at all: then nothing is.
+    pub reply: Option<Vec<u8>>,
+}
+
+impl Invalid {
+    fn ignore(reason: &'static str) -> Self {
+        Self { reason, reply: None }
+    }
+
+    /// What to send back instead if the log cannot be written.
+    pub fn servfail(self) -> Option<Vec<u8>> {
+        let mut reply = self.reply?;
+        reply[3] = flags(Rcode::ServFail);
+        Some(reply)
+    }
 }
 
 impl<'a> Query<'a> {
     pub fn parse(msg: &'a [u8]) -> Result<Self, Invalid> {
-        let header: &[u8; HEADER] = msg.first_chunk().ok_or(Invalid::Ignore)?;
+        let header: &[u8; HEADER] = msg.first_chunk().ok_or(Invalid::ignore("shorter than a header"))?;
         let [id0, id1, flags, _, questions0, questions1, ..] = *header;
         if flags & 0x80 != 0 {
-            return Err(Invalid::Ignore); // a response: answering it could make a loop
+            return Err(Invalid::ignore("a response")); // answering it could make a loop
         }
         let opcode = flags & 0x78;
         let recursion_desired = flags & 0x01 != 0;
-        let fail = |rcode| Invalid::Reply(header_only([id0, id1], opcode, recursion_desired, rcode));
+        let fail = |rcode, reason| Invalid {
+            reason,
+            reply: Some(header_only([id0, id1], opcode, recursion_desired, rcode)),
+        };
         if opcode != 0 {
-            return Err(fail(Rcode::NotImp));
+            return Err(fail(Rcode::NotImp, "not a standard query"));
         }
         if [questions0, questions1] != [0, 1] {
-            return Err(fail(Rcode::FormErr));
+            return Err(fail(Rcode::FormErr, "not exactly one question"));
         }
         let body = &msg[HEADER..];
-        let (name, name_len) = parse_name(body).ok_or_else(|| fail(Rcode::FormErr))?;
-        let &[kind0, kind1, class0, class1] = body[name_len..].first_chunk().ok_or_else(|| fail(Rcode::FormErr))?;
+        let (name, name_len) = parse_name(body).ok_or_else(|| fail(Rcode::FormErr, "an invalid name"))?;
+        let &[kind0, kind1, class0, class1] = body[name_len..]
+            .first_chunk()
+            .ok_or_else(|| fail(Rcode::FormErr, "a question that is cut off"))?;
         Ok(Self {
             id: [id0, id1],
             recursion_desired,
@@ -133,10 +151,14 @@ fn header_only(id: [u8; 2], opcode: u8, recursion_desired: bool, rcode: Rcode) -
     msg.extend_from_slice(&id);
     // Response and authoritative: the policy is the only source there is.
     msg.push(0x80 | opcode | 0x04 | u8::from(recursion_desired));
-    // Recursion available: without it some stub resolvers do not take the answer.
-    msg.push(0x80 | rcode as u8);
+    msg.push(flags(rcode));
     msg.extend_from_slice(&[0; 8]);
     msg
+}
+
+/// The second byte of flags. Recursion available: without it some stub resolvers do not take the answer.
+fn flags(rcode: Rcode) -> u8 {
+    0x80 | rcode as u8
 }
 
 /// Reads a name at the start of `msg` and returns its text form and its length on the wire. `None` if it is cut off,
@@ -243,14 +265,11 @@ mod tests {
             msg
         };
         let rcode = |msg: &[u8]| match Query::parse(msg) {
-            Err(Invalid::Reply(reply)) => {
+            Err(Invalid { reply, .. }) => reply.map(|reply| {
                 assert_eq!(reply.len(), HEADER);
-                Some(reply[3] & 0x0f)
-            }
-            other => {
-                assert_eq!(other, Err(Invalid::Ignore));
-                None
-            }
+                reply[3] & 0x0f
+            }),
+            Ok(query) => panic!("{query:?}"),
         };
         assert_eq!(rcode(&[]), None);
         assert_eq!(rcode(&good[..11]), None, "cut off header");

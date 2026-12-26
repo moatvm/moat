@@ -6,11 +6,13 @@ mod file;
 mod host;
 mod path;
 mod preset;
+mod request;
 
 pub use file::Error;
 pub use host::{HostName, HostPattern};
 pub use path::PathPattern;
 pub use preset::Preset;
+pub use request::RequestPath;
 
 /// What happens to a request no rule and no preset is about.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -43,11 +43,14 @@ types, and with them far more code that reads bytes from the guest.
 
 An answer is at most 16 bytes longer than the question, and always fits into UDP.
 
+The resolver never waits to send a UDP answer. A guest that does not answer ARP keeps the send buffer full for seconds;
+answers that do not fit are lost, and the guest has to ask again.
+
 ## Log
 
-Every answered query is an event in the [session log](log.md) with its name, type and answer. Dropped queries are
-counted, and the number is logged with the next query that is answered. If the log cannot be written, the answer is
-SERVFAIL.
+Every query is an event in the [session log](log.md) with its name, type and answer, and so is every message that is
+not a valid query, with what is wrong with it. Dropped queries are counted; the number is logged with the next query, or
+within a second if there is none, and at the end of the session. If the log cannot be written, the answer is SERVFAIL.
 
 ## From Iceway
 

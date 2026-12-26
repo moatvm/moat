@@ -22,8 +22,8 @@ impl Limiter {
         }
     }
 
-    /// Takes a token. `Some` if the query may be answered, with the number of queries refused since the last one that
-    /// was.
+    /// Takes a token. `Some` if the query may be answered, with the number of queries refused before it that
+    /// nobody has been told about.
     pub fn take(&mut self, now: Instant) -> Option<u64> {
         let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
         self.tokens = (self.tokens + elapsed * self.per_second).min(self.per_second);
@@ -33,7 +33,12 @@ impl Limiter {
             return None;
         }
         self.tokens -= 1.0;
-        Some(std::mem::take(&mut self.dropped))
+        Some(self.take_dropped())
+    }
+
+    /// The number of queries refused since it was last asked for.
+    pub fn take_dropped(&mut self) -> u64 {
+        std::mem::take(&mut self.dropped)
     }
 }
 
@@ -52,6 +57,7 @@ mod tests {
         assert_eq!(limiter.take(later), Some(40), "reports what was dropped, once");
         assert_eq!(limiter.take(later), Some(0));
         assert_eq!(limiter.take(later), None, "2.5 tokens after 250 ms");
+        assert_eq!((limiter.take_dropped(), limiter.take_dropped()), (1, 0));
         let much_later = later + Duration::from_secs(3600);
         assert_eq!(
             (0..50).filter(|_| limiter.take(much_later).is_some()).count(),

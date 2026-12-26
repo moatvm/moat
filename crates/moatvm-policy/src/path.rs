@@ -1,5 +1,7 @@
 //! Path patterns of rules.
 
+use crate::RequestPath;
+
 /// What the `path` of a rule matches: a literal path in which `*` stands for one segment, optionally ending in `/**`
 /// for everything below.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,12 +48,10 @@ impl PathPattern {
         Some(Self { segments, below })
     }
 
-    /// Whether `path`, percent-decoded and without the query, matches.
-    pub fn matches(&self, path: &str) -> bool {
-        let Some(rest) = path.strip_prefix('/') else {
-            return false;
-        };
-        let mut actual = rest.split('/');
+    /// Whether `path` matches. It has to be a [`RequestPath`], because rules cannot be applied to a raw path:
+    /// `/public/../admin` and `//admin` would get around them.
+    pub fn matches(&self, path: &RequestPath) -> bool {
+        let mut actual = path.segments();
         for segment in &self.segments {
             match (segment, actual.next()) {
                 (Segment::Literal(want), Some(got)) if want == got => {}
@@ -93,10 +93,36 @@ mod tests {
             ("/v1/**", "/v10/a", false),
             ("/**", "/", true),
             ("/**", "/a/b", true),
-            ("/**", "a", false),
         ] {
             let parsed = PathPattern::parse(pattern).expect(pattern);
-            assert_eq!(parsed.matches(path), want, "{pattern} {path}");
+            let path = RequestPath::parse(path).expect(path);
+            assert_eq!(parsed.matches(&path), want, "{pattern} {path:?}");
+        }
+    }
+
+    /// Other ways to write a path a rule denies, or to leave one it allows. `None`: refused before any rule is asked.
+    #[test]
+    fn cannot_be_bypassed() {
+        for (pattern, path, want) in [
+            ("/public/**", "/public/../admin/keys", None),
+            ("/public/**", "/public/%2e%2e/admin/keys", None),
+            ("/public/**", "/public/..%2fadmin/keys", None),
+            ("/public/**", "/public%2f..%2Fadmin/keys", None),
+            ("/public/**", "/public/..\\admin/keys", None),
+            ("/public/**", "/public/..%5cadmin/keys", None),
+            ("/public/**", "/public/..;/admin/keys", None),
+            ("/private/**", "//private/x", Some(true)),
+            ("/private/**", "/%2fprivate/x", Some(true)),
+            ("/private/**", "/private//x", Some(true)),
+            ("/private/**", "/private%2Fx", Some(true)),
+            ("/private/**", "/%70rivate/x", Some(true)),
+            ("/private/**", "/./private/x", None),
+            ("/private/**", "/public/../private/x", None),
+            ("/private/**", "/private/x%00", None),
+        ] {
+            let parsed = PathPattern::parse(pattern).expect(pattern);
+            let got = RequestPath::parse(path).map(|path| parsed.matches(&path));
+            assert_eq!(got, want, "{pattern} {path}");
         }
     }
 

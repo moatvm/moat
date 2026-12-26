@@ -17,8 +17,8 @@ const TIME: &[BorrowedFormatItem<'_>] =
 
 /// Something that happened in a session.
 ///
-/// Names, paths and the like come from the guest. Bound their size before they get here; JSON escapes control
-/// characters in them. Never put a credential, a header or a query string into an event.
+/// Names, paths and the like come from the guest. Bound their size before they get here; everything but printable ASCII
+/// in them is escaped. Never put a credential, a header or a query string into an event.
 #[derive(Debug, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -31,6 +31,8 @@ pub enum Event<'a> {
         kind: &'a str,
         answer: DnsAnswer,
     },
+    /// The resolver got something that is not a query it can read.
+    DnsInvalid { reason: &'a str },
     /// The resolver dropped queries because the guest asked too fast.
     DnsDropped { queries: u64 },
 }
@@ -83,8 +85,8 @@ impl Log {
     /// Writes one event. After the first error every call fails, so that no line follows a broken one.
     pub fn record(&self, event: &Event<'_>) -> io::Result<()> {
         let time = OffsetDateTime::now_utc().format(TIME).map_err(io::Error::other)?;
-        let mut line = serde_json::to_vec(&Line { time, event })?;
-        line.push(b'\n');
+        let mut line = to_ascii(&serde_json::to_string(&Line { time, event })?);
+        line.push('\n');
 
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.failed {
@@ -94,12 +96,29 @@ impl Log {
             None => Err(io::Error::new(io::ErrorKind::StorageFull, "the session log is full")),
             Some(left) => {
                 state.left = left;
-                state.out.write_all(&line).and_then(|()| state.out.flush())
+                state.out.write_all(line.as_bytes()).and_then(|()| state.out.flush())
             }
         };
         state.failed = result.is_err();
         result
     }
+}
+
+/// Escapes what JSON leaves as it is although it can change what a terminal shows: DEL, the control characters U+0080
+/// to U+009F, and everything beyond, such as marks that turn the direction of the text. In valid JSON these can only be
+/// inside strings, where an escape means the same.
+fn to_ascii(json: &str) -> String {
+    let mut ascii = String::with_capacity(json.len() + 1);
+    for c in json.chars() {
+        if matches!(c, ' '..='~') {
+            ascii.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                ascii.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    ascii
 }
 
 #[cfg(test)]
@@ -159,6 +178,24 @@ mod tests {
             lines[1]
         );
         assert!(!text.contains('\u{1b}'), "no terminal escapes in the log");
+    }
+
+    #[test]
+    fn only_printable_ascii() {
+        let name = "\u{0}\u{1b}\u{7f}\u{80}\u{9b}2J\u{9f}\u{202e}\u{e9}\u{1f980}\"\\";
+        let out = Shared::default();
+        Log::new(out.clone(), 10_000)
+            .record(&Event::Dns {
+                name,
+                kind: "A",
+                answer: DnsAnswer::Denied,
+            })
+            .expect("record");
+        let text = out.text();
+        let line = text.strip_suffix('\n').expect("a line");
+        assert!(line.bytes().all(|b| matches!(b, b' '..=b'~')), "{line:?}");
+        let read: serde_json::Value = serde_json::from_str(line).expect("JSON");
+        assert_eq!(read["name"], name, "nothing is lost");
     }
 
     #[test]

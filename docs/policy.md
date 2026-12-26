@@ -38,16 +38,30 @@ denied.
 | Field | Meaning |
 |---|---|
 | `host` | A host name, or `*.` and a host name for every name below it, at any depth but without the name itself. `*` alone and `*.com` are errors: for everything there is `mode`. |
-| `methods` | HTTP methods in upper case. Left out: all. |
-| `path` | A path in which `*` stands for one segment; `/**` at the end stands for everything below. Upper and lower case differ. Matched against the percent-decoded path without the query. Left out: all. |
+| `methods` | HTTP methods in upper case, from a fixed list (HTTP and WebDAV). A misspelled one is an error, because a `deny` rule with it would never match. Left out: all, also methods that are not in the list. |
+| `path` | A path in which `*` stands for one segment; `/**` at the end stands for everything below. Upper and lower case differ. Matched against the [decoded path](#paths) without the query. Left out: all. |
 | `action` | `allow`, `deny` or `ask` |
 
 A policy is about names, never about addresses: `10.0.0.1` as `host` is an error. Host names are compared in lower
 case and without the trailing dot, wherever they come from (DNS query, SNI, `Host` header); `HostName` is the only type
 that compares them.
 
-An unknown field, preset or value is an error. A policy with a typo must not turn into one that means something else.
-Other tables of `moat.toml` belong to other parts of Moat and are ignored here.
+An unknown table, field, preset or value is an error, so also `[Network]`. A policy with a typo must not turn into one
+that means something else. If another part of Moat gets a table of its own in `moat.toml`, it is added to the known
+ones.
+
+## Paths
+
+Servers disagree on what `..`, a double slash or an encoded slash means, and a rule has to hold for all of them. So
+rules never see the path as it was sent, only a `RequestPath`:
+
+- It is percent-decoded once, `%2F` included, and repeated slashes count as one: a rule for `/private/**` holds for
+  `//private/x` and `/private%2Fx` as well.
+- A path is refused before any rule is asked if it has a `.` or `..` segment (also encoded, or as `..;x`), a backslash,
+  a control character or invalid encoding. So `/public/**` does not allow `/public/../admin`.
+
+What a server does beyond that, such as ignoring upper and lower case or cutting off `;x`, the policy cannot know. An
+`allow` rule for what is needed is safer than a `deny` rule for what is not.
 
 ## Presets
 

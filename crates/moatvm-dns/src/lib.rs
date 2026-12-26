@@ -17,10 +17,10 @@ use moatvm_policy::{HostName, Policy};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::task::JoinSet;
-use tokio::time::timeout;
+use tokio::time::{MissedTickBehavior, timeout};
 
 use crate::limit::Limiter;
-use crate::message::{Invalid, Query, Rcode};
+use crate::message::{Query, Rcode};
 
 /// How long the guest may keep an answer. The address never changes; what a session may reach can.
 const TTL: u32 = 60;
@@ -29,6 +29,8 @@ const RATE: u32 = 200;
 /// Connections over TCP at a time. Clients use TCP only for answers that do not fit into UDP, which ours always do.
 const MAX_TCP: usize = 16;
 const TCP_IDLE: Duration = Duration::from_secs(10);
+/// How often dropped queries are logged if no query comes after them.
+const REPORT: Duration = Duration::from_secs(1);
 /// The longest query taken. A question is at most 271 bytes; the rest is room for EDNS options.
 const MAX_QUERY: usize = 4096;
 
@@ -60,11 +62,13 @@ impl Resolver {
         let tcp = TcpListener::from_std(tcp)?;
         let resolver = Arc::new(self);
         let mut connections = JoinSet::new();
+        let mut report = tokio::time::interval(REPORT);
+        report.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut buf = [0; MAX_QUERY];
         loop {
             tokio::select! {
                 received = udp.recv_from(&mut buf) => match received {
-                    Ok((len, from)) => resolver.answer_udp(&udp, &buf[..len], from).await,
+                    Ok((len, from)) => resolver.answer_udp(&udp, &buf[..len], from),
                     Err(_) => pause().await,
                 },
                 accepted = tcp.accept(), if connections.len() < MAX_TCP => match accepted {
@@ -74,16 +78,18 @@ impl Resolver {
                     Err(_) => pause().await,
                 },
                 Some(_) = connections.join_next() => {}
+                _ = report.tick() => resolver.report_dropped(),
             }
         }
     }
 
-    async fn answer_udp(&self, udp: &UdpSocket, msg: &[u8], from: SocketAddr) {
+    fn answer_udp(&self, udp: &UdpSocket, msg: &[u8], from: SocketAddr) {
         if self.admit()
             && let Some(reply) = self.answer(msg)
         {
-            // If it cannot be sent, the guest asks again.
-            let _ = udp.send_to(&reply, from).await;
+            // Never wait here: a guest that does not answer ARP keeps the send buffer full for seconds, and nobody
+            // would be answered in the meantime. If the reply cannot be sent now, it is lost, and the guest asks again.
+            let _ = udp.try_send_to(&reply, from);
         }
     }
 
@@ -94,14 +100,20 @@ impl Resolver {
         loop {
             let query = async {
                 let len = usize::from(stream.read_u16().await.ok()?);
-                let msg = buf.get_mut(..len)?;
-                stream.read_exact(msg).await.ok()?;
+                if let Some(msg) = buf.get_mut(..len) {
+                    stream.read_exact(msg).await.ok()?;
+                }
                 Some(len)
             };
             let Ok(Some(len)) = timeout(TCP_IDLE, query).await else {
                 return;
             };
             if !self.admit() {
+                return;
+            }
+            if len > MAX_QUERY {
+                // The connection ends either way. If this fails, the log stays failed and nothing is answered any more.
+                let _ = self.log.record(&Event::DnsInvalid { reason: "too long" });
                 return;
             }
             let Some(reply) = self.answer(&buf[..len]) else {
@@ -131,12 +143,26 @@ impl Resolver {
         }
     }
 
+    /// Logs how many queries were dropped, if no query since then has done it.
+    fn report_dropped(&self) {
+        let queries = self.limit.lock().unwrap_or_else(PoisonError::into_inner).take_dropped();
+        if queries > 0 {
+            // If this fails, the log stays failed and nothing is answered any more.
+            let _ = self.log.record(&Event::DnsDropped { queries });
+        }
+    }
+
     /// The answer to one message. `None`: send nothing.
     fn answer(&self, msg: &[u8]) -> Option<Vec<u8>> {
         let query = match Query::parse(msg) {
             Ok(query) => query,
-            Err(Invalid::Ignore) => return None,
-            Err(Invalid::Reply(reply)) => return Some(reply),
+            Err(invalid) => {
+                let event = Event::DnsInvalid { reason: invalid.reason };
+                return match self.log.record(&event) {
+                    Ok(()) => invalid.reply,
+                    Err(_) => invalid.servfail(),
+                };
+            }
         };
         let answer = self.decide(&query);
         let event = Event::Dns {
@@ -169,6 +195,13 @@ impl Resolver {
             }
             _ => DnsAnswer::Denied,
         }
+    }
+}
+
+/// The last dropped queries of the session.
+impl Drop for Resolver {
+    fn drop(&mut self) {
+        self.report_dropped();
     }
 }
 
@@ -335,6 +368,47 @@ mod tests {
         assert_eq!(out.events().len(), 1);
     }
 
+    /// Probing the parser is visible, and goes unanswered like everything else when it cannot be logged.
+    #[test]
+    fn logs_what_is_not_a_query() {
+        let good = query(1, &[b"registry", b"npmjs", b"org"], TYPE_A, 1);
+        let with = |at: usize, byte: u8| {
+            let mut msg = good.clone();
+            msg[at] = byte;
+            msg
+        };
+        for (msg, rcode, reason) in [
+            (good[..11].to_vec(), None, "shorter than a header"),
+            (with(2, 0x81), None, "a response"),
+            (with(2, 0x28), Some(4), "not a standard query"),
+            (with(5, 2), Some(1), "not exactly one question"),
+            (with(12, 0xc0), Some(1), "an invalid name"),
+            (good[..good.len() - 1].to_vec(), Some(1), "a question that is cut off"),
+        ] {
+            let (logging, out) = resolver(Mode::Deny, u64::MAX);
+            let got = logging.answer(&msg).map(|reply| read(&reply));
+            assert_eq!(got, rcode.map(Got::Rcode), "{reason}");
+            let events = out.events();
+            assert_eq!(events.len(), 1, "{reason}");
+            assert_eq!(events[0]["event"], "dns_invalid");
+            assert_eq!(events[0]["reason"], reason);
+
+            let (full, _) = resolver(Mode::Deny, 0);
+            let got = full.answer(&msg).map(|reply| read(&reply));
+            assert_eq!(got, rcode.map(|_| Got::Rcode(2)), "{reason}, log full");
+        }
+    }
+
+    #[test]
+    fn logs_dropped_queries_at_the_end() {
+        let (resolver, out) = resolver(Mode::Deny, u64::MAX);
+        let admitted = (0..RATE + 50).filter(|_| resolver.admit()).count() as u64;
+        drop(resolver);
+        let logged: u64 = out.events().iter().filter_map(|e| e["queries"].as_u64()).sum();
+        assert_eq!(admitted + logged, u64::from(RATE) + 50);
+        assert!(logged > 0);
+    }
+
     /// Over real sockets, as the runtime hands them over.
     #[tokio::test]
     async fn serves_udp_and_tcp() {
@@ -385,15 +459,15 @@ mod tests {
         stream.write_u16(u16::MAX).await.expect("send");
         assert!(timeout(wait, stream.read_u16()).await.expect("in time").is_err());
 
-        // A flood is cut off and shows up in the log as a number.
+        assert_eq!(out.events().last().expect("logged")["reason"], "too long");
+
+        // A flood is cut off and shows up in the log as a number, also if no query comes after it.
         for _ in 0..RATE * 3 {
             client.send(&bad).await.expect("send");
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        client.send(&bad).await.expect("send");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        server.abort();
+        tokio::time::sleep(REPORT + Duration::from_millis(200)).await;
         let events = out.events();
+        server.abort();
         assert!(
             events.iter().any(|e| e["event"] == "dns_dropped"),
             "no dropped queries logged"
