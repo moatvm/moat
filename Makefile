@@ -18,14 +18,16 @@ INIT_TARGET ?= $(patsubst arm64,aarch64,$(shell uname -m))-unknown-linux-musl
 DIST ?= target/dist
 # Where `sudo make install` puts it. All directories up to / have to be root's.
 PREFIX ?= /usr/local
+# Where the commits that signoff checks begin.
+BASE ?= origin/main
 # For test-init-vm; the kernel has no default.
 FIRECRACKER ?= $(shell command -v firecracker)
 BUSYBOX ?= $(shell command -v busybox)
 
 .DEFAULT_GOAL := help
-.PHONY: help bootstrap build build-init image-claude mke2fs dist install uninstall installed test test-root test-vm \
+.PHONY: help bootstrap build build-init images mke2fs dist install uninstall installed test test-root test-vm \
 	test-init-vm test-vmd test-session test-red-team test-sleep lint lint-versions lint-fmt lint-clippy fmt \
-	check clean
+	check signoff clean
 
 help: ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  %-13s %s\n", $$1, $$2}'
@@ -45,13 +47,15 @@ endif
 build-init: ## Build moat-init, the static binary that is PID 1 in the VM
 	$(CARGO) build --release --locked -p moatvm-init --target $(INIT_TARGET)
 
-image-claude: ## Build the image with Claude Code (needs docker or podman)
-	deploy/build-image.sh claude "$(DIST)/lib/moat/images/claude"
+images: ## Build the images for `moat run`: base, claude and codex (needs docker or podman)
+	@set -e; for name in base claude codex; do \
+		deploy/build-image.sh "$$name" "$(DIST)/lib/moat/images/$$name"; \
+	done
 
 mke2fs: ## Build the pinned mke2fs, which makes the root file systems
 	deploy/build-mke2fs.sh "$(ARTIFACTS)"
 
-dist: build-init image-claude mke2fs ## Build moat with all it needs for `moat run`, into target/dist
+dist: build-init images mke2fs ## Build moat with all it needs for `moat run`, into target/dist
 	$(CARGO) build --release --locked -p moatvm
 	deploy/kernel/build.sh "$(ARTIFACTS)"
 	mkdir -p "$(DIST)/bin"
@@ -173,6 +177,9 @@ fmt: ## Format the code
 	$(CARGO) fmt --all
 
 check: lint test build ## Lint, tests and build: run before you say work is done
+
+signoff: ## Check that all commits since BASE (origin/main) are signed off, as CI does for a pull request
+	.github/scripts/check-signoff.sh "$(BASE)"
 
 clean: ## Remove build output
 	$(CARGO) clean

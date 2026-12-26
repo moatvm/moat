@@ -95,6 +95,8 @@ pub enum Body {
     Any,
     /// A request to the Messages API that does not make Anthropic's servers contact somebody else.
     AnthropicMessages,
+    /// A request to the Responses API that does not make OpenAI's servers contact somebody else.
+    OpenAiResponses,
 }
 
 /// What decided about a request.

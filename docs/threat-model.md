@@ -54,7 +54,7 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | # | Attack | Example | Countermeasure |
 |---|---|---|---|
 | 1 | Leak data through an allowed domain | `npm publish`, creating a gist, an issue comment, an upload to PyPI | L7 rules per protocol: only reading methods and paths, no body, no foreign credentials ([presets](policy.md#presets)) |
-| 2 | Leak through the model API | a prompt to an Anthropic or OpenAI account of the attacker; an image by URL, which Anthropic fetches from the attacker's server | the proxy puts in the key; requests with another key are denied, and so are requests that make the provider's servers contact another server |
+| 2 | Leak through the model API | a prompt to an Anthropic or OpenAI account of the attacker; an image by URL, an MCP server or a hosted tool, with which the provider contacts the attacker's server | the proxy puts in the key; requests with another key are denied, and so are requests that make the provider's servers contact another server ([how](proxy.md#what-a-preset-can-demand)) |
 | 3 | Leak through DNS | resolving `secret.attacker.tld` | the host's [resolver](dns.md) answers only names from the policy and forwards nothing |
 | 4 | Get around the host list | domain fronting, shared CDN addresses, forged DNS answers | the proxy resolves names itself and compares SNI, the `Host` header and the policy after terminating TLS |
 | 5 | Reach internal systems | router, NAS, metadata endpoint, tailnet, Docker networks, the host's `localhost` | no routing out of the VM: its network namespace has no link to the host, and a firewall denies the rest; the proxy refuses private, link-local and Tailscale ranges and the networks of the host's own interfaces after resolving |
@@ -104,10 +104,13 @@ What Moat does not protect against, by design:
 - **Reading is a narrow channel, too.** Which package, file or release the agent asks for tells something to whoever
   can see it: the service itself, and an attacker who watches the public download counter of a package or a release of
   their own. The presets leave out what shows more, such as pages with visitor statistics. Web search in the Messages
-  API stays allowed; its queries go to the search provider.
+  API stays allowed; its queries go to the search provider. With OpenAI only the search in its own index is.
 - **Credentials are recognized by the name of their header.** Foreign ones in an unusual header, the query or the body
   of an allowed request pass, and a host that sends back what it got shows the guest the session's key
   ([proxy.md](proxy.md#what-a-preset-can-demand)).
+- **A secret of the user is as good as the policy for its host.** With `--secret` the proxy puts a credential in, but
+  for a host without a preset it knows neither the API nor what a request does there. With `--allow` for the same host
+  the agent can do everything the credential allows ([agents.md](agents.md#secrets-for-other-programs)).
 - **Networks the host cannot see.** The proxy refuses private addresses and the networks of the host's interfaces. A
   device with a public address in another network, which trusts the host for its address (behind a VPN or a firewall
   rule), can be reached if the policy allows a name that resolves to it.

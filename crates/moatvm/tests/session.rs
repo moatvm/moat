@@ -1,8 +1,8 @@
-//! Whole sessions: a real microVM, the image of `moat run claude`, and the real npm, GitHub and Anthropic API at the
-//! other end of the proxy. They need the internet and `make dist`, and on Linux KVM and the installed `moat-vmd`, and run
-//! as a user without root: `make test-session`.
+//! Whole sessions: a real microVM, Moat's images, and the real npm, GitHub, Anthropic and OpenAI APIs at the other end of
+//! the proxy. They need the internet and `make dist`, and on Linux KVM and the installed `moat-vmd`, and run as a user
+//! without root: `make test-session`.
 //!
-//! No test needs an API key. The Anthropic API refuses the made-up one, which shows that the request got there.
+//! No test needs an API key. The APIs refuse the made-up ones, which shows that the request got there.
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
@@ -17,7 +17,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use moatvm_policy::{Mode, Preset};
-use moatvm_session::agent::{self, Access, Agent};
+use moatvm_session::agent::{self, Access, Agent, Provider};
 use moatvm_session::{Outcome, Repository, Server, Session, Spec, User};
 
 use common::{Project, Terminal, assert_clean, assert_hidden, command, from_env, machine, moat};
@@ -37,7 +37,14 @@ impl Project {
         let spec = Spec {
             image: image.parse().expect("image"),
             agent,
-            policy: agent::policy(None, &[Preset::Npm, Preset::GithubRead], Mode::Deny, &access).expect("policy"),
+            policy: agent::policy(
+                None,
+                &[Preset::Npm, Preset::GithubRead],
+                &[],
+                Mode::Deny,
+                Some((Provider::Anthropic, &access)),
+            )
+            .expect("policy"),
             repository: Repository::open(&self.0, User::current().expect("user")).expect("repository"),
         };
         let server = Arc::new(Server::foreground());
@@ -257,6 +264,91 @@ fn claude_code_reaches_the_api() {
     assert!(log.contains(r#""path":"/v1/messages","decision":"allow""#), "{log}");
     assert!(log.contains(r#""status":401"#), "{log}");
     assert!(!log.contains(KEY) && !out.contains(KEY) && !err.contains(KEY));
+    assert_clean();
+}
+
+/// Runs `moat run` in the project, and returns the exit code, the output, what Moat said, and the log.
+fn moat_run(project: &Project, args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, String, String) {
+    let output = command(from_env("MOAT"))
+        .arg("run")
+        .args(args)
+        .current_dir(&project.0)
+        .envs(env.iter().copied())
+        .stdin(Stdio::null())
+        .output()
+        .expect("moat");
+    let [out, err] = [output.stdout, output.stderr].map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    let log = err.split("log in ").nth(1).and_then(|rest| rest.lines().next());
+    let log = log.map_or_else(String::new, |log| fs::read_to_string(log).expect("the log"));
+    (output.status.code(), out, err, log)
+}
+
+/// The same for the real Codex. It asks for nothing that the policy denies, so its settings are right.
+#[test]
+#[ignore = "needs more than cargo test: make test-session"]
+fn codex_reaches_the_api() {
+    let project = Project::new("codex");
+    let key = "sk-proj-this-is-not-a-real-key";
+    let args = ["codex", "--", "exec", "Say hello"];
+    let (code, out, err, log) = moat_run(&project, &args, &[("OPENAI_API_KEY", key)]);
+    assert_eq!(code, Some(1), "{out}\n{err}\n{log}");
+    assert!(err.contains("401"), "{out}\n{err}\n{log}");
+    assert!(log.contains(r#""path":"/v1/responses","decision":"allow""#), "{log}");
+    assert!(log.contains(r#""status":401"#), "{log}");
+    for denial in [r#""decision":"deny""#, r#""answer":"denied""#, "connection_denied"] {
+        assert!(!log.contains(denial), "{log}");
+    }
+    assert!(!log.contains(key) && !out.contains(key) && !err.contains(key));
+    assert_clean();
+}
+
+/// Any program can be the agent, with the user's secrets, and the policy still says what it may do with them.
+#[test]
+#[ignore = "needs more than cargo test: make test-session"]
+fn a_command_has_its_secrets_and_its_hosts() {
+    let project = Project::new("command");
+    let script = r#"echo "$TOKEN"; code() { curl -sS -o /dev/null -w '%{http_code}\n' "$@" 2>/dev/null; }
+        code -H "authorization: Bearer $TOKEN" https://api.github.com/user
+        code -H "authorization: Bearer $TOKEN" -d '{}' https://api.github.com/gists
+        code https://example.com/; code https://example.org/; echo hello >new; exit 3"#;
+    let args = [
+        "--policy=github-read",
+        "--secret=TOKEN=api.github.com",
+        "--allow=example.com",
+        "--",
+        "bash",
+        "-c",
+        script,
+    ];
+    let (code, out, err, log) = moat_run(&project, &args, &[("TOKEN", "ghp_not_a_real_token")]);
+    assert_eq!(code, Some(3), "{out}\n{err}\n{log}");
+    let lines: Vec<_> = out.lines().collect();
+    // GitHub does not know the token, and says so.
+    assert_eq!(lines[1..], ["401", "403", "200", "000"], "{out}\n{err}\n{log}");
+    assert!(lines[0].starts_with("moat-placeholder-"), "{out}");
+    let branch = project.sh("git for-each-ref --format='%(refname:short)' refs/heads/moat");
+    assert_eq!(project.sh(&format!("git show {branch}:new")), "hello");
+    assert!(![out, err, log].iter().any(|text| text.contains("ghp_not_a_real_token")));
+    assert_clean();
+}
+
+/// Images from a registry, which know nothing of Moat: a small one with another C library, without Bash, for root. And
+/// one without Git, in which nothing can work.
+#[test]
+#[ignore = "needs more than cargo test: make test-session"]
+fn a_shell_in_an_image_from_a_registry() {
+    let project = Project::new("image");
+    let shell = |image: &str| {
+        let script = "id -u; pwd; git log --format=%s; echo hello >new";
+        moat_run(&project, &["shell", "--image", image, "--", "-c", script], &[])
+    };
+    let (code, out, err, log) = shell("alpine/git:v2.49.1");
+    assert_eq!((code, out.as_str()), (Some(0), "0\n/work\nstart\n"), "{err}\n{log}");
+    assert!(err.contains("1 commit on the branch moat/"), "{err}");
+    let (code, out, err, log) = shell("alpine:3.22");
+    assert_eq!((code, out.as_str()), (Some(125), ""), "{err}\n{log}");
+    assert!(err.contains("the image lacks a program"), "{err}");
+    assert!(err.contains("git: not found"), "{err}");
     assert_clean();
 }
 

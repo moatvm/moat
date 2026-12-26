@@ -15,8 +15,9 @@ let file = image.open()?;                                            // for read
 
 - **A registry**, over HTTPS and without credentials: `debian:13`, `ghcr.io/owner/image@sha256:…`. Names mean the
   same as in Docker.
-- **An OCI layout**, a directory: `oci:/path/to/layout`. This is how an image built on the same machine gets here
-  without a registry: `docker buildx build --output type=oci,tar=false,dest=layout .`
+- **An OCI layout**, a directory: `oci:path/to/layout`, or only the path if it begins with `/` or `.`. This is how an
+  image built on the same machine gets here without a registry: `docker buildx build --output
+  type=oci,tar=false,dest=layout .`
 
 Private registries are not supported yet: that needs credentials, and those need the design of the
 [secrets](concept.md#secrets) first.

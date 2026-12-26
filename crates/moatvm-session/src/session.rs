@@ -155,7 +155,7 @@ impl Session {
         let signals = Signals::start(runtime.handle(), &[&dir.socket, &dir.work], Some(server.goodbye()))?;
         let about = About {
             name: dir.name.clone(),
-            agent: agent.name.to_owned(),
+            agent: agent.name,
             repository: repository.root().to_owned(),
             base: repository.base().to_owned(),
             object_format: repository.object_format().to_owned(),
@@ -254,6 +254,15 @@ impl Session {
             if put.is_ok() {
                 session.exec.env.insert("TZ".to_owned(), zone.name);
             }
+        }
+        for (path, content) in &agent.files {
+            session
+                .guest
+                .put_file(path, 0o644, "0:0", content.as_bytes(), BOOT)
+                .map_err(failed)?;
+        }
+        for (path, content) in &agent.defaults {
+            workspace::write_default(&session.guest, &Exec::default(), path, content)?;
         }
         workspace::make_dir(&session.guest, &session.exec)?;
         session

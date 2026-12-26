@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds one of the images in images/ as an OCI layout, a directory that `moat run --image oci:DIR` takes. Needs docker
-# (with buildx) or podman.
+# Builds one of the images in images/Dockerfile as an OCI layout, a directory that `moat run --image DIR` takes. It is
+# also left in the engine as localhost/moat-NAME, for images that are based on it. Needs docker (with buildx) or podman.
 #
 #   deploy/build-image.sh NAME OUT_DIR
 #
@@ -25,14 +25,16 @@ case $(uname -m) in
   aarch64 | arm64) platform=linux/arm64 ;;
   *) platform=linux/amd64 ;;
 esac
+build=(--platform "$platform" --target "$name" -t "localhost/moat-$name" "$root/images")
 case $(basename "$docker") in
   podman*)
-    "$docker" build --platform "$platform" -t "localhost/moat-$name" "$root/images/$name"
+    "$docker" build "${build[@]}"
     "$docker" save --format oci-dir -o "$work/layout" "localhost/moat-$name"
     ;;
   *)
-    "$docker" buildx build --platform "$platform" --provenance=false \
-      --output "type=oci,tar=false,dest=$work/layout" "$root/images/$name"
+    # The second one finds everything in the cache of the first.
+    "$docker" buildx build --provenance=false --output "type=oci,tar=false,dest=$work/layout" "${build[@]}"
+    "$docker" buildx build --provenance=false --load "${build[@]}"
     ;;
 esac
 rm -rf "$out"

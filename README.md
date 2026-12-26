@@ -2,8 +2,8 @@
 
 Moat runs coding agents (Claude Code, Codex or your own) in a microVM with egress and ingress you control.
 
-> **Status: early development.** `moat run claude` runs Claude Code in a microVM, on Linux and on macOS. There is no
-> release. The rest follows in the [phases](docs/concept.md#phases) of the concept.
+> **Status: early development.** `moat run` runs Claude Code, Codex, a shell or a program of yours in a microVM, on Linux
+> and on macOS. There is no release. The rest follows in the [phases](docs/concept.md#phases) of the concept.
 
 ## The idea
 
@@ -32,10 +32,10 @@ The details are in [docs/concept.md](docs/concept.md), the attacks this is built
 
 ## Trying it
 
-On Linux on x86_64 with systemd, KVM, nftables, iproute2, a C compiler, CMake, and Docker or Podman to build the image:
+On Linux on x86_64 with systemd, KVM, nftables, iproute2, a C compiler, CMake, and Docker or Podman to build the images:
 
 ```bash
-make dist                       # moat, Firecracker, the guest kernel and the image with Claude Code
+make dist                       # moat, Firecracker, the guest kernel and the images
 sudo make install               # to /usr/local, with the service that makes the VMs
 sudo usermod -aG moat "$USER"   # who may use it; then sign in again
 cd ~/my-project
@@ -54,6 +54,10 @@ works is in [docs/run.md](docs/run.md).
 
 Ctrl-Q and then `d` leaves Claude Code running, as does closing the window; `moat attach` shows it again
 ([docs/attach.md](docs/attach.md)).
+
+`moat run codex` does the same with Codex, `moat run shell` starts a shell, and `moat run --image ./my-image -- program`
+runs whatever you like. How to give it credentials that it never sees, and how to make an image, is in
+[docs/agents.md](docs/agents.md).
 
 ## Platforms
 

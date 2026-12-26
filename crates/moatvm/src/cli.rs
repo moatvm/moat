@@ -1,14 +1,15 @@
 //! Command line handling for `moat`.
 //!
-//! The commands planned for the first release are in `docs/concept.md`; so far there are
-//! `moat run claude` and what goes with it.
+//! The commands planned for the first release are in `docs/concept.md`; so far there are `moat run` and what goes with
+//! it.
 
 use std::ffi::OsString;
 use std::io::Write;
 
+use moatvm_policy::HostName;
 use moatvm_session::NETWORK_PROCESS;
 
-use crate::run::{self, RunArgs, SESSION_PROCESS};
+use crate::run::{self, Program, RunArgs, SESSION_PROCESS, SecretArg};
 use crate::sessions::{self, say};
 
 /// The command succeeded.
@@ -26,7 +27,7 @@ Run coding agents in a microVM with egress and ingress you control.
 Usage: moat [OPTIONS] <COMMAND>
 
 Commands:
-  run <AGENT>       Run an agent on a clone of the current repository
+  run               Run an agent, a shell or a program on a clone of the current repository
   ls                List the running sessions
   attach [SESSION]  Show a running agent on this terminal
   exec [SESSION]    Run a program in the VM of a session, or a shell
@@ -41,24 +42,31 @@ Moat is in early development. See https://github.com/moatvm/moat for the plan.
 ";
 
 const USAGE_RUN: &str = "\
-Run an agent in a microVM, on a clone of the current repository. Its commits come back as a branch.
+Run an agent or another program in a microVM, on a clone of the current repository. Its commits come back as a branch.
 
-Usage: moat run [OPTIONS] claude [-- <ARGS>...]
+Usage: moat run [OPTIONS] <claude|codex|shell> [-- <ARGS>...]
+       moat run [OPTIONS] -- <COMMAND>...
 
 Arguments:
   <ARGS>...             Passed on to the agent, for example: -- -p \"Fix the failing tests\"
+  <COMMAND>...          A program in the image and its arguments, for example: -- npm test
 
 Options:
       --policy <PRESETS>  Allow more than moat.toml does: a list of presets such as npm,github-read
-      --subscription      Sign in to Claude inside the VM instead of using ANTHROPIC_API_KEY
-      --image <IMAGE>     Use another image: a name in a registry, or oci:<DIRECTORY>
+      --allow <HOST>      Allow everything at a host, or below one with *.example.com. Can be repeated
+      --secret <NAME=HOST[:HEADER]>
+                          Give the program a placeholder for the variable NAME. The proxy puts in the value, only for
+                          HOST, and only in HEADER or where APIs expect a key. Allows nothing. Can be repeated
+      --subscription      Sign in to Claude or ChatGPT inside the VM instead of using an API key
+      --image <IMAGE>     Use another image: a name in a registry, or a directory such as ./my-image
   -h, --help              Print this help
 
 Environment:
-  ANTHROPIC_API_KEY  The key for the Anthropic API. The VM gets a placeholder; the proxy puts in the key.
+  ANTHROPIC_API_KEY  The key for claude. The VM gets a placeholder; the proxy puts in the key.
+  OPENAI_API_KEY     The same for codex
   MOAT_STATE_DIR     Images and session logs, default ~/.local/state/moat, and on macOS
                      ~/Library/Application Support/moat
-  MOAT_LIB_DIR       The image and what makes a disk of it, default ../lib/moat next to the program
+  MOAT_LIB_DIR       The images and what makes a disk of them, default ../lib/moat next to the program
   MOAT_KEY           The key that opens Moat's menu, such as ctrl-], or none; default ctrl-q
 
 On a terminal the session goes on if you leave it (Ctrl-Q, then d) or close the window: moat attach shows it again.
@@ -247,7 +255,7 @@ fn parse_run(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misuse
         arg.into_string()
             .map_err(|arg| misuse(format!("'{}' is not UTF-8", arg.display())))
     };
-    let (mut run, mut agent) = (RunArgs::default(), None);
+    let (mut run, mut program) = (RunArgs::default(), None);
     while let Some(arg) = args.next() {
         let arg = text(arg)?;
         if arg == "--" {
@@ -271,20 +279,62 @@ fn parse_run(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misuse
             "--policy" => run
                 .presets
                 .extend(take()?.split(',').map(|name| name.trim().to_owned())),
+            "--allow" => run.allowed.push(take()?),
+            "--secret" => run.secrets.push(secret(&take()?).map_err(misuse)?),
             "--image" => run.image = Some(take()?),
             "--subscription" => run.subscription = true,
             _ if name.starts_with('-') => return Err(misuse(format!("unknown option '{name}'"))),
-            _ if agent.is_none() => agent = Some(arg.clone()),
+            _ if program.is_none() => {
+                program = Some(match name {
+                    "claude" => Program::Claude,
+                    "codex" => Program::Codex,
+                    "shell" => Program::Shell,
+                    _ => {
+                        return Err(misuse(format!(
+                            "unknown agent '{arg}': there are claude, codex and shell. Another program comes after --"
+                        )));
+                    }
+                });
+            }
             _ => return Err(misuse(format!("'{arg}': arguments for the agent come after --"))),
         }
         if value.is_some() {
             return Err(misuse(format!("{name} takes no value")));
         }
     }
-    match agent.as_deref() {
-        Some("claude") => Ok(Command::Run(run)),
-        Some(other) => Err(misuse(format!("unknown agent '{other}': so far there is only claude"))),
-        None => Err(misuse("which agent? So far there is only claude".to_owned())),
+    run.program = match program {
+        Some(program) => program,
+        None if run.args.first().is_some_and(|program| !program.is_empty()) => Program::Command,
+        None => {
+            return Err(misuse(
+                "run what? claude, codex, shell, or a program after --".to_owned(),
+            ));
+        }
+    };
+    if run.subscription && run.program.provider().is_none() {
+        return Err(misuse("--subscription is for claude and codex".to_owned()));
+    }
+    Ok(Command::Run(run))
+}
+
+/// Reads `NAME=HOST` or `NAME=HOST:HEADER`.
+fn secret(arg: &str) -> Result<SecretArg, String> {
+    // It could be the value that somebody has put here, so it is not repeated.
+    let wrong = "--secret takes the name of a variable and the host it is for, such as MISTRAL_API_KEY=api.mistral.ai";
+    let (name, host) = arg.split_once('=').ok_or(wrong)?;
+    let is_name = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    let (host, header) = match host.split_once(':') {
+        Some((host, header)) => (host, Some(header.to_owned())),
+        None => (host, None),
+    };
+    match HostName::parse(host) {
+        Some(host) if is_name => Ok(SecretArg {
+            name: name.to_owned(),
+            host: host.as_str().to_owned(),
+            header,
+        }),
+        _ => Err(wrong.to_owned()),
     }
 }
 
@@ -315,7 +365,8 @@ mod tests {
         }
         let version: &str = concat!("moat ", env!("CARGO_PKG_VERSION"), "\n");
         let unknown = "moat: unknown argument 'fly'\n\nRun 'moat --help' for usage.\n";
-        let agent = "moat: unknown agent 'cat': so far there is only claude\n\nRun 'moat run --help' for usage.\n";
+        let agent = "moat: unknown agent 'cat': there are claude, codex and shell. Another program comes after --\n\n\
+                     Run 'moat run --help' for usage.\n";
         #[rustfmt::skip]
         let cases = [
             Case { args: &[], code: EXIT_OK, out: USAGE, err: "" },
@@ -342,29 +393,66 @@ mod tests {
         let strings = |list: &[&str]| list.iter().map(|&s| s.to_owned()).collect::<Vec<_>>();
         assert_eq!(parse(&["run", "claude"]), Ok(Command::Run(RunArgs::default())));
         let want = RunArgs {
+            program: Program::Codex,
             presets: strings(&["npm", "github-read"]),
+            allowed: strings(&["a.example.com", "*.example.net"]),
+            secrets: vec![
+                SecretArg {
+                    name: "A_KEY".to_owned(),
+                    host: "a.example.com".to_owned(),
+                    header: None,
+                },
+                SecretArg {
+                    name: "B".to_owned(),
+                    host: "b.example.net".to_owned(),
+                    header: Some("X-Key".to_owned()),
+                },
+            ],
             image: Some("oci:/a=b".to_owned()),
             subscription: true,
             args: strings(&["-p", "--image=x", "--"]),
         };
         for args in [
-            "run --policy npm,github-read --image oci:/a=b --subscription claude -- -p --image=x --",
-            "run claude --policy=npm --policy=github-read --image=oci:/a=b --subscription -- -p --image=x --",
+            "run --policy npm,github-read --allow a.example.com --allow *.example.net --secret A_KEY=a.example.com \
+             --secret B=b.example.net:X-Key --image oci:/a=b --subscription codex -- -p --image=x --",
+            "run codex --policy=npm --policy=github-read --allow=a.example.com --allow=*.example.net \
+             --secret=A_KEY=A.example.com --secret=B=b.example.net:X-Key --image=oci:/a=b --subscription -- -p --image=x --",
         ] {
-            let args: Vec<_> = args.split(' ').collect();
+            let args: Vec<_> = args.split_whitespace().collect();
             assert_eq!(parse(&args), Ok(Command::Run(want.clone())), "{args:?}");
         }
+        for (args, program, rest) in [
+            ("run shell", Program::Shell, &[][..]),
+            ("run shell -- -c true", Program::Shell, &["-c", "true"]),
+            ("run -- npm test", Program::Command, &["npm", "test"]),
+            ("run -- claude", Program::Command, &["claude"]),
+        ] {
+            let args: Vec<_> = args.split(' ').collect();
+            let want = RunArgs {
+                program,
+                args: strings(rest),
+                ..RunArgs::default()
+            };
+            assert_eq!(parse(&args), Ok(Command::Run(want)), "{args:?}");
+        }
         for (args, what) in [
-            ("run", "which agent"),
-            ("run -- claude", "which agent"),
+            ("run", "run what?"),
+            ("run --", "run what?"),
             ("run claude -p", "unknown option '-p'"),
             ("run claude fix", "come after --"),
             ("run claude --image", "needs a value"),
             ("run claude --subscription=yes", "takes no value"),
+            ("run shell --subscription", "for claude and codex"),
+            ("run --subscription -- npm", "for claude and codex"),
+            ("run shell --secret hunter2", "--secret takes"),
+            ("run shell --secret hunter2=", "--secret takes"),
+            ("run shell --secret A=10.0.0.1", "--secret takes"),
+            ("run shell --secret hunter-2=a.example.com", "--secret takes"),
         ] {
             let args: Vec<_> = args.split(' ').collect();
             let misuse = parse(&args).expect_err("misuse");
             assert!(misuse.what.contains(what), "{args:?}: {}", misuse.what);
+            assert!(!misuse.what.contains("hunter"), "{}", misuse.what);
         }
     }
 

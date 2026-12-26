@@ -16,6 +16,7 @@ use moatvm_proto::{Exec, Exit, frame};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::agent::SHELL;
 use crate::keys::Key;
 use crate::signals::Signals;
 use crate::user::{self, User};
@@ -29,9 +30,6 @@ const ANSWER: Duration = Duration::from_secs(15);
 
 /// How long an interrupted pull may still take to clean up in the VM.
 const GOODBYE: Duration = Duration::from_secs(2);
-
-/// The shell for `moat exec` without a command.
-const SHELL: &str = "if command -v bash >/dev/null; then exec bash; else exec sh; fi";
 
 /// Makes the directory `$1` of the user's for the result of [`Running::pull`]. Old ones are from pulls that were killed.
 const MAKE_DIR: &str = r#"umask 077; dir=$(dirname "$1"); mkdir -p "$dir" || exit
@@ -223,7 +221,7 @@ impl Running {
         let mut exec = self.started()?.exec;
         exec.args = args;
         if exec.args.is_empty() {
-            exec.args = ["sh", "-c", SHELL].map(str::to_owned).to_vec();
+            exec.args = SHELL.map(str::to_owned).to_vec();
         }
         if terminal::interactive() {
             exec.tty = Some(terminal::size());

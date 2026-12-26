@@ -99,7 +99,12 @@ impl Shared {
             Some(label) => inside(label, *count),
             None if matches!(
                 name,
-                "api.anthropic.com" | "registry.npmjs.org" | "github.com" | "api.github.com"
+                "api.anthropic.com"
+                    | "api.openai.com"
+                    | "raw.githubusercontent.com"
+                    | "registry.npmjs.org"
+                    | "github.com"
+                    | "api.github.com"
             ) =>
             {
                 vec![SERVICES.into()]
@@ -151,6 +156,8 @@ fn certificates(ca_file: &Path) -> Arc<ServerConfig> {
 
     let names = [
         "api.anthropic.com",
+        "api.openai.com",
+        "raw.githubusercontent.com",
         "registry.npmjs.org",
         "github.com",
         "api.github.com",
