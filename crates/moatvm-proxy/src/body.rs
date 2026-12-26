@@ -1,10 +1,11 @@
 //! Bodies on their way through, counted.
 
+use std::error::Error;
 use std::future::Future;
 use std::io::{self, IoSlice};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
@@ -16,7 +17,10 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{Instant, Sleep, sleep};
 
-pub type RequestBody = UnsyncBoxBody<Bytes, hyper::Error>;
+use crate::limit::Budget;
+
+/// The body fails if the guest breaks off, or at the upload limit.
+pub type RequestBody = UnsyncBoxBody<Bytes, Box<dyn Error + Send + Sync>>;
 pub type ResponseBody = UnsyncBoxBody<Bytes, hyper::Error>;
 
 /// Counts the bytes of a body as they are sent on.
@@ -35,6 +39,40 @@ impl<B: Body<Data = Bytes> + Unpin> Body for Counted<B> {
             && let Some(data) = frame.data_ref()
         {
             self.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
+        }
+        polled
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+/// A body that does not say how long it is, and ends where the upload limit is.
+pub struct Metered {
+    pub inner: RequestBody,
+    pub budget: Arc<Budget>,
+    /// Set if that has happened.
+    pub cut_off: Arc<AtomicBool>,
+}
+
+impl Body for Metered {
+    type Data = Bytes;
+    type Error = Box<dyn Error + Send + Sync>;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        let polled = Pin::new(&mut self.inner).poll_frame(cx);
+        if let Poll::Ready(Some(Ok(frame))) = &polled
+            && let Some(data) = frame.data_ref()
+            && !self.budget.take(data.len() as u64)
+        {
+            self.budget.use_up();
+            self.cut_off.store(true, Ordering::Relaxed);
+            return Poll::Ready(Some(Err("the upload limit is reached".into())));
         }
         polled
     }
@@ -80,9 +118,9 @@ impl Checked {
 
 impl Body for Checked {
     type Data = Bytes;
-    type Error = hyper::Error;
+    type Error = Box<dyn Error + Send + Sync>;
 
-    fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+    fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
         if self.rest.is_empty() {
             return Poll::Ready(None);
         }

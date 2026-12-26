@@ -99,7 +99,7 @@ fn session(args: RunArgs, api_key: Option<String>, server: &Arc<Server>) -> Resu
         || agent::wants_subscription(file.as_deref());
     let access = access(subscription, api_key)?;
     let interactive = server.has_terminal();
-    // As the concept has it. Nobody is asked yet, so for now both deny.
+    // Without a terminal there is nobody to ask.
     let mode = if interactive { Mode::Ask } else { Mode::Deny };
     let policy = agent::policy(file.as_deref(), &presets, mode, &access)?;
     let image = match args.image {

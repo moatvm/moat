@@ -37,6 +37,8 @@ pub struct Filter {
     text: bool,
     /// Whether text can have a color now.
     colored: bool,
+    /// Whether the title is Moat's right now. The program's is only remembered then, in `modes`.
+    pub(crate) keeps_title: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -256,10 +258,12 @@ impl Filter {
                 .chars()
                 .filter(|c| !c.is_control())
                 .collect();
-            self.modes.title(&title);
-            out.extend_from_slice(b"\x1b]2;");
-            out.extend_from_slice(title.as_bytes());
-            out.push(BEL);
+            self.modes.set_title(&title);
+            if !self.keeps_title {
+                out.extend_from_slice(b"\x1b]2;");
+                out.extend_from_slice(title.as_bytes());
+                out.push(BEL);
+            }
         }
         self.enter(State::Ground);
     }

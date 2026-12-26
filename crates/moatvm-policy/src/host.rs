@@ -76,6 +76,16 @@ impl HostPattern {
     }
 }
 
+impl fmt::Display for HostPattern {
+    /// As it is written in a policy.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exact(name) => name.fmt(f),
+            Self::Below(base) => write!(f, "*.{base}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -15,7 +15,7 @@ use moatvm_log::{Event, Log};
 use moatvm_policy::{Mode, Policy};
 use moatvm_proto::host::{Dial, Guest};
 use moatvm_proto::{Exec, Exit, PORT};
-use moatvm_proxy::Proxy;
+use moatvm_proxy::{Proxy, Questions};
 use moatvm_rootfs::{Reference, Store, StoreConfig};
 use moatvm_vm::{Denials, HOST_ADDRESS};
 use moatvm_vmd::client::{self as vmd, NewVm, Size, Vm};
@@ -39,6 +39,8 @@ const SIZE: Size = Size {
 };
 /// How long the guest may take to boot.
 const BOOT: Duration = Duration::from_secs(30);
+/// How often the user's terminal is told that the open questions have changed. The guest decides how often they do.
+const QUESTIONS_PAUSE: Duration = Duration::from_millis(200);
 /// How often the thread that logs denials looks whether the session has ended.
 const DENIALS_PAUSE: Duration = Duration::from_millis(200);
 /// How long a command that uses the VM right now can hold up its end. Requests to the guest take at most 10 s.
@@ -187,7 +189,17 @@ impl Session {
         } = vmd::prepare(&machine.service, SIZE, dir.number(), &image.open()?)?;
         // Everything the guest can reach is there before the guest is.
         let policy = Arc::new(policy);
-        let proxy = Proxy::new(Arc::clone(&policy), Arc::clone(&log), agent.secrets)?;
+        // Somebody can only be asked where Moat has a menu.
+        let questions = server
+            .has_terminal()
+            .then(|| Arc::new(Questions::new(Arc::clone(&log))));
+        if let Some(questions) = &questions {
+            let (root, comment) = (repository.root().to_owned(), format!("Allowed in session {}", dir.name));
+            let remember = move |rule: &_| workspace::add_rule(&root, rule, &comment);
+            server.ask(Arc::clone(questions), Arc::new(remember));
+            runtime.spawn(show_questions(Arc::clone(questions), Arc::clone(server)));
+        }
+        let proxy = Proxy::new(Arc::clone(&policy), Arc::clone(&log), agent.secrets, questions)?;
         let ca = proxy.ca_pem().to_owned();
         let resolver = Resolver::new(policy, Arc::clone(&log), HOST_ADDRESS);
         // They return only if a socket cannot be used. Then the guest reaches nothing, which is the safe way to fail.
@@ -346,6 +358,15 @@ async fn follow(notice: PipeReader, server: Arc<Server>) {
         && notice.readable().await.is_ok()
     {
         server.stop("the service moat-vmd ends, and the VM with it, so the session ends too");
+    }
+}
+
+/// Tells the user's terminal when the open questions change.
+pub(crate) async fn show_questions(questions: Arc<Questions>, server: Arc<Server>) {
+    let mut changes = questions.changes();
+    while changes.changed().await.is_ok() {
+        server.show_questions();
+        tokio::time::sleep(QUESTIONS_PAUSE).await;
     }
 }
 

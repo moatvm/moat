@@ -6,19 +6,26 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use moatvm_proto::Exit;
 use moatvm_proto::frame::{self, Kind};
+use moatvm_proxy::{Answer, Question};
 use rustix::event::{PollFd, PollFlags, poll};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
 
 use crate::filter::Filter;
 use crate::keys::{Key, Keys};
+use crate::menu;
 use crate::outbox::Outbox;
 use crate::terminal::{self, INPUT_PAUSE, RawMode, Sink};
 use crate::wire::{self, Control, Event};
 use crate::{Error, Result};
+
+/// How long a question has to be on the screen before a key is an answer to it. What was typed before was not meant for
+/// it.
+const READING: Duration = Duration::from_millis(500);
 
 /// How the view of a session ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +65,14 @@ struct Display {
     menu: bool,
     /// The screen does not show what the agent has drawn, until it comes again as a whole.
     stale: bool,
+    /// The open questions, without those that were answered here.
+    questions: Vec<Question>,
+    /// The answers so far: the session may not have taken note of the last one when it sends the next list.
+    answered: Vec<(Question, Answer)>,
+    /// Since when the menu shows the first question as it is.
+    since: Instant,
+    /// The last question for which the terminal has rung.
+    rung: u64,
 }
 
 /// Shows what comes from `stream` until the session is over or the user leaves.
@@ -71,6 +86,10 @@ pub(crate) fn view(stream: UnixStream, key: Key) -> Result<Viewed> {
             session: String::new(),
             menu: false,
             stale: false,
+            questions: Vec::new(),
+            answered: Vec::new(),
+            since: Instant::now(),
+            rung: 0,
         }),
         left: Mutex::new(None),
         done: AtomicBool::new(false),
@@ -143,6 +162,7 @@ impl View {
                     }
                 }
                 Event::Redraw => self.display().stale = false,
+                Event::Questions { open } => self.display().ask(open, self.key),
                 Event::Ended => self.leave(input, false),
                 Event::Detached { why } => {
                     self.leave(input, true);
@@ -219,6 +239,27 @@ impl View {
 
     /// Something was typed while the menu is shown. Returns false if the user leaves.
     fn choose(&self, typed: &[u8]) -> bool {
+        if let [key] = *typed {
+            let mut display = self.display();
+            if let Some(answer) = display.questions.first().and_then(|first| menu::answer(first, key)) {
+                let Some(question) = display.answer(answer) else {
+                    return true;
+                };
+                self.outbox.push(wire::encode(&Control::Answer {
+                    question: question.id,
+                    request: question.request,
+                    answer,
+                }));
+                display.hint(self.key);
+                if display.questions.is_empty() {
+                    display.close_menu();
+                    self.outbox.push(wire::encode(&Control::Redraw));
+                } else {
+                    display.draw_menu(self.key);
+                }
+                return true;
+            }
+        }
         match *typed {
             [b'd' | b'D'] => {
                 self.close(Viewed::Left(None));
@@ -249,6 +290,8 @@ impl Display {
     fn open_menu(&mut self, key: Key) {
         self.sink.reset();
         self.menu = true;
+        self.since = Instant::now();
+        self.sink.write_plain(b"\x1b[?1049h");
         self.draw_menu(key);
     }
 
@@ -256,17 +299,59 @@ impl Display {
         if !self.menu {
             return;
         }
-        let name = &self.session;
-        self.sink.write_plain(
-            format!(
-                "\x1b[?1049h\x1b[2J\x1b[H\r\n  \x1b[1mMoat\x1b[0m  session {name}\r\n\r\n  \
-                 \x1b[1md\x1b[0m  leave: the agent goes on (back with moat attach {name})\r\n  \
-                 \x1b[1ms\x1b[0m  stop the agent and fetch its work\r\n  \
-                 \x1b[1m{key}\x1b[0m  send {key} to the agent\r\n  \
-                 \x1b[1mEsc\x1b[0m  back to the agent\r\n"
-            )
-            .as_bytes(),
-        );
+        let menu = menu::draw(&self.session, key, &self.questions);
+        self.sink.write_plain(format!("\x1b[2J{menu}").as_bytes());
+    }
+
+    /// The session has other questions now.
+    fn ask(&mut self, open: Vec<Question>, key: Key) {
+        let is_old = |question: &Question| {
+            self.answered.iter().any(|(before, answer)| match answer {
+                Answer::Once => before.id == question.id && before.request == question.request,
+                Answer::Never => true,
+                _ => before.id == question.id,
+            })
+        };
+        let open: Vec<_> = open.into_iter().filter(|question| !is_old(question)).collect();
+        if open == self.questions {
+            return;
+        }
+        let first_changed = open.first() != self.questions.first();
+        self.questions = open;
+        self.hint(key);
+        if self.menu {
+            if first_changed {
+                self.since = Instant::now();
+            }
+            self.draw_menu(key);
+        }
+    }
+
+    /// Shows in the title whether there is a question, and rings once for each.
+    fn hint(&mut self, key: Key) {
+        if self.questions.is_empty() {
+            return self.sink.set_title(None);
+        }
+        self.sink.set_title(Some(&menu::title(key)));
+        let last = self.questions.iter().map(|question| question.id).max().unwrap_or(0);
+        if last > self.rung {
+            self.rung = last;
+            self.sink.write_plain(b"\x07");
+        }
+    }
+
+    /// Takes the first question off the list. `None` if the user cannot have read it yet.
+    fn answer(&mut self, answer: Answer) -> Option<Question> {
+        if self.since.elapsed() < READING {
+            return None;
+        }
+        let question = self.questions.remove(0);
+        if answer == Answer::Never {
+            self.questions.clear();
+        }
+        self.answered.push((question.clone(), answer));
+        self.since = Instant::now();
+        Some(question)
     }
 
     fn close_menu(&mut self) {
@@ -278,6 +363,7 @@ impl Display {
 
     fn leave(&mut self, goes_on: bool) {
         self.close_menu();
+        self.sink.set_title(None);
         let Some(raw) = self.raw.take() else { return };
         let alternate = self.sink.alternate();
         self.sink.reset();
