@@ -76,7 +76,7 @@ error; with one, everything is `Data`. The host's `Data` is standard input and i
 `Eof` has no meaning and is ignored: the end of input is a character there.
 
 **If the connection ends, the process gets SIGKILL**, together with its process group. Nobody could read its output or
-learn how it ended. Reattaching (`moat attach`) goes to the session process on the host, which keeps the connection.
+learn how it ended. Reattaching ([`moat attach`](attach.md)) goes to the session process on the host, which keeps the connection.
 
 **Input has a window.** At most 256 KiB of it may be on their way to the program; when the program has taken some, the
 guest allows as much again with `Credit`. So `moat-init` can always read from the connection, however long the program

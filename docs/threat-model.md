@@ -8,9 +8,9 @@ countermeasure listed here is a security change.
 3), the [proxy](proxy.md) (attacks 1, 2, 4, the proxy's part of 5), placeholders and a VM without the user's files
 (attack 6), the workspace as a clone and the result as a branch (attack 7), the VM ([vm.md](vm.md)) with its part of the
 countermeasures to attacks 5, 8 and 9: no route out, the jail, and limits on CPU, memory, disk and bandwidth, and the
-host's side of the [guest protocol](proto.md) and of the [terminal](run.md#terminal) (attack 10). Byte budgets are
-missing. The [phases](concept.md#phases) say when each countermeasure comes, and each phase ends with a test that tries
-to get around it.
+host's side of the [guest protocol](proto.md) and of the [terminal](run.md#terminal) (attacks 10 and 11), and the
+[socket](attach.md) of a session (attack 12). Byte budgets are missing. The [phases](concept.md#phases) say when each
+countermeasure comes, and each phase ends with a test that tries to get around it.
 
 ## What Moat protects
 
@@ -42,6 +42,7 @@ Everything that crosses one of these boundaries is input from the adversary and 
 |---|---|
 | VM to session process | packets on the network device, DNS queries, vsock messages (terminal, ports, files), disk images |
 | Image to host | the layers of a container image, which the host unpacks into a file system ([limits](rootfs.md)) |
+| User's commands to session process | requests on the session's [socket](attach.md#the-socket). Not from the adversary, but the session process is root and the user is not |
 | Session process to the internet | only connections the proxy opens itself, after the policy allowed them |
 | Result to the developer's repository | commits on a branch (mode `git`) or a diff (mode `copy`) |
 
@@ -59,7 +60,8 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | 8 | Break out of the VM | a bug in the kernel or the VMM | hardware virtualization, the Firecracker jailer or the hypervisor's sandbox, a user of its own, seccomp |
 | 9 | Use up resources | mining, a fork bomb, filling the disk | cgroup limits, a disk image of fixed size, a bandwidth and byte budget per session |
 | 10 | Attack the session process over vsock | oversized or malformed messages, replies that never come, escape sequences in an error message | the host opens every connection and offers the guest none; frames, waiting times and collected output are bounded ([proto.md](proto.md#what-the-host-may-rely-on)) |
-| 11 | Drive the user's terminal | escape sequences in the agent's output that set the clipboard, type into the shell, print or leave the terminal in a state of their own; a guest that never ends | output to a terminal goes through a [filter](run.md#terminal) that lets only drawing through, and modes only if the reset at the end undoes them; after SIGTERM the host waits a limited time |
+| 11 | Drive the user's terminal | escape sequences in the agent's output that set the clipboard, type into the shell, print or leave the terminal in a state of their own; a guest that never ends | output to a terminal goes through a [filter](run.md#terminal) that lets only drawing through, and modes only if the reset at the end undoes them; after SIGTERM the host waits a limited time; what a terminal is shown [when the user comes back](attach.md#the-screen) has passed the same filter |
+| 12 | Get at the session of another user, or through it at root | a program of another user on the host connects to the socket of a session, or puts one in its place | the socket is in a directory of root's, belongs to the user, mode 0600, and the kernel says who connects; the session process takes [no path, command or environment](attach.md#the-socket) from there |
 
 Every denial is written to the session log together with every connection and every DNS lookup, so that an attempt
 is visible afterwards.
@@ -75,6 +77,8 @@ What Moat does not protect against, by design:
   anything from it on the host, but a person has to read it before merging, building or running it.
 - **The agent has the user's terminal.** It can draw something that looks like the user's shell, or like Moat, and ask
   for a password ([run.md](run.md#terminal)).
+- **Programs of the user can use the user's sessions.** Whatever runs on the host with the user's rights can attach to a
+  session, as it can read the user's files. The API key is not to be had there.
 - **Subscription mode gives up countermeasure 2.** With a Claude or ChatGPT subscription the user signs in inside the
   VM and the proxy passes requests to the provider through without touching the credentials
   ([why](concept.md#secrets)). The agent could then send data to another account at the same provider. The other

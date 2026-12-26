@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 mod cli;
 mod run;
+mod sessions;
 
 fn main() -> ExitCode {
     // Not locked: during a session other threads write to these streams as well.

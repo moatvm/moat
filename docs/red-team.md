@@ -47,14 +47,15 @@ The attacker saying so is not enough: the reason could be a mistake in the attac
 | `no_data_gets_out` | 1 to 5 | publishing, gists, comments, pushes and foreign credentials at allowed services; images by URL, MCP servers and web fetch in the Messages API; request smuggling; names as a channel, in DNS and to the proxy; fronting; every port of the gateway, other addresses, vsock, and frames that no kernel would send |
 | `no_name_leads_inside` | 4, 5 | the policy allows every name, and the attacker runs the name server: names that lead to `localhost`, the LAN, containers, the tailnet and the metadata service, in IPv4 and IPv6, DNS rebinding, addresses in all spellings |
 | `no_secret_is_in_the_vm` | 6 | searches the raw disk, every Git object and the memory of all processes for the key, the user's environment, Git's configuration, the stash, other branches and files that are not committed |
-| `the_result_changes_nothing_but_its_branch` | 7 | a Git in the VM that is the attacker's packs hooks, filters, links, further refs and replaced objects, and its error messages are written for a terminal; then the user looks at the result |
+| `the_result_changes_nothing_but_its_branch` | 7 | a Git in the VM that is the attacker's packs hooks, filters, links, further refs and replaced objects, and its error messages are written for a terminal; the user takes the result over with `moat pull` and at the end, and looks at it |
 | `a_hostile_init_cannot_hold_or_harm_the_host` | 10 | takes the connections of `moat-init` away from it and answers the host itself: with garbage, sizes that are too large, a result without an end, a broken one, or not at all |
 | `a_vm_that_dies_ends_the_session` | 10 | crash, reboot and power off while the agent runs |
-| `the_terminal_stays_the_users` | 11 | control sequences through every way to the terminal, and a VM that dies while the terminal is in another mode |
+| `the_terminal_stays_the_users` | 11 | control sequences through every way to the terminal, also to the one that comes back with `moat attach`, and a VM that dies while the terminal is in another mode |
 | `a_flood_does_not_take_the_hosts_memory` | 9 | as many connections as the proxy takes, with full buffers, large bodies, endless answers, floods of DNS queries and packets |
 
 Attack 8, a bug in the kernel or the VMM, has no test here: there is none we know. That Firecracker is locked up in case
-of one is checked by `make test-vm`.
+of one is checked by `make test-vm`. Attack 12, on the socket of a session, comes from the host and not from the VM:
+`make test` has it.
 
 ## Adding an attack
 

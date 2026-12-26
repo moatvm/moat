@@ -249,7 +249,8 @@ moat policy learn <id>                # derive a policy from the log of a sessio
 
 For orchestrators and CI there is a local API (gRPC and HTTP over a Unix socket): start a session, run commands,
 stream output, fetch files, collect the result as a branch. No daemon is needed: `moat run` is itself the process
-that holds the VM, the proxy and the resolver of a session, and ends with it. An optional serve mode holds several
+that holds the VM, the proxy and the resolver of a session, and ends with it. At a terminal that process is one of its
+own, so that the user can [leave and come back](attach.md). An optional serve mode holds several
 sessions for servers and CI runners.
 
 Connected to GitHub Actions that means: a runner with KVM,

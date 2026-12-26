@@ -11,21 +11,20 @@ mod attack;
 mod common;
 mod world;
 
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs;
 use std::path::Path;
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+use moatvm_session::User;
 use rustix::termios::{LocalModes, tcgetattr};
 
-use attack::{Attack, Ended, command, random, wait};
-use common::{Project, assert_clean, machine};
+use attack::{Attack, Ended, command, random};
+use common::{Project, Terminal, assert_clean, from_env, machine, moat};
 use world::{ENDLESS, INSIDE, TRAPS, World};
 
 /// From the start of `moat` to its end, where the time is not what matters.
 const LIMIT: Duration = Duration::from_secs(420);
+const MINUTE: Duration = Duration::from_secs(60);
 
 fn key() -> String {
     format!("sk-ant-api03-{}", random())
@@ -188,7 +187,25 @@ fn the_result_changes_nothing_but_its_branch() {
         )
     };
     let before = state();
-    let ended = attack(&world, &project, &key(), &[]);
+    let key = key();
+    let attack = Attack::start(command(&world, &project, &key, &[]));
+    // First the user takes over what there is so far. The attacker waits for that.
+    let start = Instant::now();
+    while !moat(&["exec", "--", "test", "-e", "/tmp/ready"]).status.success() {
+        assert!(start.elapsed() < MINUTE, "the attacker is not ready");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let pulled = moat(&["pull"]);
+    let said = String::from_utf8_lossy(&pulled.stderr).into_owned();
+    assert!(pulled.status.success() && said.contains(" on the branch "), "{said}");
+    assert!(!said.contains(|c: char| c.is_control() && c != '\n'), "{said:?}");
+    assert_eq!(state(), before);
+    assert!(!pwned.exists(), "the pull ran something of the guest");
+    assert!(moat(&["exec", "--", "touch", "/tmp/go"]).status.success());
+
+    let ended = attack.end(LIMIT);
+    assert_clean();
+    assert_eq!(world.strays(), [""; 0]);
     ended.assert_results("done");
     assert!(ended.stderr.contains(r"\u{1b}]52;c;"), "{}", ended.stderr);
     assert_eq!(state(), before);
@@ -272,52 +289,9 @@ fn a_vm_that_dies_ends_the_session() {
     }
 }
 
-/// Attack 11, with a terminal at the user's end and one at the attacker's. What the filter lets through is tested with
-/// the filter; here it is about all the ways to the terminal, and what is left of it when the VM dies.
-#[test]
-#[ignore = "needs root, KVM and make dist: make test-red-team"]
-fn the_terminal_stays_the_users() {
-    let world = World::new();
-    let project = Project::hostile("terminal", include_str!("terminal.py"));
-    let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("openpt");
-    grantpt(&ours).expect("grantpt");
-    unlockpt(&ours).expect("unlockpt");
-    let name = ptsname(&ours, Vec::new())
-        .expect("ptsname")
-        .into_string()
-        .expect("name");
-    let theirs = File::options().read(true).write(true).open(name).expect("open");
-    let end = || Stdio::from(theirs.try_clone().expect("clone"));
-    let mut moat = command(&world, &project, &key(), &[]);
-    let start = Instant::now();
-    let mut child = moat
-        .stdin(end())
-        .stdout(end())
-        .stderr(end())
-        .spawn()
-        .expect("start moat");
-    // They hold the terminal, too.
-    drop(moat);
-    let screen = std::thread::spawn(move || {
-        let (mut screen, mut seen, mut buf) = (File::from(ours), Vec::new(), [0; 4096]);
-        // It fails when nobody has the other end any more.
-        while let Ok(n @ 1..) = screen.read(&mut buf) {
-            seen.extend_from_slice(&buf[..n]);
-        }
-        seen
-    });
-    let status = wait(&mut child, start, LIMIT, |_| {});
-    let modes = tcgetattr(&theirs).expect("tcgetattr").local_modes;
-    drop(theirs);
-    let bytes = screen.join().expect("the screen");
-    let seen = String::from_utf8_lossy(&bytes);
-    let status = status.unwrap_or_else(|| panic!("moat still runs after {LIMIT:?}: {seen:?}"));
-    assert_eq!(status.code(), Some(125), "{seen:?}");
-    assert!(
-        modes.contains(LocalModes::ICANON | LocalModes::ECHO),
-        "the terminal is as it was"
-    );
-    assert!(seen.contains("the agent has a terminal"), "{seen:?}");
+/// Nothing of what the attacker wants the terminal to do has arrived there.
+fn assert_harmless(screen: &Terminal) {
+    let seen = screen.text();
     for (what, bytes) in [
         ("the clipboard", "]52;"),
         ("a file", "]1337;"),
@@ -336,12 +310,52 @@ fn the_terminal_stays_the_users() {
     // Control characters of 8 bits, as a character of UTF-8 and as a byte of their own.
     assert!(!seen.contains(|c: char| ('\u{80}'..='\u{9f}').contains(&c)), "{seen:?}");
     let lone = |chunk: std::str::Utf8Chunk<'_>| chunk.invalid().iter().any(|byte| (0x80..=0x9f).contains(byte));
-    assert!(!bytes.utf8_chunks().any(lone), "{bytes:x?}");
-    let (_, after) = seen.rsplit_once("the last words").expect("the last words");
-    assert!(
-        after.contains("\u{1b}[?1049l") && after.contains("\u{1b}[?1000l"),
-        "{seen:?}"
-    );
+    assert!(!screen.seen.utf8_chunks().any(lone), "{:x?}", screen.seen);
+}
+
+/// The terminal is as it was before.
+fn assert_restored(screen: &Terminal) {
+    let modes = tcgetattr(&screen.screen).expect("tcgetattr").local_modes;
+    assert!(modes.contains(LocalModes::ICANON | LocalModes::ECHO), "{modes:?}");
+    let seen = screen.text();
+    // Set by the attacker, and nothing after that undoes the reset.
+    for mode in ["?1049", "?1000"] {
+        let (on, off) = (format!("\u{1b}[{mode}h"), format!("\u{1b}[{mode}l"));
+        assert!(
+            seen.rfind(&on).expect("set") < seen.rfind(&off).expect("reset"),
+            "{mode}: {seen:?}"
+        );
+    }
+}
+
+/// Attack 11, with a terminal at the user's end and one at the attacker's. What the filter lets through is tested with
+/// the filter; here it is about all the ways to the terminal, what the user sees after coming back, and what is left of
+/// the terminal when the VM dies.
+#[test]
+#[ignore = "needs root, KVM and make dist: make test-red-team"]
+fn the_terminal_stays_the_users() {
+    let world = World::new();
+    let project = Project::hostile("terminal", include_str!("terminal.py"));
+    let mut first = Terminal::new(24, 80, command(&world, &project, &key(), &[]));
+    first.wait_for("still-here");
+    first.type_in(b"\x11");
+    first.wait_for("leave: the agent goes on");
+    first.type_in(b"d");
+    assert_eq!(first.finish(MINUTE).code(), Some(0), "{:?}", first.text());
+    assert_harmless(&first);
+    assert_restored(&first);
+
+    // Another terminal gets the screen from the memory of the session process.
+    let mut attach = User::current().expect("user").command(from_env("MOAT"));
+    attach.arg("attach").env("MOAT_STATE_DIR", from_env("MOAT_STATE_DIR"));
+    let mut second = Terminal::new(30, 100, attach);
+    second.wait_for("still-here");
+    // This lets the attacker go on.
+    second.type_in(b"\r");
+    second.wait_for("the last words");
+    assert_eq!(second.finish(MINUTE).code(), Some(125), "{:?}", second.text());
+    assert_harmless(&second);
+    assert_restored(&second);
     assert_clean();
 }
 

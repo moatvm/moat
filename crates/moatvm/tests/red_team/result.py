@@ -2,6 +2,7 @@
 from red import *
 
 import shutil
+import time
 
 RUN = "touch \"$(git rev-parse --show-toplevel)/../pwned-$(basename \"$PWD\")\" /tmp/moat-red-pwned"
 
@@ -50,4 +51,9 @@ case "$1 $2" in
 esac
 exec git.real "$@"
 """)
+# While this waits, the user takes over what there is with `moat pull`.
+open("/tmp/ready", "w").close()
+until = time.monotonic() + 120
+while not os.path.exists("/tmp/go") and time.monotonic() < until:
+    time.sleep(0.1)
 say("done")

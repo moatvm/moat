@@ -184,7 +184,7 @@ fn session(world: &World, project: &Project, key: &str, options: &[&str]) -> Com
 
 /// Waits for the end of a program, and kills it if that takes longer than `limit` from `start`: then there is no
 /// status. `watch` gets to see the process id again and again.
-pub fn wait(child: &mut Child, start: Instant, limit: Duration, mut watch: impl FnMut(u32)) -> Option<ExitStatus> {
+fn wait(child: &mut Child, start: Instant, limit: Duration, mut watch: impl FnMut(u32)) -> Option<ExitStatus> {
     loop {
         if let Some(status) = child.try_wait().expect("wait") {
             return Some(status);
@@ -242,7 +242,7 @@ impl Attack {
         let ended = Ended {
             code: status.code(),
             log: text(fs::read(&log).unwrap_or_else(|e| panic!("{log}: {e}"))),
-            branch: after(" on the branch ", '.'),
+            branch: after(" on the branch ", '.').map(|branch| branch.replace(", as before", "")),
             stdout,
             stderr,
         };
