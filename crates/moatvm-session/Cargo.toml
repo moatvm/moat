@@ -33,6 +33,10 @@ unicode-width = "0.2.2"
 # Makes the VM. On macOS that needs no root, and so no service.
 moatvm-vmd.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# How much memory Git takes: `proc_pid_rusage` has no safe binding.
+libc = "0.2"
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The guest's side, for tests without a VM.
 moatvm-init = { path = "../moatvm-init" }

@@ -58,6 +58,8 @@ which attacks that is about.
   The guest's clock had stood still, so the host [sets it](init.md#the-clock).
 - **The network process ends:** the VM is stopped.
 - **The session ends:** the VM is stopped.
+- **A signal ends the session process at once**, such as Ctrl-C while the VM starts: it removes the files of the VM
+  before.
 - **The session process dies:** macOS ends the VM. There is no watchdog. The files are removed by the next session,
   which sees by their lock that nobody has them.
 
@@ -67,8 +69,9 @@ which attacks that is about.
   programs of the user can read the disk of a session. The threat model says so already for the session's socket.
 - **The memory of Git.** When the result is taken over, `ulimit -v` keeps a crafted pack from filling the memory on
   Linux ([run.md](run.md#workspace)). macOS has nothing like it. So the session process looks every 100 ms how much
-  memory Git and what it has started take, and ends them above 4 GiB, or if it cannot find out. In between they can
-  take more.
+  memory Git and what it has started take, and ends them above 4 GiB, or if it cannot find out. It asks for the
+  physical footprint, which has the memory that macOS has compressed or swapped out; the resident size does not. In
+  between they can take more.
 - `moat attach` and the other commands get their connection with the guest from the session process. macOS closes a
   connection that is on its way to another process and that nobody else has open, so the session process keeps its
   copy until the other side confirms ([attach.md](attach.md#the-socket)).

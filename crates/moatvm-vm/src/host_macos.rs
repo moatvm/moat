@@ -235,6 +235,11 @@ impl Prepared {
         self.files.name.clone()
     }
 
+    /// Where the files of the VM are. A process that ends without dropping the VM has to remove this.
+    pub fn dir(&self) -> &Path {
+        &self.files.dir
+    }
+
     /// Starts the VM. Returns when the guest begins to boot.
     pub fn boot(self) -> Result<Vm> {
         let what = || "start the VM".to_owned();

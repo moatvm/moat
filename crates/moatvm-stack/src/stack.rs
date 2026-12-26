@@ -27,6 +27,9 @@ const FRAMES: usize = 64;
 const HANDSHAKE: Duration = Duration::from_secs(10);
 /// How long the guest may leave something unanswered that was sent to it.
 const SILENCE: Duration = Duration::from_secs(120);
+/// How long the guest may leave a connection open that its service has ended, without anything moving on it. The kernel on
+/// Linux gives it as long.
+const LINGER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 /// DNS queries over UDP that wait for their answer. The oldest is forgotten when there are more.
 const QUERIES: usize = 1024;
 /// How often to look for connections that take too long, and to report the counters.
@@ -90,8 +93,12 @@ struct Pipe {
     writable: bool,
     /// The service has said everything.
     finished: bool,
-    /// The service knows that the guest has said everything.
+    /// The service does not read any more. What the guest still says is thrown away.
+    deaf: bool,
+    /// The service knows that the guest has said everything, or does not want to.
     told: bool,
+    /// When something last got to the other side.
+    moved: Instant,
 }
 
 impl Stack {
@@ -271,7 +278,9 @@ impl Stack {
                         readable: true,
                         writable: true,
                         finished: false,
+                        deaf: false,
                         told: false,
+                        moved: Instant::now(),
                     }),
                     None => {
                         self.sockets.get_mut::<tcp::Socket>(connection.handle).abort();
@@ -338,15 +347,12 @@ impl Stack {
                         Err(e) => return Err(e),
                     }
                 }
-                Stage::Open(pipe) => match pipe.pump(socket) {
-                    Ok(some) => moved |= some,
-                    // The service has closed it without reading everything. That is a reset on Linux, too.
-                    Err(_) => {
-                        socket.abort();
-                        connection.stage = Stage::Ending;
+                Stage::Open(pipe) => {
+                    if pipe.pump(socket) {
+                        pipe.moved = Instant::now();
                         moved = true;
                     }
-                },
+                }
                 _ => {}
             }
         }
@@ -411,6 +417,16 @@ impl Stack {
         for id in late {
             self.remove(id);
         }
+        // A program in the guest that never closes its end would keep the place for ever.
+        for connection in self.connections.values_mut() {
+            if let Stage::Open(pipe) = &connection.stage
+                && pipe.finished
+                && now.duration_since(pipe.moved) > LINGER
+            {
+                self.sockets.get_mut::<tcp::Socket>(connection.handle).abort();
+                connection.stage = Stage::Ending;
+            }
+        }
         if self.counters != self.reported {
             self.reported = self.counters;
             channel::report(&self.denials, None, self.counters);
@@ -473,10 +489,10 @@ impl Stack {
 }
 
 impl Pipe {
-    /// Moves what it can in both directions, without waiting. An error means that the service does not read any more.
-    fn pump(&mut self, socket: &mut tcp::Socket<'_>) -> io::Result<bool> {
+    /// Moves what it can in both directions, without waiting. Returns whether anything got to the other side.
+    fn pump(&mut self, socket: &mut tcp::Socket<'_>) -> bool {
         let mut moved = false;
-        while self.writable && socket.can_recv() {
+        while self.writable && !self.deaf && socket.can_recv() {
             let written = socket.recv(|bytes| match (&self.stream).write(bytes) {
                 Ok(length) => (length, Ok(())),
                 Err(e) => (0, Err(e)),
@@ -485,8 +501,15 @@ impl Pipe {
                 Ok(Ok(())) => moved = true,
                 Ok(Err(e)) if would_block(&e) => self.writable = false,
                 Ok(Err(e)) if e.kind() == ErrorKind::Interrupted => {}
-                Ok(Err(e)) => return Err(e),
+                // The service has closed it without reading everything. What it said before that is still to come, and is
+                // often the reason, so this is not the end yet.
+                Ok(Err(_)) => (self.deaf, self.told) = (true, true),
                 Err(_) => break,
+            }
+        }
+        while self.deaf && socket.can_recv() {
+            if socket.recv(|bytes| (bytes.len(), ())).is_err() {
+                break;
             }
         }
         // The guest has said everything, and the service has it.
@@ -500,20 +523,19 @@ impl Pipe {
                 Err(e) => (0, Err(e)),
             });
             match read {
-                Ok(Ok(0)) => {
+                Ok(Ok(1..)) => moved = true,
+                Ok(Err(e)) if would_block(&e) => self.readable = false,
+                Ok(Err(e)) if e.kind() == ErrorKind::Interrupted => {}
+                // The end. Some systems report an error if the service has closed it with something unread.
+                Ok(Ok(0) | Err(_)) => {
                     self.finished = true;
                     socket.close();
                     moved = true;
                 }
-                Ok(Ok(_)) => moved = true,
-                Ok(Err(e)) if would_block(&e) => self.readable = false,
-                Ok(Err(e)) if e.kind() == ErrorKind::Interrupted => {}
-                // Closed with something unread, which some systems report as an error.
-                Ok(Err(e)) => return Err(e),
                 Err(_) => break,
             }
         }
-        Ok(moved)
+        moved
     }
 }
 

@@ -782,6 +782,7 @@ name = "moatvm-session"
 version = "0.0.0"
 dependencies = [
  "avt",
+ "libc",
  "moatvm-dns",
  "moatvm-init",
  "moatvm-log",

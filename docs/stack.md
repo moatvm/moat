@@ -51,10 +51,14 @@ Go. What it does not have:
   packet of a connection, and not in advance.
 - **No limits.** Every connection has two buffers of 64 KiB. There are at most as many as the caller says; 1,024 are 128
   MiB. A further one is refused. A connection that does not finish its handshake loses its place after 10 seconds.
+  So does one that its service has ended and the guest leaves open, once nothing has moved on it for a minute.
 - **No selective acknowledgements.** Nothing gets lost between two processes, so they do not matter.
 
 If the VM has no room for a frame, the stack keeps this one and makes no others until there is room. smoltcp waits a
 second before it sends something again, so losing frames would be slow. In the meantime it goes on with everything else.
+
+If a service closes a connection without reading all of it, the guest still gets what the service has said. That is often
+the reason for the end. What the guest goes on sending is thrown away.
 
 ## A process of its own
 

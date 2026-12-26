@@ -3,6 +3,7 @@
 
 use std::fs::File;
 use std::io::PipeReader;
+use std::path::PathBuf;
 
 use moatvm_vm::{Denials, Sockets};
 #[cfg(target_os = "macos")]
@@ -30,6 +31,8 @@ pub(crate) struct NewVm {
     pub denials: Denials,
     /// Closes when `moat-vmd` has to end. On macOS there is nobody who could say that.
     pub notice: Option<PipeReader>,
+    /// What this process has to remove when it ends before the VM does. On Linux `moat-vmd` removes everything.
+    pub files: Option<PathBuf>,
 }
 
 /// Something that makes VMs.
@@ -62,6 +65,7 @@ impl<'a> Source<'a> {
             sockets,
             denials,
             notice: Some(notice),
+            files: None,
         })
     }
 }
@@ -94,6 +98,7 @@ impl Source {
         spec.hostname = format!("moat-{session:06x}");
         let system::NewVm { vm, sockets, denials } = self.0.prepare(&spec, image)?;
         Ok(NewVm {
+            files: Some(vm.dir().to_owned()),
             vm,
             sockets,
             denials,

@@ -70,7 +70,8 @@ bytes. So
   would write into `.git`, `.gitmodules` that run commands, and commits with something missing, and then takes nothing;
 - hooks are off (`core.hooksPath=/dev/null`), also the user's own, and nothing is checked out, so no filter runs;
 - Git may use at most 4 GiB of address space there, because a small pack can describe a huge object. macOS has no such
-  limit, so Moat looks at the memory of Git every 100 ms there and ends it above 4 GiB;
+  limit, so Moat looks at the memory of Git every 100 ms there, with what is compressed or swapped out, and ends it above
+  4 GiB;
 - the name of the branch comes from the host, never from the guest.
 
 If a result is refused, the bundle stays next to the log and Moat says where, so the work is not lost.

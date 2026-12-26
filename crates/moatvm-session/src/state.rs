@@ -77,9 +77,28 @@ pub(crate) fn with_address<T>(socket: &Path, run: impl FnOnce(&Path) -> io::Resu
     run(&Path::new("/proc/self/fd").join(dir.as_raw_fd().to_string()).join(name))
 }
 
+/// Runs `run` with a path to the same socket that fits into an address, which holds 103 bytes on macOS.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn with_address<T>(socket: &Path, run: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
-    run(socket)
+    if socket.as_os_str().len() <= 100 {
+        return run(socket);
+    }
+    through_link(socket, run)
+}
+
+/// As [`with_address`], for systems without `/proc`: through a link to the directory, which is there only meanwhile.
+#[cfg(any(test, not(target_os = "linux")))]
+fn through_link<T>(socket: &Path, run: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
+    let (Some(dir), Some(name)) = (socket.parent(), socket.file_name()) else {
+        return run(socket);
+    };
+    // It fails if something has the name already. On macOS the directory is the user's own. Where it is everybody's,
+    // nobody else can replace what is in it.
+    let link = std::env::temp_dir().join(format!("moat-{}", random_name()?));
+    std::os::unix::fs::symlink(std::path::absolute(dir)?, &link)?;
+    let result = run(&link.join(name));
+    let _ = fs::remove_file(&link);
+    result
 }
 
 /// Whoever can open a lock can also hold it.
@@ -218,6 +237,44 @@ mod tests {
         drop(alive);
         assert!(!work.exists() && fs::read_dir(sockets(&state)).expect("read").next().is_none());
         assert!(log.exists(), "the log stays");
+        fs::remove_dir_all(&state).expect("clean up");
+    }
+
+    /// An address has room for about 100 bytes, and the user's directory can have a longer path.
+    #[test]
+    fn a_socket_with_a_long_path() {
+        use std::os::unix::net::{UnixListener, UnixStream};
+
+        let state = std::env::temp_dir().join(format!("moat-long-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        let dir = state.join("d".repeat(120));
+        fs::create_dir_all(&dir).expect("create");
+        for (name, linked) in [("a", false), ("b", true)] {
+            let socket = dir.join(name);
+            let mut used = PathBuf::new();
+            let bind = |path: &Path| UnixListener::bind(path);
+            let connect = |path: &Path| {
+                path.clone_into(&mut used);
+                UnixStream::connect(path)
+            };
+            let _listener = if linked {
+                through_link(&socket, bind)
+            } else {
+                with_address(&socket, bind)
+            }
+            .expect("bind");
+            assert!(socket.exists());
+            if linked {
+                through_link(&socket, connect)
+            } else {
+                with_address(&socket, connect)
+            }
+            .expect("connect");
+            assert!(
+                fs::symlink_metadata(used.parent().expect("a directory")).is_err(),
+                "{used:?} is left"
+            );
+        }
         fs::remove_dir_all(&state).expect("clean up");
     }
 

@@ -268,14 +268,45 @@ fn wait(child: &mut Child, limit: Duration, memory: Option<u64>) -> io::Result<E
 /// The memory in KiB that the processes of a group take together. `None` if that cannot be found out.
 fn memory_of(group: Pid) -> Option<u64> {
     let output = Command::new("/bin/ps")
-        .args(["-o", "rss=", "-g", &group.as_raw_nonzero().to_string()])
+        .args(["-o", "pid=", "-g", &group.as_raw_nonzero().to_string()])
         .stderr(Stdio::null())
         .output()
         .ok()?;
     let text = String::from_utf8(output.stdout).ok()?;
-    let mut sizes = text.split_whitespace().map(|size| size.parse::<u64>().ok()).peekable();
+    let mut sizes = text
+        .split_whitespace()
+        .map(|pid| footprint(pid.parse().ok()?))
+        .peekable();
     sizes.peek()?;
-    sizes.sum()
+    Some(sizes.sum::<Option<u64>>()? >> 10)
+}
+
+/// The memory in bytes that a process takes, also what macOS has compressed or moved to the disk. The resident size that
+/// `ps` prints is without that: bytes that are all the same would hardly count once the memory gets short. A process that
+/// has just ended takes nothing.
+#[cfg(target_os = "macos")]
+#[allow(
+    unsafe_code,
+    reason = "macOS tells this only through a call for which there is no safe binding"
+)]
+fn footprint(pid: i32) -> Option<u64> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
+    // SAFETY: with this flavor the call writes at most one `rusage_info_v4` to the pointer, which has room for it, and
+    // keeps nothing. The struct has only integers, so the zeros in it are a valid value if nothing was written.
+    let (result, usage) = unsafe {
+        let result = libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, usage.as_mut_ptr().cast());
+        (result, usage.assume_init())
+    };
+    if result == 0 {
+        return Some(usage.ri_phys_footprint);
+    }
+    (io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)).then_some(0)
+}
+
+/// Only macOS needs it, see [`output_within`].
+#[cfg(not(target_os = "macos"))]
+fn footprint(_: i32) -> Option<u64> {
+    None
 }
 
 #[cfg(test)]

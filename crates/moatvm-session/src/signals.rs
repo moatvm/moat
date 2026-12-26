@@ -39,7 +39,7 @@ pub(crate) type Goodbye = Box<dyn Fn(u8) + Send + Sync>;
 struct Shared {
     phase: Mutex<Phase>,
     /// What has to be removed if this process ends at once. The VM's watchdog takes care of the rest.
-    cleanup: Vec<PathBuf>,
+    cleanup: Mutex<Vec<PathBuf>>,
     /// Called before that, with the exit code or [`GIVEN_UP`].
     goodbye: Option<Goodbye>,
     /// [`GRACE`] and [`LAST_GRACE`], except in tests.
@@ -92,7 +92,7 @@ impl Signals {
         );
         let shared = Arc::new(Shared {
             phase: Mutex::new(Phase::Starting),
-            cleanup: cleanup.iter().map(|&path| path.to_owned()).collect(),
+            cleanup: Mutex::new(cleanup.iter().map(|&path| path.to_owned()).collect()),
             goodbye,
             graces,
             gave_up: AtomicBool::new(false),
@@ -107,6 +107,12 @@ impl Signals {
             stop: Some(stop),
             thread: Some(thread),
         })
+    }
+
+    /// Something else has to be removed if a signal ends this process at once.
+    pub fn also_remove(&self, path: PathBuf) {
+        let mut cleanup = self.shared.cleanup.lock().unwrap_or_else(PoisonError::into_inner);
+        cleanup.push(path);
     }
 
     /// From now on the signals are for this program in the guest. `connection` is the one it runs on.
@@ -236,7 +242,7 @@ impl Shared {
         };
         let given_up = matches!(*phase, Phase::Finishing { .. });
         user::stop_programs();
-        for path in &self.cleanup {
+        for path in &*self.cleanup.lock().unwrap_or_else(PoisonError::into_inner) {
             workspace::remove(path);
         }
         let code = 128 + number;

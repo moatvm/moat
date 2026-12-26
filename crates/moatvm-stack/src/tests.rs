@@ -778,3 +778,65 @@ async fn a_service_can_answer_and_close_at_once() {
     let ((), (_, answered)) = tokio::join!(service, client);
     assert_eq!(answered, TIMES);
 }
+
+/// The service refuses a request in the middle of its body. The guest gets the reason, not only a reset.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_arrives_although_the_service_stops_reading() {
+    const LENGTH: usize = 40_000;
+    let network = network();
+    let mut services = network.outside.into_services().expect("services");
+    let mut guest = network.guest;
+    for _ in 0..20 {
+        let service = async {
+            let mut connection = services.web[0].accept().await.expect("accept");
+            connection.read_exact(&mut [0; 1000]).await.expect("read");
+            connection.write_all(&pattern(LENGTH)).await.expect("write");
+        };
+        let client = as_guest(guest, |guest| {
+            let connection = guest.connect(ELSEWHERE, 443).expect("connect");
+            // More than fits on the way, so that some of it comes after the service has closed.
+            guest.write(connection, &pattern(1 << 20));
+            let answer = guest.read(connection, usize::MAX);
+            guest.tcp(connection).abort();
+            guest.poll();
+            guest.sockets.remove(connection);
+            answer
+        });
+        let ((), (back, answer)) = tokio::join!(service, client);
+        assert!(answer == pattern(LENGTH), "{} bytes arrived", answer.len());
+        guest = back;
+    }
+}
+
+/// Programs that do not close what the service has closed cannot use up the places.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_that_only_the_service_ends_does_not_stay() {
+    let network = network();
+    let mut services = network.outside.into_services().expect("services");
+    let service = async {
+        for _ in 0..CONFIG.connections {
+            drop(services.web[0].accept().await.expect("accept"));
+        }
+        services.web[0].accept().await.expect("accept")
+    };
+    let client = as_guest(network.guest, |guest| {
+        let open: Vec<_> = (0..CONFIG.connections)
+            .map(|_| guest.connect(ELSEWHERE, 443).expect("connect"))
+            .collect();
+        for handle in &open {
+            guest.until("the end of the service", |guest| {
+                (guest.tcp(*handle).state() == tcp::State::CloseWait).then_some(())
+            });
+        }
+        assert!(guest.connect(ELSEWHERE, 443).is_none(), "they still have their places");
+        for handle in &open {
+            guest.until("the end", |guest| {
+                (guest.tcp(*handle).state() == tcp::State::Closed).then_some(())
+            });
+        }
+        assert!(guest.connect(ELSEWHERE, 443).is_some(), "the places are free again");
+    });
+    timeout(PATIENCE * 2, async { tokio::join!(service, client) })
+        .await
+        .expect("in time");
+}
