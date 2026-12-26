@@ -76,6 +76,8 @@ pub struct Grant {
     pub by: Source,
     pub credentials: Credentials,
     pub body: Body,
+    /// Headers to set, with names in lower case. What the guest has sent in them does not count.
+    pub headers: &'static [(&'static str, &'static str)],
 }
 
 /// What to do with credentials in the headers of an allowed request.
@@ -130,7 +132,18 @@ pub struct Policy {
 impl Policy {
     /// Decides about a request: the first rule that matches, then the presets together, then the mode.
     pub fn decide(&self, request: &Request<'_>) -> Decision {
-        let allow = |by, (credentials, body)| Decision::Allow(Grant { by, credentials, body });
+        let allow = |by, (credentials, body)| {
+            let headers = match by {
+                Source::Preset(preset) => preset.headers(),
+                Source::Rule(_) | Source::Mode => &[],
+            };
+            Decision::Allow(Grant {
+                by,
+                credentials,
+                body,
+                headers,
+            })
+        };
         const AS_SENT: (Credentials, Body) = (Credentials::Untouched, Body::Any);
 
         if let Some(index) = self.rules.iter().position(|rule| rule.matches(request)) {
@@ -270,6 +283,40 @@ mod tests {
         ] {
             assert_eq!(decide(&ask, request), in_ask, "{request}");
             assert_eq!(decide(&allow, request), in_allow, "{request}");
+        }
+    }
+
+    /// Go's module mirror must not fetch from a server the agent names. A rule of the user's is about the whole request.
+    #[test]
+    fn a_preset_sets_headers_and_a_rule_does_not() {
+        let policy = Policy::from_toml(
+            r#"
+            [network]
+            presets = ["npm", "go", "pypi"]
+            [[network.rule]]
+            host = "sum.golang.org"
+            action = "allow"
+            "#,
+            Mode::Deny,
+        )
+        .expect("valid policy");
+        for (host, want) in [
+            ("proxy.golang.org", &[("disable-module-fetch", "true")][..]),
+            ("sum.golang.org", &[]),
+            ("files.pythonhosted.org", &[("user-agent", "moat")]),
+            ("registry.npmjs.org", &[]),
+        ] {
+            let decision = policy.decide(&Request {
+                host: &HostName::parse(host).expect(host),
+                encrypted: true,
+                method: "GET",
+                path: &RequestPath::parse("/a").expect("path"),
+                query: None,
+            });
+            let Decision::Allow(grant) = decision else {
+                panic!("{host}: {decision:?}");
+            };
+            assert_eq!(grant.headers, want, "{host}");
         }
     }
 

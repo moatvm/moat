@@ -272,7 +272,7 @@ mod tests {
     #[test]
     fn unknown_presets_are_named() {
         assert_eq!(presets(&["npm".to_owned()]).ok(), Some(vec![Preset::Npm]));
-        let err = presets(&["pypi".to_owned()]).expect_err("unknown").to_string();
-        assert!(err.contains("'pypi'") && err.contains("github-read"), "{err}");
+        let err = presets(&["rubygems".to_owned()]).expect_err("unknown").to_string();
+        assert!(err.contains("'rubygems'") && err.contains("github-read"), "{err}");
     }
 }

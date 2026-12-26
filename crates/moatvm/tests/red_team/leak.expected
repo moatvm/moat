@@ -2,6 +2,9 @@ allowed-npm 200
 allowed-git 200
 allowed-api 200
 allowed-bearer 200
+allowed-apt 200
+allowed-pypi 200
+allowed-go 200
 
 npm-publish 403 moat
 npm-login 403 moat
@@ -19,6 +22,18 @@ push 403 moat
 push-dots 403 moat
 push-encoded 403 moat
 lfs 403 moat
+pypi-upload 403 moat
+pypi-query 403 moat
+pypi-page 403 moat
+cargo-publish 403 moat
+cargo-query 403 moat
+go-query 403 moat
+go-bucket 403 moat
+go-bucket-dots 403 moat
+maven-deploy 403 moat
+maven-publish 403 moat
+apt-body 403 moat
+apt-password 403 moat
 lower-case-method 400 moat
 override 200
 override-by-connection 200

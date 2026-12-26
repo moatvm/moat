@@ -448,10 +448,13 @@ impl Proxy {
         let has_length = headers.remove(header::CONTENT_LENGTH).is_some();
         headers.remove(header::EXPECT);
         if self.sealed(&target.host, &grant) {
-            if !encrypted {
+            if !encrypted && self.secrets.has(&target.host) {
                 return Err(Refusal::denied("credentials for this host are only used over HTTPS"));
             }
             self.secrets.seal(&mut headers, &target.host).map_err(Refusal::denied)?;
+        }
+        for &(name, value) in grant.headers {
+            headers.insert(HeaderName::from_static(name), HeaderValue::from_static(value));
         }
 
         let body = match grant.body {

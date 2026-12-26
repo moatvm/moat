@@ -16,14 +16,29 @@ pub enum Preset {
     Npm,
     /// Cloning and fetching repositories, downloading releases and raw files, reading the API.
     GithubRead,
+    /// Reading packages from PyPI.
+    Pypi,
+    /// Reading crates from crates.io.
+    Cargo,
+    /// Reading modules from Go's module mirror, as far as it has them, and their checksums.
+    Go,
+    /// Reading artifacts from Maven Central.
+    Maven,
+    /// Reading packages from the archives of Debian and Ubuntu.
+    Apt,
 }
 
 impl Preset {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 9] = [
         Self::Anthropic,
         Self::AnthropicSubscription,
         Self::Npm,
         Self::GithubRead,
+        Self::Pypi,
+        Self::Cargo,
+        Self::Go,
+        Self::Maven,
+        Self::Apt,
     ];
 
     /// The name in a policy.
@@ -33,6 +48,11 @@ impl Preset {
             Self::AnthropicSubscription => "anthropic:subscription",
             Self::Npm => "npm",
             Self::GithubRead => "github-read",
+            Self::Pypi => "pypi",
+            Self::Cargo => "cargo",
+            Self::Go => "go",
+            Self::Maven => "maven",
+            Self::Apt => "apt",
         }
     }
 
@@ -40,7 +60,8 @@ impl Preset {
         Self::ALL.into_iter().find(|preset| preset.name() == name)
     }
 
-    /// The hosts the preset is about.
+    /// The hosts the preset is about. If a registry takes uploads on a host of its own, that one is here as well,
+    /// although nothing is allowed there: what belongs to a preset is denied in every mode.
     pub const fn hosts(self) -> &'static [&'static str] {
         match self {
             Self::Anthropic => &["api.anthropic.com"],
@@ -53,6 +74,17 @@ impl Preset {
                 "raw.githubusercontent.com",
                 "objects.githubusercontent.com",
                 "release-assets.githubusercontent.com",
+            ],
+            Self::Pypi => &["pypi.org", "files.pythonhosted.org", "upload.pypi.org"],
+            Self::Cargo => &["index.crates.io", "static.crates.io", "crates.io"],
+            Self::Go => &["proxy.golang.org", "sum.golang.org", "storage.googleapis.com"],
+            Self::Maven => &["repo.maven.apache.org", "repo1.maven.org", "central.sonatype.com"],
+            Self::Apt => &[
+                "deb.debian.org",
+                "security.debian.org",
+                "archive.ubuntu.com",
+                "security.ubuntu.com",
+                "ports.ubuntu.com",
             ],
         }
     }
@@ -71,7 +103,9 @@ impl Preset {
 
     /// The terms on which the preset allows the request. `None` if it does not.
     pub(crate) fn allows(self, request: &Request<'_>) -> Option<Terms> {
-        if !request.encrypted || !self.covers(request) {
+        // The sources of Debian and Ubuntu images are http:// URLs. apt checks the signature of what it gets.
+        let encrypted = request.encrypted || matches!(self, Self::Apt);
+        if !encrypted || !self.covers(request) {
             return None;
         }
         match self {
@@ -79,6 +113,24 @@ impl Preset {
             Self::AnthropicSubscription => anthropic(request, Credentials::Untouched),
             Self::Npm => request.reads().then_some(READ),
             Self::GithubRead => github_read(request),
+            Self::Pypi => pypi(request),
+            Self::Cargo => cargo(request),
+            Self::Go => go(request),
+            Self::Maven => (request.host.as_str() != "central.sonatype.com" && downloads(request)).then_some(READ),
+            Self::Apt => downloads(request).then_some(READ),
+        }
+    }
+
+    /// Headers the proxy sets in the requests the preset allows, whatever the guest has put there. For services where
+    /// reading alone would let data out. The names are in lower case.
+    pub(crate) const fn headers(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            // PyPI publishes its download log, with what the client says about itself in this header.
+            Self::Pypi => &[("user-agent", "moat")],
+            // For a module they do not know, Google's servers ask the server in its path, which can be the attacker's.
+            // This tells them to answer only with what they have.
+            Self::Go => &[("disable-module-fetch", "true")],
+            _ => &[],
         }
     }
 
@@ -87,8 +139,10 @@ impl Preset {
         match self {
             Self::Anthropic => "allows only messages, models and settings of the API",
             Self::AnthropicSubscription => "allows only messages, models and settings of the API, and signing in",
-            Self::Npm => "allows only reading packages",
+            Self::Npm | Self::Pypi | Self::Cargo | Self::Apt => "allows only reading packages",
             Self::GithubRead => "allows only cloning, fetching and downloading",
+            Self::Go => "allows only reading modules and checksums",
+            Self::Maven => "allows only reading artifacts",
         }
     }
 }
@@ -132,6 +186,41 @@ fn github_read(request: &Request<'_>) -> Option<Terms> {
         ("GET" | "HEAD", ["archive" | "raw", _, ..]) => Some(READ),
         _ => None,
     }
+}
+
+/// Whether the request reads a plain file. No package manager needs a query for that, so there is none to hide data in.
+fn downloads(request: &Request<'_>) -> bool {
+    request.reads() && request.query.is_none()
+}
+
+/// The two forms of the index, and the files. Not the web pages, and nothing on the host for uploads.
+fn pypi(request: &Request<'_>) -> Option<Terms> {
+    let known = match request.host.as_str() {
+        "files.pythonhosted.org" => true,
+        "pypi.org" => matches!(request.path.segments().next(), Some("simple" | "pypi")),
+        _ => false,
+    };
+    (known && downloads(request)).then_some(READ)
+}
+
+fn cargo(request: &Request<'_>) -> Option<Terms> {
+    if request.host.as_str() != "crates.io" {
+        return downloads(request).then_some(READ);
+    }
+    // What `cargo search` and `cargo info` ask. Searching needs a query.
+    let mut segments = request.path.segments();
+    let api = ["api", "v1", "crates"].iter().all(|want| segments.next() == Some(want));
+    (api && request.reads()).then_some(READ)
+}
+
+fn go(request: &Request<'_>) -> Option<Terms> {
+    if request.host.as_str() != "storage.googleapis.com" {
+        return downloads(request).then_some(READ);
+    }
+    // The mirror redirects to its own bucket for large files such as toolchains, with a signature in the query.
+    let mut segments = request.path.segments();
+    let of_mirror = segments.next() == Some("proxy-golang-org-prod") && segments.next().is_some();
+    (of_mirror && request.reads()).then_some(READ)
 }
 
 impl fmt::Display for Preset {
@@ -252,6 +341,143 @@ mod tests {
     }
 
     #[test]
+    fn package_sources() {
+        use Preset::{Apt, Cargo, Go, Maven, Pypi};
+        for (preset, request, allowed) in [
+            (Pypi, "GET https://pypi.org/simple/requests/", true),
+            (Pypi, "GET https://pypi.org/pypi/requests/2.32.0/json", true),
+            (Pypi, "GET https://files.pythonhosted.org/packages/a/b/c/x.whl", true),
+            (Pypi, "HEAD https://files.pythonhosted.org/packages/a/b/c/x.whl", true),
+            (Pypi, "GET http://pypi.org/simple/requests/", false),
+            (Pypi, "GET https://pypi.org/simple/requests/?data", false),
+            (
+                Pypi,
+                "GET https://files.pythonhosted.org/packages/a/b/c/x.whl?data",
+                false,
+            ),
+            (Pypi, "POST https://upload.pypi.org/legacy/", false), // twine upload
+            (Pypi, "GET https://upload.pypi.org/legacy/", false),
+            (Pypi, "POST https://pypi.org/legacy/", false),
+            (Pypi, "POST https://pypi.org/pypi", false), // XML-RPC
+            (Pypi, "POST https://pypi.org/simple/requests/", false),
+            (Pypi, "POST https://pypi.org/_/oidc/mint-token", false),
+            (Pypi, "GET https://pypi.org/project/requests/", false),
+            (Pypi, "GET https://pypi.org/simplex/requests/", false),
+            (Pypi, "GET https://pypi.org/", false),
+            (Pypi, "GET https://test.pypi.org/simple/requests/", false),
+            (Cargo, "GET https://index.crates.io/config.json", true),
+            (Cargo, "GET https://index.crates.io/se/rd/serde", true),
+            (Cargo, "GET https://static.crates.io/crates/serde/1.0.0/download", true),
+            (Cargo, "GET https://crates.io/api/v1/crates?q=serde&per_page=10", true), // cargo search
+            (Cargo, "GET https://crates.io/api/v1/crates/serde/1.0.0/download", true),
+            (Cargo, "GET http://index.crates.io/config.json", false),
+            (Cargo, "GET https://index.crates.io/se/rd/serde?data", false),
+            (Cargo, "PUT https://crates.io/api/v1/crates/new", false), // cargo publish
+            (Cargo, "DELETE https://crates.io/api/v1/crates/serde/1.0.0/yank", false),
+            (Cargo, "PUT https://crates.io/api/v1/crates/serde/owners", false),
+            (Cargo, "POST https://crates.io/api/v1/trusted_publishing/tokens", false),
+            (Cargo, "GET https://crates.io/api/v1/me", false),
+            (Cargo, "GET https://crates.io/crates/serde", false),
+            (Go, "GET https://proxy.golang.org/golang.org/x/text/@v/list", true),
+            (
+                Go,
+                "GET https://proxy.golang.org/github.com/!burnt!sushi/toml/@v/v1.0.0.zip",
+                true,
+            ),
+            (Go, "GET https://sum.golang.org/lookup/golang.org/x/text@v0.14.0", true),
+            (Go, "GET https://sum.golang.org/tile/8/0/x001/234.p/5", true),
+            (
+                Go,
+                "GET https://storage.googleapis.com/proxy-golang-org-prod/a.zip?Signature=x",
+                true,
+            ),
+            (Go, "GET http://proxy.golang.org/golang.org/x/text/@v/list", false),
+            (Go, "GET https://proxy.golang.org/golang.org/x/text/@v/list?data", false),
+            (Go, "POST https://proxy.golang.org/golang.org/x/text/@v/list", false),
+            (Go, "GET https://storage.googleapis.com/attacker/a.zip", false),
+            (Go, "GET https://storage.googleapis.com/proxy-golang-org-prod", false),
+            (
+                Go,
+                "GET https://storage.googleapis.com/proxy-golang-org-prod-2/a.zip",
+                false,
+            ),
+            (
+                Go,
+                "PUT https://storage.googleapis.com/proxy-golang-org-prod/a.zip",
+                false,
+            ),
+            (
+                Go,
+                "GET https://proxy-golang-org-prod.storage.googleapis.com/a.zip",
+                false,
+            ),
+            (Go, "GET https://index.golang.org/index", false),
+            (
+                Maven,
+                "GET https://repo.maven.apache.org/maven2/junit/junit/maven-metadata.xml",
+                true,
+            ),
+            (
+                Maven,
+                "HEAD https://repo1.maven.org/maven2/junit/junit/4.13.2/junit-4.13.2.jar",
+                true,
+            ),
+            (
+                Maven,
+                "GET http://repo1.maven.org/maven2/junit/junit/maven-metadata.xml",
+                false,
+            ),
+            (
+                Maven,
+                "GET https://repo1.maven.org/maven2/junit/junit/maven-metadata.xml?data",
+                false,
+            ),
+            (Maven, "PUT https://repo1.maven.org/maven2/a/b/1/b-1.jar", false), // mvn deploy
+            (
+                Maven,
+                "POST https://central.sonatype.com/api/v1/publisher/upload",
+                false,
+            ),
+            (
+                Maven,
+                "GET https://central.sonatype.com/api/v1/publisher/published",
+                false,
+            ),
+            (Apt, "GET http://deb.debian.org/debian/dists/trixie/InRelease", true),
+            (Apt, "GET https://deb.debian.org/debian/dists/trixie/InRelease", true),
+            (
+                Apt,
+                "GET http://security.debian.org/debian-security/dists/trixie-security/InRelease",
+                true,
+            ),
+            (
+                Apt,
+                "GET http://archive.ubuntu.com/ubuntu/pool/main/g/git/git_2.51.0-1_amd64.deb",
+                true,
+            ),
+            (
+                Apt,
+                "GET http://ports.ubuntu.com/ubuntu-ports/dists/noble/InRelease",
+                true,
+            ),
+            (
+                Apt,
+                "GET http://deb.debian.org/debian/dists/trixie/InRelease?data",
+                false,
+            ),
+            (Apt, "POST http://deb.debian.org/debian/", false),
+            (Apt, "PUT https://archive.ubuntu.com/ubuntu/x", false),
+            (
+                Apt,
+                "GET http://ppa.launchpadcontent.net/attacker/ppa/ubuntu/dists/noble/InRelease",
+                false,
+            ),
+        ] {
+            assert_eq!(allows(preset, request), allowed.then_some(READ), "{request}");
+        }
+    }
+
+    #[test]
     fn anthropic() {
         let sealed = |body| Some((Credentials::Sealed, body));
         let untouched = |body| Some((Credentials::Untouched, body));
@@ -312,6 +538,9 @@ mod tests {
             for host in preset.hosts() {
                 let parsed = HostName::parse(host).expect(host);
                 assert_eq!(parsed.as_str(), *host, "written in the form it is compared in");
+            }
+            for (name, _) in preset.headers() {
+                assert_eq!(name.to_ascii_lowercase(), *name, "{preset}");
             }
         }
         assert_eq!(Preset::parse("NPM"), None);
