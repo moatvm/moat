@@ -1,7 +1,7 @@
 # The microVM on macOS
 
-**Status:** implemented. `moat run` works on macOS, and the tests of whole sessions pass. The gate of the macOS phase is
-the [red-team suite](red-team.md), which does not run there yet: see [Open](#open).
+**Status:** implemented. `moat run` works on macOS, and the tests of whole sessions and the
+[red-team suite](red-team.md#on-macos) pass.
 
 The macOS backend of `moatvm-vm` runs a session's VM with Apple's
 [Virtualization.framework](https://developer.apple.com/documentation/virtualization), as
@@ -89,7 +89,10 @@ guest, and look at what is left.
 `make test-session` runs the tests of whole sessions, which are the same as on Linux: against npm, GitHub and the
 Anthropic API.
 
-Both run on the maintainer's Mac, by hand. GitHub's Macs cannot
+`make test-red-team` attacks whole sessions from inside of the VM, with the attacks of Linux. How it does so without
+network namespaces is in [red-team.md](red-team.md#on-macos).
+
+All of them run on the maintainer's Mac, by hand. GitHub's Macs cannot
 [start VMs](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
 
 ## Requirements
@@ -99,8 +102,6 @@ supported. Images for `linux/arm64` only: Rosetta would need a shared directory 
 
 ## Open
 
-- **The red-team suite** counts what arrives outside of the VM, in network namespaces. macOS has none. It is the gate of
-  the macOS phase, so this needs an answer before macOS counts as supported.
 - **Sleep:** what the guest's clock and its connections do when the Mac wakes up.
 - **Memory** that the guest has freed does not come back to the host. Several sessions can fill a Mac.
 - **Snapshots** pay off only if there is more in them than a booted VM: a VM boots in 0.3 s, and to restore one took

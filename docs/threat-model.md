@@ -64,7 +64,7 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | 12 | Get at the session of another user, or through it at root | a program of another user on the host connects to the socket of a session, or puts one in its place | the socket is in a directory of root's, belongs to the user, mode 0600, and the kernel says who connects; the session process takes [no path, command or environment](attach.md#the-socket) from there |
 
 **On macOS** four countermeasures differ, and three of them are weaker ([vm-macos.md](vm-macos.md#what-holds-the-vm)).
-The [red-team suite](red-team.md) does not run there yet, so what is said here is tested in the parts only.
+The [red-team suite](red-team.md#on-macos) runs there as well, with the same attacks.
 
 | # | On macOS |
 |---|---|

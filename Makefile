@@ -94,7 +94,7 @@ test-session: dist ## Tests of whole sessions against npm, GitHub and Anthropic,
 	$(CARGO) test -p moatvm --test session --locked -- --ignored --test-threads=1
 
 # No internet and no key: what the attacks could reach is in network namespaces of the tests.
-test-red-team: dist ## Attacks from inside of whole sessions, all of which have to fail, on Linux with KVM as root
+test-red-team: dist ## Attacks from inside of whole sessions, all of which have to fail, on Linux with KVM as root or on macOS
 	MOAT_LIB_DIR="$(CURDIR)/$(DIST)/lib/moat" MOAT_STATE_DIR="$(ARTIFACTS)/sessions" MOAT="$(CURDIR)/$(DIST)/bin/moat" \
 	$(CARGO) test -p moatvm --test red_team --locked -- --ignored --test-threads=1
 

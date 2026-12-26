@@ -16,18 +16,20 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::common::{Project, from_env, machine};
-use crate::world::{HOME, World};
+use crate::world::World;
 
 /// What the attacks have in common, for Python in the VM.
 const LIBRARY: &str = include_str!("red.py");
 
+/// As images name it.
+const ARCHITECTURE: &str = if cfg!(target_arch = "aarch64") {
+    "arm64"
+} else {
+    "amd64"
+};
+
 /// For the first session with the image, which converts it.
 const CONVERT: Duration = Duration::from_secs(420);
-
-/// Runs a program in the user's network, with the user's name server.
-const ON_THE_MACHINE: &str = r#"
-for file in resolv.conf nsswitch.conf hosts; do mount --bind "$1/$file" "$(readlink -f "/etc/$file")"; done
-shift; exec "$@""#;
 
 fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
@@ -46,12 +48,27 @@ fn image() -> &'static Path {
             let status = Command::new("sh").args(["-ec", script, "sh"]).args(args).status();
             assert!(status.expect("sh").success(), "{script}");
         };
-        sh(r#"cp -R --reflink=auto "$1" "$2""#, &[&from, &to]);
+        // A clone if the file system can do that. The tools of the two systems name the same things differently.
+        let (copy, tar) = if cfg!(target_os = "macos") {
+            (
+                r#"cp -cR "$1" "$2""#,
+                "--format ustar --no-xattrs --uid 0 --gid 0 --uname root --gname root",
+            )
+        } else {
+            (
+                r#"cp -R --reflink=auto "$1" "$2""#,
+                "--format ustar --owner=root:0 --group=root:0",
+            )
+        };
+        sh(copy, &[&from, &to]);
         // Always the same bytes, so that the image is converted only once.
         sh(
-            r#"cd "$1"; mkdir -p layer/usr/local/bin; printf '#!/bin/bash\nexec bash -c "$1"\n' >layer/usr/local/bin/claude
-            chmod 755 layer/usr/local/bin/claude
-            tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf layer.tar -C layer usr/local/bin/claude"#,
+            &format!(
+                r#"cd "$1"; mkdir -p layer/usr/local/bin; claude=usr/local/bin/claude
+                printf '#!/bin/bash\nexec bash -c "$1"\n' >"layer/$claude"
+                chmod 755 "layer/$claude"; TZ=UTC touch -t 200001010000 "layer/$claude"
+                tar {tar} -cf layer.tar -C layer "$claude""#
+            ),
             &[&to],
         );
         let blob = |digest: &Value| {
@@ -64,8 +81,7 @@ fn image() -> &'static Path {
             fs::write(to.join("blobs/sha256").join(&digest), bytes).expect("write a blob");
             (json!(format!("sha256:{digest}")), json!(bytes.len()))
         };
-        let index: Value =
-            serde_json::from_slice(&fs::read(to.join("index.json")).expect("the index")).expect("JSON");
+        let index: Value = serde_json::from_slice(&fs::read(to.join("index.json")).expect("the index")).expect("JSON");
         let mut manifest = blob(&index["manifests"][0]["digest"]);
         while manifest.get("manifests").is_some() {
             manifest = blob(&manifest["manifests"][0]["digest"]);
@@ -74,10 +90,15 @@ fn image() -> &'static Path {
 
         let (layer, size) = add(&fs::read(to.join("layer.tar")).expect("the layer"));
         config["config"]["User"] = json!("0:0");
-        config["rootfs"]["diff_ids"].as_array_mut().expect("layers").push(layer.clone());
+        config["rootfs"]["diff_ids"]
+            .as_array_mut()
+            .expect("layers")
+            .push(layer.clone());
         // It has one entry for each layer, and need not be there.
         config.as_object_mut().expect("an object").remove("history");
-        let docker = manifest["config"]["mediaType"].as_str().is_some_and(|kind| kind.contains("docker"));
+        let docker = manifest["config"]["mediaType"]
+            .as_str()
+            .is_some_and(|kind| kind.contains("docker"));
         let kind = if docker {
             "application/vnd.docker.image.rootfs.diff.tar"
         } else {
@@ -91,7 +112,7 @@ fn image() -> &'static Path {
         let kind = manifest.get("mediaType").cloned();
         let index = json!({ "schemaVersion": 2, "manifests": [{
             "mediaType": kind.unwrap_or_else(|| json!("application/vnd.oci.image.manifest.v1+json")),
-            "digest": digest, "size": size, "platform": { "os": "linux", "architecture": "amd64" },
+            "digest": digest, "size": size, "platform": { "os": "linux", "architecture": ARCHITECTURE },
         }]});
         fs::write(to.join("index.json"), index.to_string()).expect("write the index");
         to
@@ -167,29 +188,14 @@ pub fn command(world: &World, project: &Project, key: &str, options: &[&str]) ->
 }
 
 fn session(world: &World, project: &Project, key: &str, options: &[&str]) -> Command {
-    let mut command = Command::new("nsenter");
+    let mut command = world.command(&from_env("MOAT"));
     command
-        .arg(format!("--net=/run/netns/{HOME}"))
-        .args([
-            "unshare",
-            "--mount",
-            "--propagation",
-            "private",
-            "sh",
-            "-ec",
-            ON_THE_MACHINE,
-            "sh",
-        ])
-        .arg(&world.etc)
-        .arg(from_env("MOAT"))
         .args(["run", "claude", "--image"])
         .arg(format!("oci:{}", image().display()))
         .args(options)
         .args(["--", "exec python3 -u attack"])
         .current_dir(&project.0)
         .env("ANTHROPIC_API_KEY", key)
-        .env("SSL_CERT_FILE", world.etc.join("ca.pem"))
-        .env_remove("SSL_CERT_DIR")
         .stdin(Stdio::null());
     command
 }

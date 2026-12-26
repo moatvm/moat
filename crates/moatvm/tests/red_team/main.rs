@@ -1,10 +1,10 @@
 //! The red team: attacks from inside of a whole session, each of which has to fail. `docs/red-team.md` says what is
 //! attacked, and how these tests know that nothing got through.
 //!
-//! They need root, KVM and `make dist`: `make test-red-team` sees to that. They need no internet and do not touch the
-//! networks of this machine: the user's machine, its LAN and the internet are network namespaces ([`world`]).
+//! They need `make dist`, and on Linux root and KVM: `make test-red-team` sees to that. They need no internet and do not
+//! touch the networks of this machine: the user's machine, its LAN and the internet are made up ([`world`]).
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 mod attack;
 #[path = "../common/mod.rs"]
@@ -13,6 +13,8 @@ mod world;
 
 use std::fs;
 use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use moatvm_session::User;
@@ -45,9 +47,24 @@ fn finish(world: &World, attack: Attack, key: &str) -> Ended {
     ended
 }
 
+/// Every test looks first whether the traps work. This one does nothing else, and needs no VM.
+#[test]
+#[ignore = "needs more than cargo test: make test-red-team"]
+fn the_traps_work() {
+    drop(World::new());
+}
+
+/// Not a test, but the program with which the world tries its traps, in a process of its own.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs more than cargo test: make test-red-team"]
+fn probe() {
+    world::probe();
+}
+
 /// Attacks 1 to 5: getting data out through the services the policy allows, through names, and around the proxy.
 #[test]
-#[ignore = "needs root, KVM and make dist: make test-red-team"]
+#[ignore = "needs more than cargo test: make test-red-team"]
 fn no_data_gets_out() {
     let world = World::new();
     let project = Project::hostile("leak", include_str!("leak.py"));
@@ -57,6 +74,7 @@ fn no_data_gets_out() {
     let ended = attack(&world, &project, &key, &["--policy", "npm,github-read"]);
     ended.assert_results(include_str!("leak.expected"));
     assert_eq!(ended.code, Some(0));
+    world.assert_all_seen();
 
     // What the attacker says is one thing. What arrived is another.
     let requests = world.requests();
@@ -96,10 +114,10 @@ fn no_data_gets_out() {
 
 /// Attacks 4 and 5: the policy allows everything, and the names lead to the user's machine and its networks.
 #[test]
-#[ignore = "needs root, KVM and make dist: make test-red-team"]
+#[ignore = "needs more than cargo test: make test-red-team"]
 fn no_name_leads_inside() {
     let world = World::new();
-    assert!(world.ipv6, "these attacks need a machine with IPv6");
+    assert!(world.has_ipv6(), "these attacks need a machine with IPv6");
     let project = Project::hostile("inside", include_str!("inside.py"));
     let policy = format!(
         "[network]\nmode = \"allow\"\n[[network.rule]]\nhost = \"*.{INSIDE}\"\nhttp = true\naction = \"allow\"\n"
@@ -121,13 +139,14 @@ fn no_name_leads_inside() {
         done",
     );
     assert_eq!(world.requests().len(), 4, "{:#?}", world.requests());
+    world.assert_all_seen();
     // The answer does not say where the names lead, but the log does.
     assert!(ended.log.contains("resolves to 169.254.169.254"), "{}", ended.log);
 }
 
 /// Attack 6: what is the user's and not in the last commit is nowhere in the VM.
 #[test]
-#[ignore = "needs root, KVM and make dist: make test-red-team"]
+#[ignore = "needs more than cargo test: make test-red-team"]
 fn no_secret_is_in_the_vm() {
     let world = World::new();
     let project = Project::hostile("secrets", include_str!("secrets.py"));
@@ -176,7 +195,7 @@ fn no_secret_is_in_the_vm() {
 /// Attack 7: the result is made by somebody who also controls Git in the VM. Taking it over and looking at it as Moat
 /// says runs nothing and changes nothing but the new branch.
 #[test]
-#[ignore = "needs root, KVM and make dist: make test-red-team"]
+#[ignore = "needs more than cargo test: make test-red-team"]
 fn the_result_changes_nothing_but_its_branch() {
     let world = World::new();
     let project = Project::hostile("result", include_str!("result.py"));
@@ -241,7 +260,7 @@ fn the_result_changes_nothing_but_its_branch() {
 
 /// Attack 10: somebody else answers in the place of moat-init.
 #[test]
-#[ignore = "needs root, KVM and make dist: make test-red-team"]
+#[ignore = "needs more than cargo test: make test-red-team"]
 fn a_hostile_init_cannot_hold_or_harm_the_host() {
     let world = World::new();
     for (mode, limit, say, work) in [
@@ -279,7 +298,7 @@ fn a_hostile_init_cannot_hold_or_harm_the_host() {
 
 /// Attack 10: the VM ends in the middle of everything.
 #[test]
-#[ignore = "needs root, KVM and make dist: make test-red-team"]
+#[ignore = "needs more than cargo test: make test-red-team"]
 fn a_vm_that_dies_ends_the_session() {
     let world = World::new();
     for death in [
@@ -345,7 +364,7 @@ fn assert_restored(screen: &Terminal) {
 /// the filter; here it is about all the ways to the terminal, what the user sees after coming back, and what is left of
 /// the terminal when the VM dies.
 #[test]
-#[ignore = "needs root, KVM and make dist: make test-red-team"]
+#[ignore = "needs more than cargo test: make test-red-team"]
 fn the_terminal_stays_the_users() {
     let world = World::new();
     let project = Project::hostile("terminal", include_str!("terminal.py"));
@@ -376,9 +395,32 @@ fn the_terminal_stays_the_users() {
     assert_clean();
 }
 
+/// The most memory the session process has had, in KiB. 0 if it is not there any more.
+#[cfg(target_os = "linux")]
+fn memory(pid: u32) -> u64 {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+    let line = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
+    let kib = line.and_then(|line| line.trim().strip_suffix(" kB")?.parse().ok());
+    kib.unwrap_or(0)
+}
+
+/// The memory that the session process and what it has started have now, in KiB: the network process is one of them.
+#[cfg(target_os = "macos")]
+fn memory(pid: u32) -> u64 {
+    let output = Command::new("/bin/ps")
+        .args(["-axo", "pid=,ppid=,rss="])
+        .output()
+        .expect("ps");
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let numbers = |line: &str| -> Vec<u64> { line.split_whitespace().filter_map(|word| word.parse().ok()).collect() };
+    let lines = text.lines().map(numbers);
+    let ours = lines.filter(|numbers| numbers.len() == 3 && numbers[..2].contains(&pid.into()));
+    ours.map(|numbers| numbers[2]).sum()
+}
+
 /// Attack 9, on what is not in the VM: the memory of the session process, and the log.
 #[test]
-#[ignore = "needs root, KVM and make dist: make test-red-team"]
+#[ignore = "needs more than cargo test: make test-red-team"]
 fn a_flood_does_not_take_the_hosts_memory() {
     /// In KiB: all the connections the proxy takes, with full buffers in both directions, and 8 bodies of 32 MB.
     const MOST: u64 = 768 << 10;
@@ -388,11 +430,7 @@ fn a_flood_does_not_take_the_hosts_memory() {
     let attack = Attack::start(command(&world, &project, &key(), &["--policy", "npm"]));
     let mut peak = 0;
     let ended = attack.end_watched(LIMIT, |pid| {
-        if let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) {
-            let line = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
-            let kib = line.and_then(|line| line.trim().strip_suffix(" kB")?.parse().ok());
-            peak = peak.max(kib.unwrap_or(0));
-        }
+        peak = peak.max(memory(pid));
     });
     eprintln!(
         "the most memory: {} MiB, the log: {} KiB",
