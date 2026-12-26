@@ -1,12 +1,12 @@
 //! A guest that is only a network namespace tries to get past the firewall. It is connected with a pair of virtual
 //! network cards instead of a tap device; everything else is what a VM gets. Run with `make test-root`.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV6, TcpStream};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use super::*;
-use crate::denial::Reason;
+use crate::Reason;
 
 /// A namespace that is removed at the end of a test, also of one that fails.
 struct Temporary(Namespace);
@@ -306,30 +306,49 @@ fn forged_sources_are_dropped() {
 #[test]
 #[ignore = "needs root: make test-root"]
 fn there_is_no_ipv6() {
-    let p = Playground::new();
     if !Path::new("/proc/sys/net/ipv6").exists() {
+        eprintln!("skipped: this kernel has no IPv6");
         return;
     }
-    p.guest
-        .enter(|| {
-            ip(&["addr", "add", "fd00::2/64", "dev", "eth0", "nodad"])?;
-            let index = rustix::net::netdevice::name_to_index(UdpSocket::bind("[::]:0")?, "eth0")?;
-            let socket = UdpSocket::bind("[::]:0")?;
-            // To every node on the link, on a port that is open for IPv4.
-            socket.send_to(
-                b"hello",
-                std::net::SocketAddrV6::new("ff02::1".parse().map_err(io::Error::other)?, 53, 0, index),
-            )
-        })
-        .expect("send");
-    for _ in 0..50 {
-        if p.counters().ipv6 > 0 {
-            assert!(p.sockets.dns_udp.recv(&mut [0; 16]).is_err(), "an IPv6 packet arrived");
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    // Each of the two layers is enough. The last case shows that the test would see a packet.
+    for (firewall, disabled, want) in [
+        (true, true, false),
+        (false, true, false),
+        (true, false, false),
+        (false, false, true),
+    ] {
+        let p = Playground::new();
+        let listener = p
+            .host
+            .enter(|| {
+                if !firewall {
+                    run(tool("nft").args(["delete", "table", "inet", "moat"]))?;
+                }
+                if !disabled {
+                    fs::write(format!("/proc/sys/net/ipv6/conf/{TAP}/disable_ipv6"), "0")?;
+                }
+                UdpSocket::bind("[::]:5300")
+            })
+            .expect("prepare the host's side");
+        listener
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .expect("set a timeout");
+        let sender = p
+            .guest
+            .enter(|| {
+                ip(&["addr", "add", "fd00::2/64", "dev", "eth0", "nodad"])?;
+                UdpSocket::bind("[::]:0")
+            })
+            .expect("prepare the guest");
+        let index = rustix::net::netdevice::name_to_index(&sender, "eth0").expect("eth0");
+        // To every node on the link.
+        let to = SocketAddrV6::new("ff02::1".parse().expect("an address"), 5300, 0, index);
+        let arrived = (0..10).any(|_| {
+            sender.send_to(b"hello", to).expect("send");
+            listener.recv(&mut [0; 16]).is_ok()
+        });
+        assert_eq!(arrived, want, "firewall: {firewall}, IPv6 disabled: {disabled}");
     }
-    panic!("the IPv6 packet was not counted");
 }
 
 #[test]

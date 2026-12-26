@@ -9,16 +9,9 @@
 
 use std::net::Ipv4Addr;
 
-use crate::firewall::{PREFIX_DENIED, PREFIX_SPOOFED};
+use moatvm_log::{Event, PacketReason as Reason};
 
-/// Why the firewall stopped a packet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Reason {
-    /// The guest may not go there, or has too many connections.
-    Denied,
-    /// The source address is not the guest's.
-    Spoofed,
-}
+use crate::firewall::{PREFIX_DENIED, PREFIX_SPOOFED};
 
 /// One packet the firewall stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -33,6 +26,18 @@ pub struct Denial {
     pub destination: Ipv4Addr,
     /// The destination port, for TCP and UDP.
     pub port: Option<u16>,
+}
+
+impl Denial {
+    /// What the session log says about it.
+    pub fn event(&self) -> Event<'static> {
+        Event::Packet {
+            reason: self.reason,
+            protocol: self.protocol,
+            destination: self.destination,
+            port: self.port,
+        }
+    }
 }
 
 const NLMSG_HEADER: usize = 16;

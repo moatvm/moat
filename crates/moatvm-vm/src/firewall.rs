@@ -5,6 +5,7 @@
     allow(dead_code, reason = "only the Linux backend has nftables")
 )]
 
+use moatvm_log::Event;
 use serde::Deserialize;
 
 use crate::config::{GUEST_MAC, TAP};
@@ -25,12 +26,11 @@ pub fn rules() -> String {
         r#"table inet moat {{
 	counter {PREFIX_DENIED} {{ }}
 	counter {PREFIX_SPOOFED} {{ }}
-	counter ipv6 {{ }}
 
 	chain check_source {{
 		type filter hook prerouting priority raw; policy accept;
 		iifname != "{TAP}" drop
-		meta nfproto ipv6 counter name ipv6 drop
+		meta nfproto ipv6 drop
 		ether saddr != {GUEST_MAC} goto drop_spoofed
 		ip saddr != {GUEST_ADDRESS} goto drop_spoofed
 	}}
@@ -86,11 +86,17 @@ pub struct Counters {
     pub denied: u64,
     /// Packets with a source address that is not the guest's.
     pub spoofed: u64,
-    /// IPv6 packets. Every kernel sends some by itself, so a few mean nothing.
-    pub ipv6: u64,
 }
 
 impl Counters {
+    /// What the session log says about them.
+    pub fn event(&self) -> Event<'static> {
+        Event::Firewall {
+            denied: self.denied,
+            spoofed: self.spoofed,
+        }
+    }
+
     /// Reads the output of `nft -j list counters`.
     pub fn parse(json: &[u8]) -> serde_json::Result<Self> {
         #[derive(Deserialize)]
@@ -112,7 +118,6 @@ impl Counters {
             match counter.name.as_str() {
                 PREFIX_DENIED => out.denied = counter.packets,
                 PREFIX_SPOOFED => out.spoofed = counter.packets,
-                "ipv6" => out.ipv6 = counter.packets,
                 _ => {}
             }
         }
@@ -129,12 +134,8 @@ mod tests {
         let json = br#"{"nftables": [
             {"metainfo": {"version": "1.0.9", "json_schema_version": 1}},
             {"counter": {"family": "inet", "name": "denied", "table": "moat", "handle": 3, "packets": 7, "bytes": 420}},
-            {"counter": {"family": "inet", "name": "ipv6", "table": "moat", "handle": 5, "packets": 2, "bytes": 96}}]}"#;
-        let want = Counters {
-            denied: 7,
-            spoofed: 0,
-            ipv6: 2,
-        };
+            {"counter": {"family": "inet", "name": "spoofed", "table": "moat", "handle": 5, "packets": 2, "bytes": 96}}]}"#;
+        let want = Counters { denied: 7, spoofed: 2 };
         assert_eq!(Counters::parse(json).expect("valid"), want);
         assert!(Counters::parse(b"").is_err());
     }

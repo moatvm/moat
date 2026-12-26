@@ -9,8 +9,10 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Only the events: writing them is up to the caller.
+moatvm-log.workspace = true
 # Firecracker's configuration and nft's output are JSON.
-serde = { version = "1.0", features = ["derive"] }
+serde.workspace = true
 serde_json = "1.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
