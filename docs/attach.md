@@ -5,7 +5,7 @@ shows it again, in the same terminal or in another one. Meanwhile the user can l
 the agent.
 
 ```bash
-moat ls                          # the user's sessions
+moat ls                          # the user's sessions, with --all also those that have ended
 moat attach [<session>]          # show the agent again
 moat exec [<session>] [-- <cmd>] # run a program next to the agent, or a shell
 moat pull [<session>]            # take over what the agent has committed so far
@@ -137,7 +137,8 @@ because they have not done anything.
   Ubuntu and Arch have it off; where it is on, a session ends with the login. It fetches the agent's work before.
 - **The menu can be imitated.** The agent draws the whole screen, so it can also draw this menu. It does not get the
   Moat key, though: if Ctrl-Q opens a menu, it is the real one, and only in that one an answer counts.
-- **`ls` shows sessions of the user only.** Each user has a state directory of their own.
+- **`ls` shows sessions of the user only,** also with [`--all`](log.md#moat-log). Each user has a state directory of
+  their own.
 
 ## How it is tested
 

@@ -13,6 +13,8 @@ name = "moat"
 path = "src/main.rs"
 
 [dependencies]
+# Reads the logs of sessions, for moat log.
+moatvm-log.workspace = true
 moatvm-policy.workspace = true
 moatvm-rootfs.workspace = true
 moatvm-session.workspace = true

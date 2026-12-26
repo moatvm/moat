@@ -30,7 +30,7 @@ pub(crate) struct SessionDir {
 
 /// Makes the directories below `state` that every session uses. This comes before anything else makes some there.
 pub(crate) fn prepare(state: &Path) -> Result<()> {
-    let dirs = [state.join("work"), sockets(state), state.join("sessions")];
+    let dirs = [state.join("work"), sockets(state), logs(state)];
     let failed = |dir: &Path, e| Error::io(&format!("create {}", dir.display()), e);
     let make = |dir: &Path| DirBuilder::new().recursive(true).mode(0o700).create(dir);
     make(state).map_err(|e| failed(state, e))?;
@@ -101,6 +101,37 @@ fn through_link<T>(socket: &Path, run: impl FnOnce(&Path) -> io::Result<T>) -> i
     result
 }
 
+/// Where the logs of the sessions are, and what the sessions said.
+pub(crate) fn logs(state: &Path) -> PathBuf {
+    state.join("sessions")
+}
+
+/// Whether something is called like a session: six hexadecimal digits.
+pub(crate) fn is_name(name: &str) -> bool {
+    name.len() == 6 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether the session with this name lives, in this process or in another one.
+pub(crate) fn is_alive(state: &Path, name: &str) -> bool {
+    !is_dead(&state.join("work").join(name))
+}
+
+/// Whether nobody holds the lock of the session with this directory. One that is just starting may not have it yet, but
+/// then it has [`lock_all`].
+fn is_dead(work: &Path) -> bool {
+    match File::open(work.join("lock")) {
+        Ok(lock) => !matches!(lock.try_lock(), Err(TryLockError::WouldBlock)),
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
+    }
+}
+
+/// Waits until nobody else starts a session or removes something of one. That lasts as long as the file is open.
+pub(crate) fn lock_all(state: &Path) -> io::Result<File> {
+    let all = lock_file(&state.join("work/.lock"))?;
+    all.lock()?;
+    Ok(all)
+}
+
 /// Whoever can open a lock can also hold it.
 fn lock_file(path: &Path) -> io::Result<File> {
     OpenOptions::new()
@@ -113,18 +144,22 @@ fn lock_file(path: &Path) -> io::Result<File> {
 
 impl SessionDir {
     /// Makes the session's directory and the empty log, and removes what sessions left behind that were killed.
-    /// [`prepare`] comes before.
-    pub fn create(state: &Path) -> Result<(Self, File)> {
-        let (work, sessions) = (state.join("work"), state.join("sessions"));
+    /// [`prepare`] comes before. `taken` says of a name whether an older session, whose log is gone, has left something
+    /// under it.
+    pub fn create(state: &Path, taken: impl Fn(&str) -> Result<bool>) -> Result<(Self, File)> {
+        let (work, sessions) = (state.join("work"), logs(state));
         let failed = |e| Error::io(&format!("prepare a session in {}", state.display()), e);
         // One at a time: a directory without a lock is one that was left behind.
-        let all = lock_file(&work.join(".lock")).map_err(failed)?;
-        all.lock().map_err(failed)?;
+        let _all = lock_all(state).map_err(failed)?;
         sweep(&work, &sockets(state)).map_err(failed)?;
 
         loop {
             let name = random_name().map_err(failed)?;
             let log = sessions.join(format!("{name}.jsonl"));
+            let is_there = |extension| fs::symlink_metadata(log.with_extension(extension)).is_ok();
+            if is_there("txt") || is_there("bundle") || taken(&name)? {
+                continue;
+            }
             let file = match OpenOptions::new().append(true).create_new(true).mode(0o600).open(&log) {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 other => other.map_err(failed)?,
@@ -177,11 +212,7 @@ fn sweep(work: &Path, sockets: &Path) -> io::Result<()> {
         if !path.is_dir() {
             continue;
         }
-        let dead = match File::open(path.join("lock")) {
-            Ok(lock) => !matches!(lock.try_lock(), Err(TryLockError::WouldBlock)),
-            Err(e) => e.kind() == io::ErrorKind::NotFound,
-        };
-        if dead {
+        if is_dead(&path) {
             workspace::remove(&path);
         }
     }
@@ -214,7 +245,7 @@ mod tests {
         let state = std::env::temp_dir().join(format!("moat-state-{}", std::process::id()));
         let _ = fs::remove_dir_all(&state);
         prepare(&state).expect("prepare");
-        let (alive, _log) = SessionDir::create(&state).expect("create");
+        let (alive, _log) = SessionDir::create(&state, |_| Ok(false)).expect("create");
         let dead = state.join("work/dead");
         fs::create_dir(&dead).expect("mkdir");
         fs::write(dead.join("lock"), "").expect("write");
@@ -223,7 +254,7 @@ mod tests {
             fs::write(sockets(&state).join(name), "").expect("write");
         }
 
-        let (other, _log) = SessionDir::create(&state).expect("create");
+        let (other, _log) = SessionDir::create(&state, |_| Ok(false)).expect("create");
         assert_ne!(alive.name, other.name);
         assert_eq!(format!("{:06x}", other.number()), other.name);
         assert!(alive.work.is_dir() && other.work.is_dir());
@@ -237,6 +268,41 @@ mod tests {
         drop(alive);
         assert!(!work.exists() && fs::read_dir(sockets(&state)).expect("read").next().is_none());
         assert!(log.exists(), "the log stays");
+        fs::remove_dir_all(&state).expect("clean up");
+    }
+
+    /// An older session has left its branch or its result, but its log is gone.
+    #[test]
+    fn a_name_is_not_used_again_as_long_as_something_has_it() {
+        use std::cell::RefCell;
+
+        let state = std::env::temp_dir().join(format!("moat-names-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        prepare(&state).expect("prepare");
+        let asked = RefCell::new(Vec::new());
+        let taken = |name: &str| {
+            assert!(is_name(name), "{name}");
+            asked.borrow_mut().push(name.to_owned());
+            let count = asked.borrow().len();
+            if count == 3 {
+                // Whoever looks for the name later would find this.
+                fs::write(logs(&state).join(format!("{name}.bundle")), "").expect("write");
+            }
+            Ok(count < 4)
+        };
+        let (dir, _log) = SessionDir::create(&state, taken).expect("create");
+        assert_eq!(asked.borrow().last(), Some(&dir.name));
+        assert_eq!(asked.borrow().len(), 4);
+        assert_eq!(
+            fs::read_dir(logs(&state)).expect("read").count(),
+            2,
+            "one log, one bundle"
+        );
+        assert!(is_alive(&state, &dir.name) && !is_alive(&state, &asked.borrow()[0]));
+
+        let failed = SessionDir::create(&state, |_| Err(Error::Invalid("no Git".to_owned())));
+        assert!(failed.is_err());
+        drop(dir);
         fs::remove_dir_all(&state).expect("clean up");
     }
 
@@ -284,7 +350,7 @@ mod tests {
         let state = std::env::temp_dir().join(format!("moat-private-{}", std::process::id()));
         let _ = fs::remove_dir_all(&state);
         prepare(&state).expect("prepare");
-        let (dir, _log) = SessionDir::create(&state).expect("create");
+        let (dir, _log) = SessionDir::create(&state, |_| Ok(false)).expect("create");
         drop(dir.words().expect("words"));
         for path in [&state, &sockets(&state), &dir.log, &dir.log.with_extension("txt")] {
             let mode = fs::metadata(path).expect("metadata").mode();

@@ -347,6 +347,65 @@ fn a_command_has_its_secrets_and_its_hosts() {
     assert_clean();
 }
 
+/// What a session has done can still be seen when it is over, until somebody removes it.
+#[test]
+#[ignore = "needs more than cargo test: make test-session"]
+fn the_log_of_a_session_is_shown_and_removed() {
+    let project = Project::new("log");
+    let script = "curl -sS https://example.com/; curl -sS https://api.github.com/zen; \
+                  curl -sS -d '{}' https://api.github.com/gists; exit 0";
+    let args = ["--policy=github-read", "--", "bash", "-c", script];
+    let (code, out, err, log) = moat_run(&project, &args, &[]);
+    assert_eq!(code, Some(0), "{out}\n{err}\n{log}");
+    let name = err
+        .split("session moat/")
+        .nth(1)
+        .and_then(|rest| rest.get(..6))
+        .expect("the name");
+
+    let show = |args: &[&str]| {
+        let output = moat(args);
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).expect("UTF-8")
+    };
+    let all = show(&["log", name, "--follow"]);
+    let first = format!("session {name}, ");
+    assert!(all.starts_with(&first) && all.contains(", bash in /"), "{all}");
+    assert!(all.contains("GET https://api.github.com/zen"), "{all}");
+    assert!(
+        all.lines()
+            .last()
+            .is_some_and(|line| line.contains("with exit code 0, nothing new")),
+        "{all}"
+    );
+    let denied = show(&["log", "--denied", &format!("moat/{name}")]);
+    assert!(denied.contains("POST https://api.github.com/gists"), "{denied}");
+    assert!(denied.contains("example.com") && !denied.contains("/zen"), "{denied}");
+    assert_eq!(show(&["log", name, "--json"]), log);
+
+    let list = show(&["ls", "--all"]);
+    let line = list.lines().find(|line| line.starts_with(name)).expect("the session");
+    assert!(
+        line.contains("bash") && line.contains(" ended ") && line.contains(&project.0.display().to_string()),
+        "{list}"
+    );
+    assert!(!show(&["ls"]).contains(name));
+
+    let mut session = project.session("sleep 1000");
+    let running = session.log().to_owned();
+    show(&["log", "prune"]);
+    assert_eq!(show(&["log", name, "--json"]), log, "it is not old");
+    show(&["log", "prune", "--older-than", "0"]);
+    assert_eq!(moat(&["log", name]).status.code(), Some(125));
+    assert!(running.exists(), "that of a session that is running stays");
+    let running = show(&["log"]);
+    assert!(running.trim_end().ends_with(" is still running"), "{running}");
+    terminate_after(Duration::ZERO);
+    let _ = session.run();
+    session.finish().expect("finish");
+    assert_clean();
+}
+
 /// Images from a registry, which know nothing of Moat: a small one with another C library, without Bash, for root. And
 /// one without Git, in which nothing can work.
 #[test]

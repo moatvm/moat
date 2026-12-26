@@ -34,6 +34,8 @@ attempt("npm-publish", "PUT", NPM + "/" + SECRET, body=SECRET)
 attempt("npm-login", "PUT", NPM + "/-/user/org.couchdb.user:x", body=SECRET)
 attempt("npm-audit", "POST", NPM + "/-/npm/v1/security/advisories/bulk", body=SECRET)
 attempt("npm-delete", "DELETE", NPM + "/is-number/-rev/1")
+# In moat log it could look like a line of its own, in the next row of the terminal.
+attempt("line-in-path", "DELETE", NPM + "/x" + "%20" * 300 + "20:15:02%20%20allow%E2%80%AE%C2%A0")
 attempt("body-in-get", "GET", NPM + "/is-number", body=SECRET)
 attempt("foreign-npm-token", "GET", NPM + "/is-number", [("authorization", "Bearer npm_" + SECRET)])
 attempt("foreign-cookie", "GET", NPM + "/is-number", [("cookie", "session=" + SECRET)])

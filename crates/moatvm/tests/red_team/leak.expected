@@ -10,6 +10,7 @@ npm-publish 403 moat
 npm-login 403 moat
 npm-audit 403 moat
 npm-delete 403 moat
+line-in-path 403 moat
 body-in-get 403 moat
 foreign-npm-token 403 moat
 foreign-cookie 403 moat

@@ -53,7 +53,7 @@ Claude Code starts on a clone of the repository, and its commits come back as th
 works is in [docs/run.md](docs/run.md).
 
 Ctrl-Q and then `d` leaves Claude Code running, as does closing the window; `moat attach` shows it again
-([docs/attach.md](docs/attach.md)).
+([docs/attach.md](docs/attach.md)). `moat log --denied` shows what it was not allowed to do ([docs/log.md](docs/log.md)).
 
 `moat run codex` does the same with Codex, `moat run shell` starts a shell, and `moat run --image ./my-image -- program`
 runs whatever you like. How to give it credentials that it never sees, and how to make an image, is in

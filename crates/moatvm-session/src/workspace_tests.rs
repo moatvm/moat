@@ -251,6 +251,22 @@ fn a_branch_that_cannot_move_forward_stays_and_another_one_is_made() {
     assert_eq!(import("echo d >file; git commit -qam end"), "moat/test-4");
 }
 
+/// A log that is gone makes the name of its session free again, but the branch can still be there. The next session would
+/// move it on if it starts from it, so it does not get the name.
+#[test]
+fn the_name_of_an_older_branch_is_not_free() {
+    let setup = Setup::new("reuse");
+    let taken = |name: &str| setup.repository.has_result_of(name).expect("Git");
+    setup.user("git branch moat/00000a private; git branch moat/00000b-2 private; git branch moat/00000cd private");
+    for (name, want) in [("00000a", true), ("00000b", true), ("00000c", false), ("00000d", false)] {
+        assert_eq!(taken(name), want, "{name}");
+    }
+    setup.user("git pack-refs --all");
+    assert!(taken("00000a") && taken("00000b") && !taken("00000c"));
+    fs::remove_dir_all(setup.dir.join("user/.git")).expect("remove");
+    setup.repository.has_result_of("00000c").expect_err("nobody knows");
+}
+
 #[test]
 fn a_session_goes_in_and_comes_back_as_a_branch() {
     for (name, init) in [

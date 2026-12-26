@@ -91,6 +91,23 @@ pub fn sessions(state: &Path) -> Vec<Running> {
 /// Finds a session by the start of its name, which may also be that of its branch. Without a name it is the only one that
 /// runs.
 pub fn find(state: &Path, name: Option<&str>) -> Result<Found> {
+    match choose(state, name, ".txt")? {
+        Choice::Running(session) => Ok(Found::Running(session)),
+        Choice::Ended(name, path) => {
+            let words = fs::read_to_string(&path).map_err(|e| Error::io(&path.display().to_string(), e))?;
+            Ok(Found::Ended { name, words })
+        }
+    }
+}
+
+/// A session that runs, or the name of one that has ended and a file of it.
+pub(crate) enum Choice {
+    Running(Running),
+    Ended(String, PathBuf),
+}
+
+/// As [`find`]. What is left of a session that has ended is a file in `sessions/` with the ending `extension`.
+pub(crate) fn choose(state: &Path, name: Option<&str>, extension: &str) -> Result<Choice> {
     let wanted = name.map(|name| name.strip_prefix("moat/").unwrap_or(name));
     let mut running = sessions(state);
     if let Some(wanted) = wanted {
@@ -98,34 +115,35 @@ pub fn find(state: &Path, name: Option<&str>) -> Result<Found> {
     }
     let several = |names: Vec<String>| Error::Session(format!("which session? There are {}", names.join(", ")));
     match (running.as_slice(), wanted) {
-        ([session], _) => return Ok(Found::Running(session.clone())),
-        ([], None) => return Err(Error::Session("no session is running".to_owned())),
+        ([session], _) => return Ok(Choice::Running(session.clone())),
+        ([], None) => {
+            return Err(Error::Session(
+                "no session is running. moat ls --all shows those that have ended".to_owned(),
+            ));
+        }
         ([], Some(_)) => {}
         _ => return Err(several(running.into_iter().map(|session| session.name).collect())),
     }
     let wanted = wanted.unwrap_or_default();
-    let mut ended: Vec<_> = files(state, &state.join("sessions"))
+    let mut ended: Vec<_> = files(state, &state::logs(state))
         .into_iter()
-        .filter_map(|(file, path)| Some((file.strip_suffix(".txt")?.to_owned(), path)))
+        .filter_map(|(file, path)| Some((file.strip_suffix(extension)?.to_owned(), path)))
         .filter(|(name, _)| !wanted.is_empty() && name.starts_with(wanted))
         .collect();
     match (ended.pop(), ended.as_slice()) {
-        (Some((name, path)), []) => {
-            let words = fs::read_to_string(&path).map_err(|e| Error::io(&path.display().to_string(), e))?;
-            Ok(Found::Ended { name, words })
-        }
+        (Some((name, path)), []) => Ok(Choice::Ended(name, path)),
         (Some((name, _)), more) => {
             let more = more.iter().map(|(name, _)| name.clone());
             Err(several(more.chain([name]).collect()))
         }
         (None, _) => Err(Error::Session(format!(
-            "there is no session {wanted}. moat ls shows those that run"
+            "there is no session {wanted}. moat ls --all shows those there are"
         ))),
     }
 }
 
 /// The files in a directory below `state`, and their names. None if somebody else could have put them there.
-fn files(state: &Path, dir: &Path) -> Vec<(String, PathBuf)> {
+pub(crate) fn files(state: &Path, dir: &Path) -> Vec<(String, PathBuf)> {
     if !state::is_ours(state) || !state::is_ours(dir) {
         return Vec::new();
     }

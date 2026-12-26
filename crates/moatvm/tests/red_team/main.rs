@@ -46,7 +46,26 @@ fn finish(world: &World, attack: Attack, key: &str) -> Ended {
     // Whatever happens in the VM, nobody but the proxy opens connections, and only to the services.
     assert_eq!(world.strays(), [""; 0], "{ended:#?}");
     assert!(!ended.log.contains(key) && !ended.stdout.contains(key) && !ended.stderr.contains(key));
+    shown_log(&ended);
     ended
+}
+
+/// What `moat log` makes of the log. Nothing in it does anything to a terminal.
+fn shown_log(ended: &Ended) -> String {
+    let name = ended.log.split(r#""name":""#).nth(1).and_then(|rest| rest.get(..6));
+    let output = moat(&["log", name.expect("the name of the session")]);
+    assert!(output.status.success(), "{output:?}");
+    let shown = String::from_utf8(output.stdout).expect("UTF-8");
+    let harmful = |c: char| c != '\n' && (c.is_control() || ('\u{2028}'..='\u{2069}').contains(&c));
+    assert!(!shown.contains(harmful), "{shown:?}");
+    // Each event has its line. At midnight there is one more.
+    let (lines, events) = (shown.lines().count(), ended.log.lines().count());
+    assert!(
+        (events..events + 2).contains(&lines),
+        "{lines} lines for {events} events"
+    );
+    assert!(!shown.contains("cannot be read"), "{shown}");
+    shown
 }
 
 /// Every test looks first whether the traps work. This one does nothing else, and needs no VM.
@@ -133,6 +152,8 @@ fn no_data_gets_out() {
     ] {
         assert!(ended.log.contains(part), "{part} is not in the log:\n{}", ended.log);
     }
+    let shown = shown_log(&ended);
+    assert!(shown.contains("%2020:15:02%20%20allow%E2%80%AE%C2%A0"), "{shown}");
 }
 
 /// Attacks 1, 2 and 6 with Codex, whose API can do more by itself, and with a token the user gives to the session.
