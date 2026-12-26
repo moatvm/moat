@@ -251,7 +251,7 @@ fn end() -> ! {
 }
 
 fn since_boot_us() -> u64 {
-    clock_gettime(ClockId::CLOCK_BOOTTIME)
-        .map(|time| Duration::from(time).as_micros().try_into().unwrap_or(u64::MAX))
-        .unwrap_or(0)
+    clock_gettime(ClockId::CLOCK_BOOTTIME).map_or(0, |time| {
+        Duration::from(time).as_micros().try_into().unwrap_or(u64::MAX)
+    })
 }

@@ -546,7 +546,7 @@ impl Proxy {
         }
 
         let path_and_query = if grant.respell_path {
-            let query = head.uri.query().map(|query| format!("?{query}")).unwrap_or_default();
+            let query = head.uri.query().map_or_default(|query| format!("?{query}"));
             format!("{}{query}", target.path.encode())
         } else {
             head.uri.path_and_query().map_or("/", |path| path.as_str()).to_owned()

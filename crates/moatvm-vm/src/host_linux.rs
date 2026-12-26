@@ -192,9 +192,9 @@ impl Host {
                 if slot::is_vm_user(owner(&path)?) {
                     lchown(&path, Some(0), Some(0)).context(|| format!("take {} back", path.display()))?;
                 }
-                readable(&path)?
+                readable(&path)?;
             } else {
-                give(&path, uid)?
+                give(&path, uid)?;
             }
         }
 

@@ -1,0 +1,6 @@
+# Tests may panic: the lints that keep panics out of what handles a guest's input (Cargo.toml) do not hold in them.
+# Clippy knows a test module by a #[cfg(test)] of its own; it does not look into #[cfg(all(test, ...))]. Files in tests/
+# have an #![allow(...)] at the top, because the functions beside their tests do not count as tests.
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-unwrap-in-tests = true

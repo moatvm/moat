@@ -1,6 +1,6 @@
 //! The part of Moat that needs root: makes one microVM for whoever is at the other end of a socket.
 //!
-//! [`serve`] is the privileged side, which the program `moat-vmd` runs, and [`client`] the side of the session. They
+//! `serve` is the privileged side, which the program `moat-vmd` runs, and [`client`] the side of the session. They
 //! exchange numbers and open files, nothing else. The design is in `docs/vmd.md`.
 
 #[cfg(target_os = "linux")]

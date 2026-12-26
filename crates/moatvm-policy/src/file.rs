@@ -18,7 +18,7 @@ pub enum Error {
     Both(Preset, Preset),
     /// A `host` that is neither a host name nor `*.` and a host name.
     Host(String),
-    /// A `methods` that is empty or holds something that is not in [`METHODS`].
+    /// A `methods` that is empty or holds something that is not in `METHODS`.
     Methods(String),
     /// A `path` that is not a path pattern.
     Path(String),

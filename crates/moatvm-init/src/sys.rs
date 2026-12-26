@@ -19,7 +19,7 @@ use crate::resolve::User;
 /// Collects one child that has ended, whichever it is. `None` if none has; an error if there are no children.
 ///
 /// nix's `waitpid` fails for a child killed by a real-time signal, and does not say which child it was.
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "neither std nor nix has a safe function for this")]
 pub fn wait_any() -> io::Result<Option<(i32, ExitStatus)>> {
     let mut status = 0;
     // SAFETY: waitpid writes one int through the pointer, which is valid for the call.
@@ -32,7 +32,7 @@ pub fn wait_any() -> io::Result<Option<(i32, ExitStatus)>> {
 }
 
 /// Sets the size of a terminal; the kernel tells the program with SIGWINCH.
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "neither std nor nix has a safe function for this")]
 pub fn set_window_size(terminal: impl AsFd, size: WinSize) -> io::Result<()> {
     let size = libc::winsize {
         ws_row: size.rows,
@@ -48,7 +48,7 @@ pub fn set_window_size(terminal: impl AsFd, size: WinSize) -> io::Result<()> {
 
 /// Makes `command` start in a session of its own, with `terminal` (a path) as its controlling terminal, and as `user`
 /// unless that is `None`.
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "neither std nor nix has a safe function for this")]
 pub fn new_session(command: &mut Command, terminal: Option<CString>, user: Option<&User>) {
     let ids = user.map(|user| {
         let groups: Vec<Gid> = user.groups.iter().copied().map(Gid::from_raw).collect();

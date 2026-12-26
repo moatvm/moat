@@ -4,6 +4,7 @@
 //! What it refuses before it does anything is tested without all of that, in `server.rs`. These tests know the messages
 //! from `docs/vmd.md` and send them on their own, because an attacker would.
 
+#![allow(clippy::expect_used, clippy::panic, reason = "a test fails by panicking")]
 #![cfg(target_os = "linux")]
 
 use std::fs::{self, File};

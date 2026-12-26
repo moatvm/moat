@@ -1,6 +1,7 @@
 //! `moat-init` as PID 1 in a Firecracker microVM. Needs KVM; run it with `make test-init-vm`, which says what else.
 //!
 //! The VM here has neither a jail nor a firewall. It is there to test the init, not the isolation.
+#![allow(clippy::expect_used, clippy::panic, reason = "a test fails by panicking")]
 #![cfg(target_os = "linux")]
 
 use std::env;

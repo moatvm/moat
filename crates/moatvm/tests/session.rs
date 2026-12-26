@@ -4,6 +4,7 @@
 //!
 //! No test needs an API key. The APIs refuse the made-up ones, which shows that the request got there.
 
+#![allow(clippy::expect_used, clippy::panic, reason = "a test fails by panicking")]
 #![cfg(target_os = "linux")]
 
 mod common;

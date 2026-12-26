@@ -282,7 +282,8 @@ mod tests {
 
 /// The whole way of keys and output, with a terminal at both ends. The program that has it is this one, started again,
 /// because the code works on the standard streams of its process.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
+#[cfg(target_os = "linux")]
 mod pty_tests {
     use rustix::process::{getegid, geteuid};
 
