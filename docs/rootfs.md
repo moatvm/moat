@@ -24,8 +24,8 @@ Private registries are not supported yet: that needs credentials, and those need
 
 ## From image to file system
 
-1. **Resolve** the reference to the digest of an image manifest for `linux/amd64`. With a digest in the reference and
-   the image in the cache, no request is made.
+1. **Resolve** the reference to the digest of an image manifest for Linux and the processor of this machine (`amd64`
+   or `arm64`). With a digest in the reference and the image in the cache, no request is made.
 2. **Download** the configuration and the layers to a temporary directory. Every blob is checked against its digest
    and its size before anything reads it.
 3. **Flatten** the layers in memory, headers only: later layers replace earlier ones, `.wh.` entries delete, and
@@ -84,22 +84,22 @@ kernel. What comes out of a VM comes out over vsock.
 
 ## Requirements
 
-Linux, and the `mke2fs` that Moat brings along. While an image is converted, the store's directory needs room for its
-compressed layers and for the file system.
+Linux or macOS, and the `mke2fs` that Moat brings along. While an image is converted, the store's directory needs room
+for its compressed layers and for the file system.
 
 **Why an mke2fs of our own:** reading an archive needs e2fsprogs 1.47.1 with libarchive, and files over 2 GiB need
 1.47.4. Many distributions have an older one. `make mke2fs` builds e2fsprogs and libarchive from source, both pinned
-with checksums in [deploy/versions.env](../deploy/versions.env). It needs a C compiler and Git, takes about a minute, and
-keeps the result in `~/.cache/moat/artifacts`. `make dist` puts it next to Firecracker. It has built-in settings and does
-not read the host's `/etc/mke2fs.conf`, so every host makes the same file systems.
+with checksums in [deploy/versions.env](../deploy/versions.env). It needs a C compiler and Git, takes about a minute,
+and keeps the result in `~/.cache/moat/artifacts`. `make dist` puts it next to Firecracker. It has built-in settings
+and does not read the host's `/etc/mke2fs.conf`, so every host makes the same file systems.
 
-It gets [one patch](../deploy/mke2fs-symlink.patch): a symlink whose target has 1024, 2048 or 3072 bytes made it write
-one byte past a buffer.
+It gets [one patch](../deploy/mke2fs.patch) for two mistakes: a symlink whose target has 1024, 2048 or 3072 bytes made
+it write one byte past a buffer, and on macOS a path of 1024 bytes or more made it crash.
 
 mke2fs is under the GPL. Whoever passes on a build of Moat has to offer its source too, as for the guest kernel.
 
 ## How it is tested
 
 `make test` builds mke2fs and converts small images as a normal user: layers over layers, long and odd names, device
-nodes, capabilities, changed blobs. `debugfs` and `e2fsck` of the system (e2fsprogs) look at the results. The archive is
-also read again by our own reader, on every system.
+nodes, capabilities, changed blobs. `debugfs` and `e2fsck`, built together with mke2fs, look at the results. The
+archive is also read again by our own reader, on every system.

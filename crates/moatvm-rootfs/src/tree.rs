@@ -474,10 +474,6 @@ pub mod tests {
     use crate::archive::tests::{pax, raw};
 
     /// One entry of a layer in a test.
-    #[cfg_attr(
-        not(target_os = "linux"),
-        allow(dead_code, reason = "used by the tests of the store")
-    )]
     pub enum Entry<'a> {
         Dir(&'a str, u32),
         File(&'a str, &'a str),

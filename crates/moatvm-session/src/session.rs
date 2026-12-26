@@ -18,25 +18,23 @@ use moatvm_proto::{Exec, Exit, PORT};
 use moatvm_proxy::{Proxy, Questions};
 use moatvm_rootfs::{Reference, Store, StoreConfig};
 use moatvm_vm::{Denials, HOST_ADDRESS};
-use moatvm_vmd::client::{self as vmd, NewVm, Size, Vm};
 use rustix::process::{Resource, getrlimit, setrlimit};
 use tokio::net::unix::pipe;
 use tokio::runtime::Runtime;
 
 use crate::agent::Agent;
+#[cfg(target_os = "macos")]
+use crate::pulse::{self, Pulse};
 use crate::server::{About, Server};
 use crate::signals::Signals;
 use crate::state::{self, SessionDir};
+use crate::timezone::{self, TimeZone};
+use crate::vm::{NewVm, Source, Vm};
 use crate::workspace::{self, GUEST_DIR, Imported, Repository};
 use crate::{Error, Result, terminal, user};
 
 /// The log takes this much. After that the session lets nothing through any more.
 const MAX_LOG: u64 = 1 << 30;
-/// What a VM gets.
-const SIZE: Size = Size {
-    vcpus: 2,
-    memory_mib: 4096,
-};
 /// How long the guest may take to boot.
 const BOOT: Duration = Duration::from_secs(30);
 /// How often the user's terminal is told that the open questions have changed. The guest decides how often they do.
@@ -84,12 +82,16 @@ const CA_VARIABLES: [&str; 8] = [
 /// What sessions need of this machine.
 #[derive(Clone, Debug)]
 pub struct Machine {
-    /// Moat's own directory in the user's home: images, results on their way and logs.
+    /// Moat's own directory in the user's home: images, results on their way and logs, and on macOS the disks of VMs.
     pub state: PathBuf,
-    /// The directory with `mke2fs` and `moat-init`.
+    /// The directory with `mke2fs`, `moat-init` and on macOS `vmlinux`.
     pub parts: PathBuf,
     /// Where `moat-vmd` listens, which makes the VMs.
+    #[cfg(not(target_os = "macos"))]
     pub service: PathBuf,
+    /// The program `moat`, which is started again for the network of the VM.
+    #[cfg(target_os = "macos")]
+    pub program: PathBuf,
 }
 
 /// One session.
@@ -132,6 +134,8 @@ impl Drop for Door {
 /// A running VM with everything the agent needs. The fields are dropped from top to bottom: first the VM ends, then
 /// what it could reach.
 pub struct Session {
+    #[cfg(target_os = "macos")]
+    pulse: Option<Pulse>,
     server: Door,
     guest: Arc<Guest<Dialer>>,
     vm: Arc<Vm>,
@@ -157,8 +161,8 @@ impl Session {
             repository,
         } = spec;
         // Before anything that takes time.
-        vmd::check(&machine.service)?;
         state::prepare(&machine.state)?;
+        let source = Source::open(machine, progress)?;
         let part = |name: &str| machine.parts.join(name);
         raise_open_files();
 
@@ -205,7 +209,9 @@ impl Session {
             sockets,
             denials,
             notice,
-        } = vmd::prepare(&machine.service, SIZE, dir.number(), &image.open()?)?;
+        } = source.prepare(dir.number(), &image.open()?, &|files| {
+            signals.also_remove(files.to_owned());
+        })?;
         // Everything the guest can reach is there before the guest is.
         let policy = Arc::new(policy);
         // Somebody can only be asked where Moat has a menu.
@@ -221,14 +227,21 @@ impl Session {
         let proxy = Proxy::new(Arc::clone(&policy), Arc::clone(&log), agent.secrets, questions)?;
         let ca = proxy.ca_pem().to_owned();
         let resolver = Resolver::new(policy, Arc::clone(&log), HOST_ADDRESS);
-        // They return only if a socket cannot be used. Then the guest reaches nothing, which is the safe way to fail.
-        runtime.spawn(proxy.serve(vec![sockets.http, sockets.https, sockets.proxy]));
-        runtime.spawn(resolver.serve(sockets.dns_udp, sockets.dns_tcp));
+        {
+            let _entered = runtime.enter();
+            let failed = |e| Error::io("serve the VM", e);
+            let services = sockets.into_services().map_err(failed)?;
+            runtime.spawn(proxy.serve(services.web));
+            runtime.spawn(resolver.serve(services.dns_udp, services.dns_tcp));
+        }
         let denials = DenialLog::start(denials, Arc::clone(&log));
 
         let vm = Arc::new(vm.boot()?);
         let guest = Arc::new(Guest::new(Dialer(Arc::clone(&vm))));
-        let session = Self {
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut, reason = "the pulse comes later"))]
+        let mut session = Self {
+            #[cfg(target_os = "macos")]
+            pulse: None,
             exec: Exec {
                 args: agent.command,
                 env: environment(&image.config.env, agent.env),
@@ -247,14 +260,35 @@ impl Session {
             repository,
             exit: None,
         };
-        session.runtime.spawn(follow(notice, Arc::clone(server)));
+        if let Some(notice) = notice {
+            session.runtime.spawn(follow(notice, Arc::clone(server)));
+        }
         let failed = |e| Error::Guest(format!("start the VM: {e}"));
-        session.guest.wait_ready(BOOT).map_err(failed)?;
+        #[cfg_attr(not(target_os = "macos"), allow(unused_variables, reason = "for the pulse"))]
+        let boot = session.guest.wait_ready(BOOT).map_err(failed)?;
+        #[cfg(target_os = "macos")]
+        {
+            let (vm, server) = (Arc::clone(&session.vm), Arc::clone(server));
+            let restarted = move || {
+                server.say("the VM has restarted by itself, so the agent is gone. The session ends");
+                let _ = vm.stop();
+            };
+            session.pulse = Some(Pulse::start(Arc::clone(&session.guest), boot, pulse::EVERY, restarted));
+        }
         for file in [CA_FILE, OWN_CA_FILE] {
             session
                 .guest
                 .put_file(file, 0o644, "0:0", ca.as_bytes(), BOOT)
                 .map_err(failed)?;
+        }
+        // An image that has a time zone of its own keeps it.
+        if let Some(zone) = TimeZone::of_user().filter(|_| !session.exec.env.contains_key("TZ")) {
+            let file = format!("{}/{}", timezone::DIRECTORY, zone.name);
+            // In an image where this does not work, the agent has UTC.
+            let put = session.guest.put_file(&file, 0o644, "0:0", &*zone.rules, BOOT);
+            if put.is_ok() {
+                session.exec.env.insert("TZ".to_owned(), zone.name);
+            }
         }
         let root = Exec {
             env: session.exec.env.clone(),
@@ -315,6 +349,8 @@ impl Session {
     /// Fetches the agent's work, ends the VM and takes the work over as a branch.
     pub fn finish(self) -> Result<Outcome> {
         let Self {
+            #[cfg(target_os = "macos")]
+            pulse,
             guest,
             vm,
             denials,
@@ -329,6 +365,8 @@ impl Session {
             exit,
         } = self;
         signals.unwatch();
+        #[cfg(target_os = "macos")]
+        drop(pulse);
         drop(server);
         let branch = format!("moat/{}", dir.name);
 
@@ -517,6 +555,15 @@ mod tests {
             assert_eq!(env[name], value);
         }
         assert!(!env.contains_key("broken"));
+    }
+
+    /// Every connection of the guest takes two, and macOS starts programs with 256.
+    #[test]
+    fn many_files_can_be_open() {
+        raise_open_files();
+        let limit = getrlimit(Resource::Nofile);
+        let wanted = limit.maximum.map_or(OPEN_FILES, |maximum| maximum.min(OPEN_FILES));
+        assert!(limit.current.is_none_or(|current| current >= wanted), "{limit:?}");
     }
 
     /// Every Java gets the certificate, and one that refuses it does not keep the others from it.

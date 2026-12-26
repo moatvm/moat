@@ -1,11 +1,11 @@
 //! Whole sessions: a real microVM, Moat's images, and the real npm, GitHub, Anthropic and OpenAI APIs at the other end of
-//! the proxy. They need KVM, the internet, `make dist` and the installed `moat-vmd`, and run as a user without
-//! root: `make test-session`.
+//! the proxy. They need the internet and `make dist`, and on Linux KVM and the installed `moat-vmd`, and run as a user
+//! without root: `make test-session`.
 //!
 //! No test needs an API key. The APIs refuse the made-up ones, which shows that the request got there.
 
 #![allow(clippy::expect_used, clippy::panic, reason = "a test fails by panicking")]
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 mod common;
 
@@ -21,7 +21,7 @@ use moatvm_policy::{Mode, Preset};
 use moatvm_session::agent::{self, Access, Agent, Provider};
 use moatvm_session::{Outcome, Repository, Server, Session, Spec, User};
 
-use common::{Project, Terminal, assert_clean, assert_hidden, command, from_env, machine, moat, vms};
+use common::{Project, Terminal, assert_clean, assert_hidden, command, from_env, machine, moat};
 
 /// It looks like a key, but Anthropic does not know it.
 const KEY: &str = "sk-ant-api03-this-is-not-a-real-key";
@@ -59,6 +59,7 @@ impl Project {
 }
 
 /// Runs a program as root, as the administrator would.
+#[cfg(target_os = "linux")]
 fn as_root(program: &str, args: &[&str]) -> Output {
     let sudo = std::env::var("MOAT_AS_ROOT").expect("MOAT_AS_ROOT is set by make test-session");
     let mut words = sudo.split_whitespace().chain([program]);
@@ -77,7 +78,7 @@ fn terminate_after(pause: Duration) -> JoinHandle<Instant> {
 }
 
 #[test]
-#[ignore = "needs KVM, make dist and make install: make test-session"]
+#[ignore = "needs more than cargo test: make test-session"]
 fn an_agent_reaches_what_the_policy_allows_and_nothing_else() {
     let project = Project::new("network");
     // Every line of `results` is a name and what came out. A denial of the proxy has the header x-moat.
@@ -187,7 +188,7 @@ exit 7
 }
 
 #[test]
-#[ignore = "needs KVM, make dist and make install: make test-session"]
+#[ignore = "needs more than cargo test: make test-session"]
 fn work_comes_back_after_sigterm_and_what_runs_on_is_stopped() {
     let project = Project::new("sigterm");
     // A process that goes on changing the files, and an agent that has to be asked to stop.
@@ -207,7 +208,7 @@ fn work_comes_back_after_sigterm_and_what_runs_on_is_stopped() {
 
 /// The end of the work needs some space on the disk, which the agent must not have been able to use up.
 #[test]
-#[ignore = "needs KVM, make dist and make install: make test-session"]
+#[ignore = "needs more than cargo test: make test-session"]
 fn work_comes_back_from_a_full_disk() {
     let project = Project::new("disk");
     // Without writing gigabytes: the space is only taken. What is left after that is small enough to be written.
@@ -227,7 +228,7 @@ fn work_comes_back_from_a_full_disk() {
 
 /// The agent may run as long as it likes. But when it is told to end, it does, whatever it has done to the VM.
 #[test]
-#[ignore = "needs KVM, make dist and make install: make test-session"]
+#[ignore = "needs more than cargo test: make test-session"]
 fn a_fork_bomb_and_full_memory_do_not_hold_up_the_end() {
     let project = Project::new("bomb");
     let mut session = project.session(
@@ -252,7 +253,7 @@ fn a_fork_bomb_and_full_memory_do_not_hold_up_the_end() {
 
 /// The real Claude Code starts, finds the API through the proxy, and says that the key is wrong.
 #[test]
-#[ignore = "needs KVM, make dist and make install: make test-session"]
+#[ignore = "needs more than cargo test: make test-session"]
 fn claude_code_reaches_the_api() {
     let project = Project::new("claude");
     let output = Command::new(from_env("MOAT"))
@@ -299,7 +300,7 @@ fn moat_run(project: &Project, args: &[&str], env: &[(&str, &str)]) -> (Option<i
 
 /// The same for the real Codex. It asks for nothing that the policy denies, so its settings are right.
 #[test]
-#[ignore = "needs KVM, make dist and make install: make test-session"]
+#[ignore = "needs more than cargo test: make test-session"]
 fn codex_reaches_the_api() {
     let project = Project::new("codex");
     let key = "sk-proj-this-is-not-a-real-key";
@@ -318,7 +319,7 @@ fn codex_reaches_the_api() {
 
 /// Any program can be the agent, with the user's secrets, and the policy still says what it may do with them.
 #[test]
-#[ignore = "needs KVM, make dist and make install: make test-session"]
+#[ignore = "needs more than cargo test: make test-session"]
 fn a_command_has_its_secrets_and_its_hosts() {
     let project = Project::new("command");
     let script = r#"echo "$TOKEN"; code() { curl -sS -o /dev/null -w '%{http_code}\n' "$@" 2>/dev/null; }
@@ -349,7 +350,7 @@ fn a_command_has_its_secrets_and_its_hosts() {
 /// Images from a registry, which know nothing of Moat: a small one with another C library, without Bash, for root. And
 /// one without Git, in which nothing can work.
 #[test]
-#[ignore = "needs KVM, make dist and make install: make test-session"]
+#[ignore = "needs more than cargo test: make test-session"]
 fn a_shell_in_an_image_from_a_registry() {
     let project = Project::new("image");
     let shell = |image: &str| {
@@ -368,12 +369,14 @@ fn a_shell_in_an_image_from_a_registry() {
 
 /// Claude Code goes on when the terminal it was started in is closed.
 #[test]
-#[ignore = "needs KVM, make dist and make install: make test-session"]
+#[ignore = "needs more than cargo test: make test-session"]
 fn claude_code_is_left_and_shown_again() {
     let project = Project::new("detach");
     let mut run = Command::new(from_env("MOAT"));
     run.args(["run", "claude"]).current_dir(&project.0);
     run.env("ANTHROPIC_API_KEY", KEY).env("TERM", "xterm-256color");
+    // One that no machine of ours has.
+    run.env("TZ", "Australia/Eucla");
     let mut first = Terminal::new(30, 100, run);
     // The end of the line below its input.
     first.wait_for("for shortcuts");
@@ -403,8 +406,20 @@ fn claude_code_is_left_and_shown_again() {
     assert!(text(&pulled).contains("not committed yet"), "{pulled:?}");
     let branch = project.sh("git for-each-ref --format='%(refname:short)' refs/heads/moat");
     assert_eq!(project.sh(&format!("git show {branch}:new")), "hello");
+    // The agent has the user's time zone, whether a program takes it from the system or, as Node, has its own.
+    let script = "date +%z; node -p 'Intl.DateTimeFormat().resolvedOptions().timeZone'";
+    let zone = moat(&["exec", "--", "sh", "-c", script]);
+    assert_eq!(text(&zone).trim(), "+0845\nAustralia/Eucla", "{zone:?}");
+    assert!(
+        project
+            .sh(&format!("git log -1 --format=%ai {branch}"))
+            .ends_with("+0845")
+    );
     assert_eq!(moat(&["attach"]).status.code(), Some(125), "without a terminal");
-    // With sudo it is still the user who does it.
+    // With sudo it is still the user who does it. On macOS `moat` refuses that.
+    #[cfg(target_os = "macos")]
+    let again = moat(&["pull"]);
+    #[cfg(target_os = "linux")]
     let again = as_root(&from_env("MOAT").display().to_string(), &["pull"]);
     assert!(
         again.status.success() && text(&again).contains("as before"),
@@ -446,61 +461,68 @@ fn claude_code_is_left_and_shown_again() {
     assert_clean();
 }
 
-/// What an agent does to say that it runs.
-const RUNS: &str = "(exec 3<>/dev/tcp/192.0.2.1/7777) 2>/dev/null";
+/// What `moat-vmd` does to a session, which there is only on Linux.
+#[cfg(target_os = "linux")]
+mod service {
+    use super::*;
+    use common::vms;
 
-/// Does something to the service when the agent has said that it [`RUNS`]. Returns how long that took.
-fn when_it_runs(log: &Path, command: &'static [&'static str]) -> JoinHandle<Duration> {
-    let log = log.to_owned();
-    std::thread::spawn(move || {
-        while !fs::read_to_string(&log).expect("the log").contains(r#""port":7777"#) {
-            std::thread::sleep(Duration::from_millis(100));
-        }
+    /// What an agent does to say that it runs.
+    const RUNS: &str = "(exec 3<>/dev/tcp/192.0.2.1/7777) 2>/dev/null";
+
+    /// Does something to the service when the agent has said that it [`RUNS`]. Returns how long that took.
+    fn when_it_runs(log: &Path, command: &'static [&'static str]) -> JoinHandle<Duration> {
+        let log = log.to_owned();
+        std::thread::spawn(move || {
+            while !fs::read_to_string(&log).expect("the log").contains(r#""port":7777"#) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let start = Instant::now();
+            let done = as_root("systemctl", command);
+            assert!(done.status.success(), "{done:?}");
+            start.elapsed()
+        })
+    }
+
+    /// The machine shuts down, or somebody stops the service: the agent's work is still fetched.
+    #[test]
+    #[ignore = "needs more than cargo test: make test-session"]
+    fn work_comes_back_when_the_service_is_stopped() {
+        let project = Project::new("stopped");
+        let mut session = project.session(&format!(
+            "trap 'echo asked >asked; exit 5' TERM; echo one >work; git add work; git commit -qm one; echo two >work
+            {RUNS}; while :; do sleep 0.1; done",
+        ));
+        let stopped = when_it_runs(session.log(), &["stop", "moat-vmd@*.service"]);
+        let exit = session.run().expect("run");
+        let outcome = session.finish().expect("finish");
+        let took = stopped.join().expect("systemctl");
+        assert!(took < Duration::from_secs(40), "{took:?}");
+        assert_eq!(exit.code, 5);
+        assert_eq!(project.show(&outcome, "work"), "two");
+        assert_eq!(project.show(&outcome, "asked"), "asked");
+        assert_clean();
+    }
+
+    /// Without the service the VM ends, and so does the session. The next one finds nothing in its way.
+    #[test]
+    #[ignore = "needs more than cargo test: make test-session"]
+    fn a_killed_service_ends_the_session() {
+        let project = Project::new("killed");
+        let mut session = project.session(&format!("{RUNS}; sleep 1000"));
+        let before = vms();
+        assert_eq!(before.len(), 2, "a namespace and a cgroup: {before:?}");
         let start = Instant::now();
-        let done = as_root("systemctl", command);
-        assert!(done.status.success(), "{done:?}");
-        start.elapsed()
-    })
-}
+        let killed = when_it_runs(session.log(), &["kill", "--signal=KILL", "moat-vmd@*.service"]);
+        session.run().expect_err("the VM is gone");
+        session.finish().expect_err("and the work with it");
+        killed.join().expect("systemctl");
+        assert!(start.elapsed() < MINUTE, "{:?}", start.elapsed());
 
-/// The machine shuts down, or somebody stops the service: the agent's work is still fetched.
-#[test]
-#[ignore = "needs KVM, make dist and make install: make test-session"]
-fn work_comes_back_when_the_service_is_stopped() {
-    let project = Project::new("stopped");
-    let mut session = project.session(&format!(
-        "trap 'echo asked >asked; exit 5' TERM; echo one >work; git add work; git commit -qm one; echo two >work
-        {RUNS}; while :; do sleep 0.1; done",
-    ));
-    let stopped = when_it_runs(session.log(), &["stop", "moat-vmd@*.service"]);
-    let exit = session.run().expect("run");
-    let outcome = session.finish().expect("finish");
-    let took = stopped.join().expect("systemctl");
-    assert!(took < Duration::from_secs(40), "{took:?}");
-    assert_eq!(exit.code, 5);
-    assert_eq!(project.show(&outcome, "work"), "two");
-    assert_eq!(project.show(&outcome, "asked"), "asked");
-    assert_clean();
-}
-
-/// Without the service the VM ends, and so does the session. The next one finds nothing in its way.
-#[test]
-#[ignore = "needs KVM, make dist and make install: make test-session"]
-fn a_killed_service_ends_the_session() {
-    let project = Project::new("killed");
-    let mut session = project.session(&format!("{RUNS}; sleep 1000"));
-    let before = vms();
-    assert_eq!(before.len(), 2, "a namespace and a cgroup: {before:?}");
-    let start = Instant::now();
-    let killed = when_it_runs(session.log(), &["kill", "--signal=KILL", "moat-vmd@*.service"]);
-    session.run().expect_err("the VM is gone");
-    session.finish().expect_err("and the work with it");
-    killed.join().expect("systemctl");
-    assert!(start.elapsed() < MINUTE, "{:?}", start.elapsed());
-
-    let mut session = project.session("echo again >again");
-    session.run().expect("run");
-    let outcome = session.finish().expect("finish");
-    assert_eq!(project.show(&outcome, "again"), "again");
-    assert_clean();
+        let mut session = project.session("echo again >again");
+        session.run().expect("run");
+        let outcome = session.finish().expect("finish");
+        assert_eq!(project.show(&outcome, "again"), "again");
+        assert_clean();
+    }
 }

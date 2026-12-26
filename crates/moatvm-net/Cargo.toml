@@ -1,0 +1,20 @@
+[package]
+name = "moatvm-net"
+description = "How Moat's proxy and resolver get what the guest sends"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Only the events: writing them is up to the caller.
+moatvm-log.workspace = true
+tokio = { workspace = true, features = ["net"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "rt"] }
+
+[lints]
+workspace = true

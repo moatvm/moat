@@ -39,7 +39,7 @@ pub(crate) type Goodbye = Box<dyn Fn(u8) + Send + Sync>;
 struct Shared {
     phase: Mutex<Phase>,
     /// What has to be removed if this process ends at once. The VM's watchdog takes care of the rest.
-    cleanup: Vec<PathBuf>,
+    cleanup: Mutex<Vec<PathBuf>>,
     /// Called before that, with the exit code or [`GIVEN_UP`].
     goodbye: Option<Goodbye>,
     /// [`GRACE`] and [`LAST_GRACE`], except in tests.
@@ -92,7 +92,7 @@ impl Signals {
         );
         let shared = Arc::new(Shared {
             phase: Mutex::new(Phase::Starting),
-            cleanup: cleanup.iter().map(|&path| path.to_owned()).collect(),
+            cleanup: Mutex::new(cleanup.iter().map(|&path| path.to_owned()).collect()),
             goodbye,
             graces,
             gave_up: AtomicBool::new(false),
@@ -107,6 +107,16 @@ impl Signals {
             stop: Some(stop),
             thread: Some(thread),
         })
+    }
+
+    /// Something else has to be removed if a signal ends this process at once. Does not return if one does that already.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(dead_code, reason = "on Linux moat-vmd removes the VM's files")
+    )]
+    pub fn also_remove(&self, path: PathBuf) {
+        let mut cleanup = self.shared.cleanup.lock().unwrap_or_else(PoisonError::into_inner);
+        cleanup.push(path);
     }
 
     /// From now on the signals are for this program in the guest. `connection` is the one it runs on.
@@ -153,10 +163,16 @@ fn ignored(number: u32) -> bool {
         .is_some_and(|mask| mask & (1 << (number - 1)) != 0)
 }
 
-/// There are no sessions on other systems so far.
+/// macOS tells only the process itself, through a call that is not safe. But a shell cannot catch a signal that was
+/// ignored when it started, and it starts with what we ignore. So one of them says whether it has survived the signal.
 #[cfg(not(target_os = "linux"))]
-fn ignored(_: u32) -> bool {
-    false
+fn ignored(number: u32) -> bool {
+    let script = r#"trap exit "$1"; kill -s "$1" $$; echo ignored"#;
+    let output = std::process::Command::new("/bin/sh")
+        .args(["-c", script, "moat", &number.to_string()])
+        .stderr(std::process::Stdio::null())
+        .output();
+    output.is_ok_and(|output| output.stdout.starts_with(b"ignored"))
 }
 
 impl Drop for Signals {
@@ -230,8 +246,16 @@ impl Shared {
         };
         let given_up = matches!(*phase, Phase::Finishing { .. });
         user::stop_programs();
-        for path in &self.cleanup {
-            workspace::remove(path);
+        // Kept until the end, so that nothing is added that nobody would remove.
+        let cleanup = self.cleanup.lock().unwrap_or_else(PoisonError::into_inner);
+        for path in &*cleanup {
+            // Another thread may be putting files into a directory. Under another name it does not find it any more.
+            let gone = path.with_extension("gone");
+            workspace::remove(if std::fs::rename(path, &gone).is_ok() {
+                &gone
+            } else {
+                path
+            });
         }
         let code = 128 + number;
         if let Some(goodbye) = &self.goodbye {
@@ -264,8 +288,19 @@ mod tests {
         if phase == "finishing" {
             signals.unwatch();
         }
+        // As the directory of a VM that is just being made.
+        let dir = directory(std::process::id());
+        std::fs::create_dir(&dir).expect("create");
+        signals.also_remove(dir.clone());
         println!("\nready");
-        std::thread::sleep(Duration::from_secs(60));
+        for number in 0..60_000 {
+            let _ = std::fs::write(dir.join(number.to_string()), "");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn directory(process: u32) -> PathBuf {
+        std::env::temp_dir().join(format!("moat-signals-{process}"))
     }
 
     #[test]
@@ -302,6 +337,11 @@ mod tests {
             let status = process.wait().expect("wait");
             assert_eq!((status.code(), status.signal()), (Some(code), None), "{phase}");
             assert!(rest.contains(told), "{phase}: {rest}");
+            let dir = directory(process.id());
+            assert!(
+                !dir.exists() && !dir.with_extension("gone").exists(),
+                "{phase}: {dir:?} is left"
+            );
         }
     }
 }

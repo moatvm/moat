@@ -2,8 +2,8 @@
 
 Moat runs coding agents (Claude Code, Codex or your own) in a microVM with egress and ingress you control.
 
-> **Status: early development.** On Linux, `moat run` runs Claude Code, Codex, a shell or a program of yours in a
-> microVM. There is no release. The rest follows in the [phases](docs/concept.md#phases) of the concept.
+> **Status: early development.** `moat run` runs Claude Code, Codex, a shell or a program of yours in a microVM, on Linux
+> and on macOS. There is no release. The rest follows in the [phases](docs/concept.md#phases) of the concept.
 
 ## The idea
 
@@ -44,6 +44,10 @@ moat run claude --policy npm,github-read
 
 `moat` itself needs no root. Only the VM does, so a small service makes it, and nothing else:
 [docs/vmd.md](docs/vmd.md).
+
+On a Mac with Apple silicon and macOS 26 or newer nothing needs root, so there is no service and nothing to install:
+after `make dist`, `target/dist/bin/moat` works as it is. That needs the Xcode Command Line Tools and Docker or Podman
+([docs/vm-macos.md](docs/vm-macos.md)).
 
 Claude Code starts on a clone of the repository, and its commits come back as the branch `moat/<session>`. How that
 works is in [docs/run.md](docs/run.md).

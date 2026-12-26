@@ -167,6 +167,8 @@ fn proxy(server: &Arc<Server>, runtime: &tokio::runtime::Runtime, state: &Path) 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     listener.set_nonblocking(true).expect("non-blocking");
     let port = listener.local_addr().expect("address").port();
+    let _entered = runtime.enter();
+    let listener = tokio::net::TcpListener::from_std(listener).expect("a listener");
     runtime.spawn(proxy.serve(vec![listener]));
     port.to_string()
 }
@@ -432,11 +434,11 @@ fn only_the_user_gets_in_and_nonsense_does_no_harm() {
         frame::write(&mut out, Kind::Request, json.as_bytes()).expect("write");
         out
     };
-    let info = raw(r#"{"version":2,"op":"info"}"#);
+    let info = raw(r#"{"version":3,"op":"info"}"#);
     assert!(ask(&info).contains(r#""state":"attached""#));
-    assert!(ask(&raw(r#"{"version":3,"op":"fly"}"#)).contains("another version"));
+    assert!(ask(&raw(r#"{"version":4,"op":"fly"}"#)).contains("another version"));
     for nonsense in [
-        raw(r#"{"version":2,"op":"fly"}"#),
+        raw(r#"{"version":3,"op":"fly"}"#),
         raw("{"),
         vec![0xff; 100],
         vec![1, 0xff, 0xff, 0xff, 0xff],
@@ -445,7 +447,7 @@ fn only_the_user_gets_in_and_nonsense_does_no_harm() {
         assert_eq!(ask(&nonsense), "");
     }
     // Attached, but then something that is no control message.
-    let attach = raw(r#"{"version":2,"op":"attach","size":{"rows":0,"cols":65535}}"#);
+    let attach = raw(r#"{"version":3,"op":"attach","size":{"rows":0,"cols":65535}}"#);
     let mut stream = UnixStream::connect(&path).expect("connect");
     stream.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
     stream.write_all(&attach).expect("write");

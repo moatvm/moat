@@ -25,6 +25,9 @@ static RUNNING: Mutex<(Vec<Pid>, bool)> = Mutex::new((Vec::new(), false));
 /// How long programs may take to clean up when they are stopped.
 const STOPPING: Duration = Duration::from_secs(2);
 
+/// How often to look how much memory a program takes, see [`output_within`].
+const MEMORY_CHECK: Duration = Duration::from_millis(100);
+
 /// How much of what a program writes is kept. Everything we ask Git for is short.
 const MAX_OUTPUT: u64 = 1 << 20;
 
@@ -37,7 +40,14 @@ pub struct User {
 impl User {
     /// The user this process runs as. Behind `sudo` that is the one who called it: this gives up root for good, because
     /// nothing in this process needs it, and what it makes shall belong to the user.
+    ///
+    /// On macOS nothing needs root in the first place, so there it is an error.
     pub fn current() -> Result<Self, Error> {
+        if cfg!(target_os = "macos") && Uid::effective().is_root() {
+            return Err(Error::Invalid(
+                "on macOS moat needs no root and must not have it: run it without sudo".to_owned(),
+            ));
+        }
         let id = |name| std::env::var(name).ok()?.parse::<u32>().ok();
         if let (Some(uid), Some(gid)) = (id("SUDO_UID"), id("SUDO_GID"))
             && uid != 0
@@ -86,8 +96,20 @@ pub fn hide_memory() -> io::Result<()> {
     Ok(set_dumpable_behavior(DumpableBehavior::NotDumpable)?)
 }
 
+/// Keeps the memory of this process, which can hold an API key, from ending up in a core dump. macOS has nothing with
+/// which a process hides its environment from other programs of the same user (`docs/threat-model.md`).
+#[cfg(target_os = "macos")]
+pub fn hide_memory() -> io::Result<()> {
+    use rustix::process::{Resource, Rlimit, setrlimit};
+    let none = Rlimit {
+        current: Some(0),
+        maximum: Some(0),
+    };
+    Ok(setrlimit(Resource::Core, none)?)
+}
+
 /// There are no sessions on other systems so far.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn hide_memory() -> io::Result<()> {
     Ok(())
 }
@@ -114,7 +136,7 @@ fn become_user(uid: u32, gid: u32) -> nix::Result<()> {
     setuid(uid)
 }
 
-/// There are no sessions on other systems so far.
+/// Nobody gets here on macOS, and there are no sessions on other systems.
 #[cfg(not(target_os = "linux"))]
 fn become_user(_: u32, _: u32) -> nix::Result<()> {
     Err(nix::errno::Errno::ENOTSUP)
@@ -124,6 +146,15 @@ fn become_user(_: u32, _: u32) -> nix::Result<()> {
 ///
 /// Its error messages can quote what the guest wrote, so they are escaped.
 pub fn output(command: &mut Command, limit: Duration) -> Result<String, String> {
+    output_within(command, limit, None)
+}
+
+/// As [`output`]. On macOS the program is also killed when it and what it started take more than `memory` KiB.
+///
+/// That is what `ulimit -v` does on Linux, which macOS does not have. It is less strict: this looks every
+/// [`MEMORY_CHECK`], and the program can take more in between.
+pub fn output_within(command: &mut Command, limit: Duration, memory: Option<u64>) -> Result<String, String> {
+    let memory = memory.filter(|_| cfg!(target_os = "macos"));
     command.stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     let mut running = running();
     let mut child = command
@@ -132,16 +163,17 @@ pub fn output(command: &mut Command, limit: Duration) -> Result<String, String> 
     running.0.extend(group(&child));
     drop(running);
     let (stdout, stderr) = (collect(child.stdout.take()), collect(child.stderr.take()));
-    let status = wait(&mut child, limit);
+    let status = wait(&mut child, limit, memory);
     let text = |thread: std::thread::JoinHandle<Vec<u8>>| {
         String::from_utf8_lossy(&thread.join().unwrap_or_default()).into_owned()
     };
     let (stdout, stderr) = (text(stdout), text(stderr));
     match status.map_err(|e| e.to_string())? {
-        Some(status) if status.success() => Ok(stdout),
-        Some(status) if stderr.trim().is_empty() => Err(status.to_string()),
-        Some(_) => Err(printable(stderr.trim())),
-        None => Err(format!("it took longer than {} seconds", limit.as_secs())),
+        End::Itself(status) if status.success() => Ok(stdout),
+        End::Itself(status) if stderr.trim().is_empty() => Err(status.to_string()),
+        End::Itself(_) => Err(printable(stderr.trim())),
+        End::Time => Err(format!("it took longer than {} seconds", limit.as_secs())),
+        End::Memory => Err("it needs too much memory".to_owned()),
     }
 }
 
@@ -193,24 +225,89 @@ pub fn stop_programs() {
     }
 }
 
-fn wait(child: &mut Child, limit: Duration) -> io::Result<Option<std::process::ExitStatus>> {
+/// How a program has ended.
+enum End {
+    Itself(std::process::ExitStatus),
+    /// It was killed because it took too long.
+    Time,
+    /// It was killed because it took too much memory, or because nobody can say how much it takes.
+    Memory,
+}
+
+fn wait(child: &mut Child, limit: Duration, memory: Option<u64>) -> io::Result<End> {
     let until = Instant::now() + limit;
     let group = group(child);
-    loop {
+    let mut next_check = Instant::now();
+    let end = loop {
         if let Some(status) = child.try_wait()? {
-            running().0.retain(|&other| Some(other) != group);
-            return Ok(Some(status));
+            break End::Itself(status);
         }
         if Instant::now() >= until {
-            if let Some(group) = group {
-                let _ = kill_process_group(group, Signal::KILL);
+            break End::Time;
+        }
+        if let (Some(memory), Some(group)) = (memory, group)
+            && Instant::now() >= next_check
+        {
+            next_check = Instant::now() + MEMORY_CHECK;
+            if memory_of(group).is_none_or(|taken| taken > memory) {
+                // If it has just ended, there is nothing to look at.
+                break child.try_wait()?.map_or(End::Memory, End::Itself);
             }
-            child.wait()?;
-            running().0.retain(|&other| Some(other) != group);
-            return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(5));
+    };
+    if !matches!(end, End::Itself(_)) {
+        if let Some(group) = group {
+            let _ = kill_process_group(group, Signal::KILL);
+        }
+        child.wait()?;
     }
+    running().0.retain(|&other| Some(other) != group);
+    Ok(end)
+}
+
+/// The memory in KiB that the processes of a group take together. `None` if that cannot be found out.
+fn memory_of(group: Pid) -> Option<u64> {
+    let output = Command::new("/bin/ps")
+        .args(["-o", "pid=", "-g", &group.as_raw_nonzero().to_string()])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    let mut sizes = text
+        .split_whitespace()
+        .map(|pid| footprint(pid.parse().ok()?))
+        .peekable();
+    sizes.peek()?;
+    Some(sizes.sum::<Option<u64>>()? >> 10)
+}
+
+/// The memory in bytes that a process takes, also what macOS has compressed or moved to the disk. The resident size that
+/// `ps` prints is without that: bytes that are all the same would hardly count once the memory gets short. A process that
+/// has just ended takes nothing.
+#[cfg(target_os = "macos")]
+#[allow(
+    unsafe_code,
+    reason = "macOS tells this only through a call for which there is no safe binding"
+)]
+fn footprint(pid: i32) -> Option<u64> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
+    // SAFETY: with this flavor the call writes at most one `rusage_info_v4` to the pointer, which has room for it, and
+    // keeps nothing. The struct has only integers, so the zeros in it are a valid value if nothing was written.
+    let (result, usage) = unsafe {
+        let result = libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, usage.as_mut_ptr().cast());
+        (result, usage.assume_init())
+    };
+    if result == 0 {
+        return Some(usage.ri_phys_footprint);
+    }
+    (io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)).then_some(0)
+}
+
+/// Only macOS needs it, see [`output_within`].
+#[cfg(not(target_os = "macos"))]
+fn footprint(_: i32) -> Option<u64> {
+    None
 }
 
 #[cfg(test)]
@@ -243,6 +340,19 @@ mod tests {
         let result = output(&mut sh("sleep 60 & wait"), Duration::from_millis(200));
         assert!(result.is_err_and(|e| e.contains("took longer")));
         assert!(start.elapsed() < Duration::from_secs(30));
+    }
+
+    /// The memory is taken by a child, as Git has them, and in one go.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn what_takes_too_much_memory_is_killed_with_its_children() {
+        let start = Instant::now();
+        let limit = Duration::from_secs(20);
+        let script = |mib: u32| format!("perl -e '$x = \"x\" x ({mib} << 20); sleep 1; print length $x' & wait; echo");
+        let taken = |mib| output_within(&mut sh(&script(mib)), limit, Some(200 << 10));
+        assert_eq!(taken(400), Err("it needs too much memory".to_owned()));
+        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+        assert_eq!(taken(20), Ok(format!("{}\n", 20 << 20)));
     }
 
     #[test]

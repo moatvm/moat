@@ -16,7 +16,8 @@ ARTIFACTS ?= $(HOME)/.cache/moat/artifacts
 AS_ROOT ?= sudo -E
 
 # moat-init is linked statically: the image it runs in may have no C library, or another one.
-INIT_TARGET ?= x86_64-unknown-linux-musl
+# The VM has the processor of the host, which macOS calls arm64.
+INIT_TARGET ?= $(patsubst arm64,aarch64,$(shell uname -m))-unknown-linux-musl
 # Where dist puts the program and everything it needs. `moat` looks for lib/moat next to the directory it is in.
 DIST ?= target/dist
 # Where `sudo make install` puts it. All directories up to / have to be root's.
@@ -29,7 +30,7 @@ BUSYBOX ?= $(shell command -v busybox)
 
 .DEFAULT_GOAL := help
 .PHONY: help bootstrap build build-init images mke2fs dist install uninstall installed test test-root test-vm \
-	test-init-vm test-vmd test-session test-red-team lint lint-versions lint-fmt lint-clippy \
+	test-init-vm test-vmd test-session test-red-team test-sleep lint lint-versions lint-fmt lint-clippy \
 	lint-docs lint-deps advisories fmt check signoff clean
 
 help: ## List targets
@@ -40,6 +41,12 @@ bootstrap: ## Download the crates in Cargo.lock
 
 build: ## Build all crates
 	$(CARGO) build --workspace --locked
+
+# The linker of macOS knows nothing of Linux; the one that comes with Rust does.
+ifeq ($(shell uname -s),Darwin)
+build-init: export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER = rust-lld
+build-init: export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER = rust-lld
+endif
 
 build-init: ## Build moat-init, the static binary that is PID 1 in the VM
 	$(CARGO) build --release --locked -p moatvm-init --target $(INIT_TARGET)
@@ -53,60 +60,81 @@ mke2fs: ## Build the pinned mke2fs, which makes the root file systems
 	deploy/build-mke2fs.sh "$(ARTIFACTS)"
 
 dist: build-init images mke2fs ## Build moat with all it needs for `moat run`, into target/dist
-	$(CARGO) build --release --locked -p moatvm -p moatvm-vmd
-	deploy/fetch-firecracker.sh "$(ARTIFACTS)"
+	$(CARGO) build --release --locked -p moatvm
 	deploy/kernel/build.sh "$(ARTIFACTS)"
-	@set -e; . deploy/versions.env; mkdir -p "$(DIST)/bin"; \
-	install -m 755 target/release/moat "$(DIST)/bin/moat"; \
-	install -m 755 "target/$(INIT_TARGET)/release/moat-init" target/release/moat-vmd "$(ARTIFACTS)/firecracker" \
-		"$(ARTIFACTS)/jailer" "$(ARTIFACTS)/mke2fs" \
-		"$(DIST)/lib/moat/"; \
-	install -m 644 "$(ARTIFACTS)/vmlinux-$$KERNEL_VERSION-$$KERNEL_BUILD" "$(DIST)/lib/moat/vmlinux"; \
-	echo "$(DIST)/bin/moat"
+	mkdir -p "$(DIST)/bin"
+	install -m 755 target/release/moat "$(DIST)/bin/moat"
+	install -m 755 "target/$(INIT_TARGET)/release/moat-init" "$(ARTIFACTS)/mke2fs" "$(DIST)/lib/moat/"
+ifeq ($(shell uname -s),Darwin)
+	deploy/macos/sign.sh "$(DIST)/bin/moat"
+	@set -e; . deploy/versions.env; \
+	install -m 644 "$(ARTIFACTS)/vmlinux-$$KERNEL_VERSION-$$KERNEL_BUILD-aarch64" "$(DIST)/lib/moat/vmlinux"
+else
+	$(CARGO) build --release --locked -p moatvm-vmd
+	deploy/fetch-firecracker.sh "$(ARTIFACTS)"
+	install -m 755 target/release/moat-vmd "$(ARTIFACTS)/firecracker" "$(ARTIFACTS)/jailer" "$(DIST)/lib/moat/"
+	@set -e; . deploy/versions.env; \
+	install -m 644 "$(ARTIFACTS)/vmlinux-$$KERNEL_VERSION-$$KERNEL_BUILD" "$(DIST)/lib/moat/vmlinux"
+endif
+	@echo "$(DIST)/bin/moat"
 
 # Builds nothing, because it runs as root.
-install: ## Install what dist has made, with the service moat-vmd: sudo make install [PREFIX=/usr/local]
+install: ## Install what dist has made, on Linux with the service moat-vmd: sudo make install [PREFIX=/usr/local]
 	deploy/install.sh install "$(DIST)" "$(PREFIX)"
 
 uninstall: ## Remove it again: sudo make uninstall [PREFIX=/usr/local]
 	deploy/install.sh uninstall "$(PREFIX)"
 
-# The tests use the service that is installed. It has to be the one from this directory.
+# The tests use the service that is installed. It has to be the one from this directory. On macOS there is none.
 installed: dist
+ifneq ($(shell uname -s),Darwin)
 	@for file in moat-vmd firecracker jailer vmlinux; do \
 		cmp -s "$(DIST)/lib/moat/$$file" "$(PREFIX)/lib/moat/$$file" || \
 		{ echo "$(PREFIX)/lib/moat/$$file is not the one that was just built: sudo make install" >&2; exit 1; }; \
 	done
+endif
 
-# Images are converted only on Linux.
-test: $(if $(filter Linux,$(shell uname -s)),mke2fs) ## Run all tests
+test: mke2fs ## Run all tests
 	MOAT_TEST_ARTIFACTS="$(ARTIFACTS)" $(CARGO) test --workspace --locked
 
 test-root test-vm test-red-team: export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER = $(AS_ROOT)
+
+# On macOS a program that starts VMs has to be signed, and needs no root.
+test-vm test-session: export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER = $(CURDIR)/deploy/macos/run-signed.sh
 
 test-root: ## Firewall and network tests, on Linux as root (AS_ROOT=env if you are root)
 	$(CARGO) test -p moatvm-vm --lib --locked -- --ignored
 
 # One at a time: a test looks at what a VM leaves behind, under a name that the next VM gets.
-test-vm: mke2fs ## Tests with real microVMs, on Linux with KVM as root; builds the guest kernel once
+test-vm: mke2fs ## Tests with real microVMs, on Linux with KVM as root or on macOS; builds the guest kernel once
+ifeq ($(shell uname -s),Darwin)
+	deploy/kernel/build.sh "$(ARTIFACTS)"
+	MOAT_TEST_ARTIFACTS="$(ARTIFACTS)" $(CARGO) test -p moatvm-vm --test macos --locked
+else
 	deploy/fetch-firecracker.sh "$(ARTIFACTS)"
 	deploy/kernel/build.sh "$(ARTIFACTS)"
 	MOAT_TEST_ARTIFACTS="$(ARTIFACTS)" $(CARGO) test -p moatvm-vm --test microvm --locked -- --ignored --test-threads=1
+endif
 
 # As you, who have to be in the group moat.
 test-vmd: installed ## Attacks on the installed moat-vmd by a user without root, on Linux with KVM
 	$(CARGO) test -p moatvm-vmd --test attacks --locked -- --ignored --test-threads=1
 
 # The parts together, and the real services at the other end of the proxy. As you, except for what stops the service.
-test-session: installed ## Tests of whole sessions against npm, GitHub and Anthropic, on Linux with KVM and moat-vmd
+test-session: installed ## Tests of whole sessions against npm, GitHub and Anthropic, on Linux with KVM and moat-vmd or on macOS
 	MOAT_AS_ROOT="$(AS_ROOT)" \
 	MOAT_LIB_DIR="$(CURDIR)/$(DIST)/lib/moat" MOAT_STATE_DIR="$(ARTIFACTS)/sessions" MOAT="$(CURDIR)/$(DIST)/bin/moat" \
 	$(CARGO) test -p moatvm --test session --locked -- --ignored --test-threads=1
 
 # No internet and no key: what the attacks could reach is in network namespaces of the tests.
-test-red-team: installed ## Attacks from inside of whole sessions, all of which have to fail, on Linux with KVM as root
+test-red-team: installed ## Attacks from inside of whole sessions, all of which have to fail, on Linux with KVM as root or on macOS
 	MOAT_LIB_DIR="$(CURDIR)/$(DIST)/lib/moat" MOAT_STATE_DIR="$(ARTIFACTS)/sessions" MOAT="$(CURDIR)/$(DIST)/bin/moat" \
 	$(CARGO) test -p moatvm --test red_team --locked -- --ignored --test-threads=1
+
+# Not one of the others: somebody has to put the Mac to sleep.
+test-sleep: dist ## What a session does when the Mac sleeps, on macOS: says when to put it to sleep
+	MOAT_LIB_DIR="$(CURDIR)/$(DIST)/lib/moat" MOAT_STATE_DIR="$(ARTIFACTS)/sessions" MOAT="$(CURDIR)/$(DIST)/bin/moat" \
+	$(CARGO) test -p moatvm --test sleep --locked -- --ignored --nocapture
 
 # Unprivileged: in a user and network namespace of its own the test may have a tap device. On Debian
 # mkfs.ext4 is in /usr/sbin, which is not in the PATH of a normal user.

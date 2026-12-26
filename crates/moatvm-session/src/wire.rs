@@ -2,11 +2,12 @@
 //! of the protocol with the guest ([`moatvm_proto::frame`]), with other messages in them. See `docs/attach.md`.
 
 use std::fmt;
-use std::io::{self, IoSlice, IoSliceMut};
+use std::io::{self, IoSlice, IoSliceMut, Read, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use moatvm_proto::frame::{self, Kind, Message};
 use moatvm_proto::{Exec, WinSize};
@@ -19,7 +20,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// Changes with every change of the messages. A session that runs keeps the version it was started with.
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 3;
 
 /// The first message of a connection. The version is read before the rest, which another version may not understand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,14 +186,22 @@ pub(crate) fn encode<M: Message>(message: &M) -> Vec<u8> {
     out
 }
 
-/// Passes an open connection on to another process, with one byte.
+/// How long the other process may take to say that it has a connection.
+const TAKEN: Duration = Duration::from_secs(10);
+
+/// Passes an open connection on to another process, with one byte, and waits until that has it.
+///
+/// Until then this process keeps the connection open, too. macOS closes one that is on its way and that nobody else has
+/// open; that is what it does with those to a VM.
 pub(crate) fn send_stream(to: &UnixStream, stream: &UnixStream) -> io::Result<()> {
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut ancillary = SendAncillaryBuffer::new(&mut space);
     let streams = [stream.as_fd()];
     ancillary.push(SendAncillaryMessage::ScmRights(&streams));
     sendmsg(to, &[IoSlice::new(&[0])], &mut ancillary, SendFlags::empty())?;
-    Ok(())
+    let mut to = to;
+    to.set_read_timeout(Some(TAKEN))?;
+    to.read_exact(&mut [0])
 }
 
 /// Receives what [`send_stream`] sends.
@@ -209,28 +218,27 @@ pub(crate) fn receive_stream(from: &UnixStream) -> io::Result<UnixStream> {
         RecvAncillaryMessage::ScmRights(mut streams) => streams.next(),
         _ => None,
     });
-    stream
-        .map(UnixStream::from)
-        .ok_or_else(|| io::ErrorKind::InvalidData.into())
+    let stream = stream.map(UnixStream::from).ok_or(io::ErrorKind::InvalidData)?;
+    let mut from = from;
+    from.write_all(&[0])?;
+    Ok(stream)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read, Write};
-
     use super::*;
 
     #[test]
     fn encoding_is_stable() {
         let size = WinSize { rows: 24, cols: 80 };
         for (op, json) in [
-            (Op::Info, r#"{"version":2,"op":"info"}"#),
+            (Op::Info, r#"{"version":3,"op":"info"}"#),
             (
                 Op::Attach { size },
-                r#"{"version":2,"op":"attach","size":{"rows":24,"cols":80}}"#,
+                r#"{"version":3,"op":"attach","size":{"rows":24,"cols":80}}"#,
             ),
-            (Op::Dial, r#"{"version":2,"op":"dial"}"#),
-            (Op::Stop, r#"{"version":2,"op":"stop"}"#),
+            (Op::Dial, r#"{"version":3,"op":"dial"}"#),
+            (Op::Stop, r#"{"version":3,"op":"stop"}"#),
         ] {
             let open = Open { version: VERSION, op };
             assert_eq!(serde_json::to_string(&open).expect("encode"), json);
@@ -245,11 +253,18 @@ mod tests {
     fn an_open_connection_is_passed_on() {
         let (ours, theirs) = UnixStream::pair().expect("pair");
         let (mut near, far) = UnixStream::pair().expect("pair");
-        send_stream(&ours, &far).expect("send");
-        drop(far);
-        let mut far = receive_stream(&theirs).expect("receive");
+        // What is said on it before it has arrived is not lost, even if whoever has said it is gone.
         near.write_all(b"hello").expect("write");
         drop(near);
+        let sender = std::thread::spawn(move || {
+            send_stream(&ours, &far).expect("send");
+            ours
+        });
+        // Longer than it takes to send, so that the connection is on its way for a while.
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!sender.is_finished(), "the sender gives up its copy too early");
+        let mut far = receive_stream(&theirs).expect("receive");
+        let ours = sender.join().expect("the sender");
         let mut text = String::new();
         far.read_to_string(&mut text).expect("read");
         assert_eq!(text, "hello");

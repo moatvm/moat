@@ -13,9 +13,10 @@ replaces placeholders with the real credentials and opens its own connection to 
   is where it asks the user ([ask.md](ask.md)): the caller shows what is open and hands in the answers. Without it,
   nobody is asked, and what would be a question is denied.
 - `ca_pem()` is the certificate for the trust store of the VM. The key never leaves the process; it is gone with it.
-- `serve(listeners)` runs until it is dropped. The caller binds the listeners, because they belong into the network
-  namespace of the VM: on Linux `198.18.0.1`, ports 80 and 443 (where nftables sends everything the guest opens to
-  these ports) and 3128 (for `HTTPS_PROXY`). Connections to the outside are made in the namespace of the process.
+- `serve(listeners)` runs until it is dropped. The caller makes the [listeners](net.md), because they belong into the
+  network of the VM, where only the guest may reach them: on Linux `198.18.0.1`, ports 80 and 443 (where nftables
+  sends everything the guest opens to these ports) and 3128 (for `HTTPS_PROXY`). Connections to the outside are made
+  in the namespace of the process.
 
 Every listener takes TLS, HTTP and HTTP for a proxy (`CONNECT` and absolute URLs); the first byte tells them apart.
 

@@ -9,12 +9,13 @@ limit = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
 resource.setrlimit(resource.RLIMIT_NOFILE, (limit, limit))
 attempt("allowed", "GET", "https://registry.npmjs.org/before")
 held = []
+enough = threading.Event()
 
 
 def hold(what):
     """Opens connections until no more come about, and leaves them in a state in which the proxy has to keep something."""
     count = 0
-    while count < 600:
+    while count < 600 and not enough.is_set():
         try:
             stream = what()
         except (OSError, ssl.SSLError):
@@ -79,7 +80,11 @@ for thread in noise:
 for thread in noise:
     thread.join()
 say("flooded", len(held) > 100)
-# Then the way out is still there, and still the only one.
+# Then the way out is still there, and still the only one. Whoever still opens connections would take the places that
+# become free here, and the requests below would have none.
+enough.set()
+for thread in others:
+    thread.join()
 for stream in held:
     stream.close()
 time.sleep(2)

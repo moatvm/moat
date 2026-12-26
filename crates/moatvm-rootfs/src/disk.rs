@@ -1,4 +1,4 @@
-//! Making the file system: the part that needs Linux.
+//! Making the file system.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, Write};
@@ -14,11 +14,6 @@ const MAX_MESSAGE: u64 = 1000;
 /// Making a file system may take this long. The largest that is allowed takes minutes. But for every file, mke2fs reads
 /// the directory from its start, so with some hundred thousand files in one directory it would be busy for days.
 const MAX_TIME: Duration = Duration::from_secs(3600);
-
-/// Checks that images can be converted here.
-pub fn check() -> Result<()> {
-    Ok(())
-}
 
 /// Makes a sparse file of `size` bytes at `dst` with an ext4 file system. What is in it comes from `archive`, which
 /// writes a tar archive for `mke2fs` to its argument. `seed` is 32 hex digits and decides about the UUID, so that the
@@ -94,7 +89,11 @@ pub fn make_ext4(
             .rewind()
             .and_then(|()| messages.take(MAX_MESSAGE).read_to_end(&mut message))
             .context(what)?;
-        return Err(io::Error::other(format!("mke2fs failed: {}", printable(&message)))).context(what);
+        return Err(io::Error::other(format!(
+            "mke2fs failed: {} ({status})",
+            printable(&message)
+        )))
+        .context(what);
     }
     Ok(())
 }
@@ -157,10 +156,15 @@ mod tests {
             .expect_err(name)
             .to_string()
         };
+        // Not in the same directory everywhere.
+        let fails = ["/bin/false", "/usr/bin/false"]
+            .into_iter()
+            .find(|path| Path::new(path).exists());
+        let fails = fails.expect("false");
         // More than a pipe holds.
         let large = |out: &mut dyn Write| out.write_all(&[0; 4 << 20]).context(|| "write".to_owned());
-        assert!(make("gave up", "/bin/false", large).contains("mke2fs failed"));
-        assert!(make("gave up in the end", "/bin/false", |_| Ok(())).contains("mke2fs failed"));
+        assert!(make("gave up", fails, large).contains("mke2fs failed"));
+        assert!(make("gave up in the end", fails, |_| Ok(())).contains("mke2fs failed"));
         assert!(make("missing", "/no/mke2fs", |_| Ok(())).contains("run /no/mke2fs"));
         // Ends, although `cat` would wait for more: the archive's own error counts.
         let bad = |_: &mut dyn Write| Err(Error::Image("bad".to_owned()));

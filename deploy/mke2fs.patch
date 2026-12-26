@@ -1,0 +1,66 @@
+Two mistakes of mke2fs when it reads an archive, in e2fsprogs 1.47.4 and before. Drop what a new version has fixed.
+
+- It copies the target of a symlink into a buffer that has no room for the byte at its end if the target is 1024, 2048
+  or 3072 bytes long.
+- It crashes on macOS if a path has 1024 bytes or more: basename() and dirname() return NULL there.
+
+--- a/misc/create_inode_libarchive.c
++++ b/misc/create_inode_libarchive.c
+@@ -214,7 +214,36 @@
+ 	return 1;
+ }
+ #endif /* CONFIG_DLOPEN_LIBARCHIVE */
++
++/* Cuts off slashes at the end, but leaves one that stands alone. */
++static char *trim_slashes(char *path)
++{
++	size_t len = strlen(path);
++
++	while (len > 1 && path[len - 1] == '/')
++		path[--len] = '\0';
++	return path;
++}
++
++/* As basename() and dirname(), which fail on macOS for paths of 1024 bytes. */
++static char *last_part(char *path)
++{
++	char *slash = strrchr(trim_slashes(path), '/');
++
++	return slash && slash[1] ? slash + 1 : path;
++}
++
++static char *parent_of(char *path)
++{
++	static char here[] = ".";
++	char *slash = strrchr(trim_slashes(path), '/');
+ 
++	if (!slash)
++		return here;
++	slash[slash == path] = '\0';
++	return trim_slashes(path);
++}
++
+ static errcode_t __find_path(ext2_filsys fs, ext2_ino_t root, const char *name,
+ 			     ext2_ino_t *inode)
+ {
+@@ -516,8 +545,7 @@
+ 		break;
+ 	case S_IFLNK:
+ 		ln_target = calloc(
+-			1, __round_up(strlen(dl_archive_entry_symlink(entry)),
+-				      1024));
++			1, strlen(dl_archive_entry_symlink(entry)) + 1);
+ 		strcpy(ln_target, dl_archive_entry_symlink(entry));
+ 		retval = do_symlink_internal(fs, dirinode, name, ln_target,
+ 					     root);
+@@ -632,8 +660,8 @@
+ 			retval = ENOMEM;
+ 			goto out;
+ 		}
+-		name = basename(path2);
+-		dir = dirname(path3);
++		name = last_part(path2);
++		dir = parent_of(path3);
+ 		if ((retval = __find_path(fs, root_ino, dir, &dirinode))) {
+ 			com_err(__func__, retval,
+ 				_("cannot find directory \"%s\" to create \"%s\""),

@@ -16,6 +16,7 @@ rootfs converter puts it at `/sbin/moat-init`, and the kernel starts it with `in
 | A program's streams and terminal | `src/exec.rs` |
 | Starting, signalling and reaping processes | `src/processes.rs` |
 | Files | `src/files.rs` |
+| The clock | `src/clock.rs` |
 | System calls that need `unsafe` | `src/sys.rs` |
 
 ## What it does not protect
@@ -96,10 +97,24 @@ The session CA is an ordinary file: the host puts it into the VM and points the 
 (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and so on). That belongs to [`moat run`](run.md#the-agents-environment), not
 here.
 
+## The clock
+
+The guest gets the time of day once, when it boots. If the host sleeps after that, the guest's clock stands still. After a
+night that is some hours: commits and files get wrong times, and once it is more than a day, certificates that the proxy
+makes for hosts that are new to the session are not valid yet for the guest.
+
+So the host sends its time with `set_clock`, together with the [question whether the guest has
+restarted](vm-macos.md#lifetime), every five seconds. `moat-init` sets the clock if it is more than a second behind.
+**It never sets it back,** because programs do not expect that.
+
+The guest learns the time of day, which it could also read in any answer of a web server. Root in the VM can set the
+clock to what it likes, before and after that, and harms only itself.
+
 ## Shutdown
 
 `shutdown` sends SIGTERM to every process and, after the grace period, SIGKILL to what is left. Then it syncs and
-reboots: with `reboot=k` on the kernel command line that ends Firecracker. If the VM does not end, the host kills it.
+reboots: with `reboot=k` on the kernel command line that ends Firecracker. On aarch64 it powers off instead, because
+Virtualization.framework starts a guest that reboots again. If the VM does not end, the host kills it.
 
 ## Tests
 
@@ -114,4 +129,6 @@ it yet.
 ## Not here yet
 
 - **Disks** such as a cache per project: a `mount` operation, when there is something to mount.
-- **aarch64**, for macOS on Apple silicon (phase 3). There a reboot does not end the VM, it has to power off.
+- **Snapshots** (phase 2): after a restore the guest's clock is wrong. `set_clock` is there for that.
+- **A Linux host that sleeps:** the host asks and sends its time on macOS only. A laptop with Linux needs it as well, and
+  nobody has tried what else happens there.

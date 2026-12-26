@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, lchown};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, lchown};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -16,13 +16,15 @@ use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
 use crate::base;
 use crate::cgroup::Cgroup;
+use crate::command;
 use crate::config::{self, HostConfig, VmSpec};
+use crate::disk;
 use crate::error::Context;
-use crate::firewall::Counters;
-use crate::net::{self, Namespace};
+use crate::net::Namespace;
 use crate::slot::{self, Slot};
 use crate::vsock::{self, CONNECT_TIMEOUT};
 use crate::{Error, NewVm, Result};
+use moatvm_net::Counters;
 
 pub use crate::base::Base;
 pub use crate::net::Denials;
@@ -173,7 +175,7 @@ impl Host {
         drop(base);
 
         let scratch = root.join(config::SCRATCH);
-        self.make_scratch(&scratch, spec.scratch_size)
+        disk::make_scratch(&self.config.mke2fs, &scratch, spec.scratch_size)
             .context(|| "make the disk for what the VM writes".to_owned())?;
         let mut largest = spec.scratch_size;
         give(&scratch, uid)?;
@@ -205,30 +207,6 @@ impl Host {
             .context(|| format!("write {}", path.display()))?;
         readable(&path)?;
         Ok(largest)
-    }
-
-    /// Makes an empty file system in a sparse file. That takes about 15 ms and 5 MB, whatever its size is.
-    fn make_scratch(&self, path: &Path, size: u64) -> io::Result<()> {
-        // Only the owner may read it, from the start: somebody who has opened it once can go on reading.
-        let mut options = File::options();
-        options
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)?
-            .set_len(size)?;
-        let mut command = Command::new(&self.config.mke2fs);
-        command
-            .args(["-q", "-F", "-t", "ext4", "-b", "4096", "-m", "0", "-L", "moat"])
-            // No journal: nobody reads this after a crash.
-            .args(["-O", "^has_journal"])
-            // The file is all zeros. Otherwise the guest's kernel would write zeros where there will be inodes.
-            .args(["-E", "assume_storage_prezeroed=1,nodiscard"])
-            .arg(path)
-            .env_clear()
-            // Its built-in settings instead of those of this machine.
-            .env("MKE2FS_CONFIG", "/nonexistent");
-        net::run(&mut command).map(drop)
     }
 }
 
@@ -380,7 +358,7 @@ impl Prepared {
         let console = if self.console {
             Some(Console::start(command.args(firecracker)).context(|| "run the jailer".to_owned())?)
         } else {
-            net::run(command.arg("--daemonize").args(firecracker)).context(|| "run the jailer".to_owned())?;
+            command::run(command.arg("--daemonize").args(firecracker)).context(|| "run the jailer".to_owned())?;
             None
         };
         Ok(Vm {

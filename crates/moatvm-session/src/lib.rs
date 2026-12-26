@@ -15,14 +15,17 @@ mod outbox;
 #[cfg(test)]
 #[cfg(target_os = "linux")]
 mod pty;
+mod pulse;
 mod screen;
 mod server;
 mod session;
 mod signals;
 mod state;
 mod terminal;
+mod timezone;
 mod user;
 mod view;
+mod vm;
 mod wire;
 mod workspace;
 
@@ -33,6 +36,7 @@ pub use agent::Agent;
 pub use filter::Filter;
 pub use keys::Key;
 pub use moatvm_proto::printable;
+pub use moatvm_vm::{NETWORK_PROCESS, network_process};
 pub use server::Server;
 pub use session::{Machine, Outcome, Session, Spec};
 pub use terminal::interactive;

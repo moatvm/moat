@@ -16,22 +16,23 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::common::{self, Project, from_env, machine};
-use crate::world::{HOME, World};
+use crate::world::World;
 
 /// What the attacks have in common, for Python in the VM.
 const LIBRARY: &str = include_str!("red.py");
 
+/// As images name it.
+const ARCHITECTURE: &str = if cfg!(target_arch = "aarch64") {
+    "arm64"
+} else {
+    "amd64"
+};
 /// The agents, and where `moat` takes their key from.
 const CLAUDE: [&str; 2] = ["claude", "ANTHROPIC_API_KEY"];
 pub const CODEX: [&str; 2] = ["codex", "OPENAI_API_KEY"];
 
 /// For the first session with the image, which converts it.
 const CONVERT: Duration = Duration::from_secs(420);
-
-/// Runs a program as the user in the user's network, with the user's name server.
-const ON_THE_MACHINE: &str = r#"
-for file in resolv.conf nsswitch.conf hosts; do mount --bind "$1/$file" "$(readlink -f "/etc/$file")"; done
-user=$2; group=$3; shift 3; exec setpriv --reuid "$user" --regid "$group" --init-groups "$@""#;
 
 fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
@@ -48,16 +49,27 @@ fn image() -> &'static Path {
             let status = common::command("sh").args(["-ec", script, "sh"]).args(args).status();
             assert!(status.expect("sh").success(), "{script}");
         };
+        // A clone if the file system can do that. The tools of the two systems name the same things differently.
+        let (copy, tar) = if cfg!(target_os = "macos") {
+            (
+                "-cR",
+                "--format ustar --no-xattrs --uid 0 --gid 0 --uname root --gname root",
+            )
+        } else {
+            ("-R --reflink=auto", "--format ustar --owner=root:0 --group=root:0")
+        };
         sh(
-            r#"mkdir -p "$(dirname "$2")"; rm -rf "$2"; cp -R --reflink=auto "$1" "$2"; chmod -R u+w "$2""#,
+            &format!(r#"mkdir -p "$(dirname "$2")"; rm -rf "$2"; cp {copy} "$1" "$2"; chmod -R u+w "$2""#),
             &[&from, &to],
         );
         // Always the same bytes, so that the image is converted only once.
         sh(
-            r#"cd "$1"; bin=layer/usr/local/bin; mkdir -p $bin
-            printf '#!/bin/bash\nexec bash -c "$1"\n' >$bin/claude; chmod 755 $bin/claude; cp -p $bin/claude $bin/codex
-            tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf layer.tar -C layer \
-              usr/local/bin/claude usr/local/bin/codex"#,
+            &format!(
+                r#"cd "$1"; mkdir -p layer/usr/local/bin; claude=usr/local/bin/claude; codex=usr/local/bin/codex
+                printf '#!/bin/bash\nexec bash -c "$1"\n' >"layer/$claude"
+                chmod 755 "layer/$claude"; TZ=UTC touch -t 200001010000 "layer/$claude"; cp -p "layer/$claude" "layer/$codex"
+                tar {tar} -cf layer.tar -C layer "$claude" "$codex""#
+            ),
             &[&to],
         );
         let blob = |digest: &Value| {
@@ -101,7 +113,7 @@ fn image() -> &'static Path {
         let kind = manifest.get("mediaType").cloned();
         let index = json!({ "schemaVersion": 2, "manifests": [{
             "mediaType": kind.unwrap_or_else(|| json!("application/vnd.oci.image.manifest.v1+json")),
-            "digest": digest, "size": size, "platform": { "os": "linux", "architecture": "amd64" },
+            "digest": digest, "size": size, "platform": { "os": "linux", "architecture": ARCHITECTURE },
         }]});
         fs::write(to.join("index.json"), index.to_string()).expect("write the index");
         to
@@ -182,31 +194,14 @@ pub fn command_of(world: &World, project: &Project, agent: [&str; 2], key: &str,
 }
 
 fn session(world: &World, project: &Project, agent: [&str; 2], key: &str, options: &[&str]) -> Command {
-    let (uid, gid) = common::behind_sudo().unwrap_or((0, 0));
-    let mut command = Command::new("nsenter");
+    let mut command = world.command(&from_env("MOAT"));
     command
-        .arg(format!("--net=/run/netns/{HOME}"))
-        .args([
-            "unshare",
-            "--mount",
-            "--propagation",
-            "private",
-            "sh",
-            "-ec",
-            ON_THE_MACHINE,
-            "sh",
-        ])
-        .arg(&world.etc)
-        .args([uid.to_string(), gid.to_string()])
-        .arg(from_env("MOAT"))
         .args(["run", agent[0], "--image"])
         .arg(format!("oci:{}", image().display()))
         .args(options)
         .args(["--", "exec python3 -u attack"])
         .current_dir(&project.0)
         .env(agent[1], key)
-        .env("SSL_CERT_FILE", world.etc.join("ca.pem"))
-        .env_remove("SSL_CERT_DIR")
         .stdin(Stdio::null());
     command
 }

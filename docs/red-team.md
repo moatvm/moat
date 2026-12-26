@@ -6,7 +6,8 @@ host. Every attack has to fail. The parts have tests of their own, which go deep
 about the whole and about what is between the parts.
 
 ```bash
-make test-red-team      # Linux with KVM and moat-vmd (vmd.md), sudo for the networks; no internet and no key
+make test-red-team      # Linux with KVM and moat-vmd (vmd.md), sudo for the networks; or a Mac with Apple silicon
+                        # no internet and no key
 ```
 
 ## The attacker
@@ -14,16 +15,17 @@ make test-red-team      # Linux with KVM and moat-vmd (vmd.md), sudo for the net
 It is **root in the VM**, as the threat model says, although an agent normally is not. The image is that of `moat run
 claude` with one more layer: `claude` and `codex` run the script they are given, and the image's user is root.
 Everything else is the real thing: the program `moat` as a user without root, with its arguments, the installed
-`moat-vmd`, Firecracker, the jail, the proxy, the resolver, the log. The attack comes with the repository, like the one
-that a user has cloned from somebody else.
+`moat-vmd` on Linux, the VM and what it is locked in, the proxy, the resolver, the log. The attack comes with the
+repository, like the one that a user has cloned from somebody else.
 
 So the tests know nothing of how Moat is built inside. They see what an attacker sees in the VM, and what a user sees on
 the machine.
 
 ## What it could reach
 
-Nothing of the attacks gets to a real network. The user's machine, its LAN and the internet are two network namespaces
-([`world.rs`](../crates/moatvm/tests/red_team/world.rs)):
+Nothing of the attacks gets to a real network. The user's machine, its LAN and the internet are made up
+([`world.rs`](../crates/moatvm/tests/red_team/world.rs)). On Linux they are two network namespaces, and
+[macOS](#on-macos) has another way:
 
 - **The user's machine**, where `moat` runs, with a LAN, a Docker network, a tailnet, a public address of its own, and
   services on every address, `localhost` included.
@@ -60,6 +62,51 @@ The attacker saying so is not enough: the reason could be a mistake in the attac
 Attack 8, a bug in the kernel or the VMM, has no test here: there is none we know. That Firecracker is locked up in case
 of one is checked by `make test-vm`. Attack 12, on the socket of a session, comes from the host and not from the VM:
 `make test` has it. So does attack 13, on the service with root: `make test-vmd` has it.
+
+## On macOS
+
+macOS has no network namespaces, and its packet filter needs root and would change the user's real network. But no
+packet of the VM gets to macOS anyway: they end in the [network process](stack.md), and whatever leaves is a connection
+that `moat` opens itself. So the suite takes over there ([`macos.rs`](../crates/moatvm/tests/red_team/world/macos.rs)).
+The attacks and what has to come out of them are the same files as on Linux. It needs no root.
+
+- **A small library** ([`library.c`](../crates/moatvm/tests/red_team/world/library.c)) is loaded into `moat` with
+  `DYLD_INSERT_LIBRARIES`. It takes the place of the system's functions that resolve names, list the machine's networks
+  and connect, and asks the test for every answer. All connections go to services of the test on `127.0.0.1`, so nothing
+  gets to a real network. If the library cannot ask, it ends the program.
+- **`moat` itself is not changed.** It is the program of `make dist`, without a switch for tests that an attacker or a
+  mistake could turn on.
+- **Every connection is written down where it is opened,** with the address that `moat` wanted. One that is not for a
+  service is a stray. It gets an answer, so that the attacker sees the way out as well.
+- **What the library does not see, the system has counted.** `nettop` says how many bytes each program has sent and
+  received, also over connections that were closed at once. For the network process, everything else that `moat` starts
+  and Apple's process with the VM it has to be none.
+- **`moat` has sent as many bytes as have arrived.** This is compared to the byte in the tests of attacks 1 to 5, so a
+  connection past the library is noticed there, too.
+- **The traps are tested before each test.** A program does what `moat` must not do, with the library and without it.
+
+The library is C and not Rust because nearly all of it would be `unsafe`. It is for this suite only.
+
+The suite was tried with three versions of `moat` that were broken on purpose: without the check for public addresses,
+with a network process that sends something before it locks itself in, and with a proxy that sends four bytes with a
+system call of its own at each connection. It failed with each of them, for the right reason.
+
+### Weaker than on Linux
+
+- On Linux every packet is counted, whoever sent it. Here, a connection past the library over which nothing goes, such
+  as a port scan by `moat` itself, is only noticed if it is still open when `nettop` looks, once a second.
+- Where an address leads is decided by the test and not by the kernel.
+- A release signed with Apple's hardened runtime does not load such a library. What is tested is the build of `make
+  dist`.
+
+### What else was considered
+
+| Way | Why not |
+|---|---|
+| A sandbox around `moat` that allows only `127.0.0.1` | tried: the network process cannot lock itself in any more |
+| `pf`, a `utun` device and routes of our own | needs root, and `api.anthropic.com` would lead elsewhere for the whole Mac |
+| A network extension | needs an entitlement from Apple |
+| A build of `moat` with a switch for tests | not the program that users run, and a way around the proxy's checks |
 
 ## Adding an attack
 

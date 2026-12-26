@@ -7,38 +7,10 @@
     allow(dead_code, reason = "only the Linux backend has NFLOG")
 )]
 
-use std::net::Ipv4Addr;
-
-use moatvm_log::{Event, PacketReason as Reason};
+use moatvm_log::PacketReason as Reason;
+use moatvm_net::Denial;
 
 use crate::firewall::{PREFIX_DENIED, PREFIX_SPOOFED};
-
-/// One packet the firewall stopped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Denial {
-    /// Why it was stopped.
-    pub reason: Reason,
-    /// The IP protocol number: 1 is ICMP, 6 TCP, 17 UDP.
-    pub protocol: u8,
-    /// The address the packet claims to come from.
-    pub source: Ipv4Addr,
-    /// Where the guest wanted to go.
-    pub destination: Ipv4Addr,
-    /// The destination port, for TCP and UDP.
-    pub port: Option<u16>,
-}
-
-impl Denial {
-    /// What the session log says about it.
-    pub fn event(&self) -> Event<'static> {
-        Event::Packet {
-            reason: self.reason,
-            protocol: self.protocol,
-            destination: self.destination,
-            port: self.port,
-        }
-    }
-}
 
 const NLMSG_HEADER: usize = 16;
 const NLMSG_ERROR: u16 = 2;
@@ -100,34 +72,9 @@ pub fn parse(datagram: &[u8]) -> Vec<Denial> {
                     _ => {}
                 }
             }
-            read_packet(reason?, packet?)
+            Denial::of_packet(reason?, packet?)
         })
         .collect()
-}
-
-/// Reads the start of an IPv4 packet.
-fn read_packet(reason: Reason, packet: &[u8]) -> Option<Denial> {
-    let header: &[u8; 20] = packet.first_chunk()?;
-    if header[0] >> 4 != 4 {
-        return None;
-    }
-    let address = |at: usize| Ipv4Addr::new(header[at], header[at + 1], header[at + 2], header[at + 3]);
-    let protocol = header[9];
-    let first_fragment = u16::from_be_bytes([header[6], header[7]]) & 0x1fff == 0;
-    let transport = packet.get(usize::from(header[0] & 0xf) * 4..);
-    let port = match transport {
-        Some([_, _, high, low, ..]) if first_fragment && matches!(protocol, 6 | 17) => {
-            Some(u16::from_be_bytes([*high, *low]))
-        }
-        _ => None,
-    };
-    Some(Denial {
-        reason,
-        protocol,
-        source: address(12),
-        destination: address(16),
-        port,
-    })
 }
 
 /// The netlink messages in a datagram: type and what follows the header.
@@ -158,6 +105,8 @@ impl<'a> Iterator for Attributes<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+
     use super::*;
 
     fn attribute(kind: u16, value: &[u8]) -> Vec<u8> {

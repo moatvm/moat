@@ -2,7 +2,9 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read, Write};
+#[cfg(target_os = "linux")]
+use std::io::ErrorKind;
+use std::io::{Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -10,7 +12,6 @@ use std::process::{Child, Command, ExitStatus, Output};
 use std::time::{Duration, Instant};
 
 use moatvm_session::Machine;
-use moatvm_vmd::SOCKET;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Pid, Signal, kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
@@ -27,7 +28,10 @@ pub fn machine() -> Machine {
     Machine {
         state: from_env("MOAT_STATE_DIR"),
         parts: from_env("MOAT_LIB_DIR"),
-        service: SOCKET.into(),
+        #[cfg(target_os = "linux")]
+        service: moatvm_vmd::SOCKET.into(),
+        #[cfg(target_os = "macos")]
+        program: from_env("MOAT"),
     }
 }
 
@@ -102,7 +106,18 @@ pub fn assert_clean() {
     }
 }
 
+/// What VMs have on this machine: on macOS their directories.
+#[cfg(target_os = "macos")]
+pub fn vms() -> Vec<PathBuf> {
+    fs::read_dir(machine().state.join("vms"))
+        .expect("VMs")
+        .map(|entry| entry.expect("entry").path())
+        .filter(|path| path.is_dir())
+        .collect()
+}
+
 /// The VMs of this machine, by their network namespaces and cgroups.
+#[cfg(target_os = "linux")]
 pub fn vms() -> Vec<PathBuf> {
     ["/run/netns", "/sys/fs/cgroup/moat"]
         .iter()
@@ -117,11 +132,37 @@ pub fn vms() -> Vec<PathBuf> {
 }
 
 /// The processes of sessions that were started at a terminal. They are not children of the test, and go on without it.
+#[cfg(target_os = "macos")]
+fn session_processes() -> Vec<Pid> {
+    let moat = fs::canonicalize(from_env("MOAT")).expect("moat");
+    let is_one = |command: &str| {
+        let program = command.strip_suffix(" session-process").map(Path::new);
+        program
+            .and_then(|program| fs::canonicalize(program).ok())
+            .is_some_and(|program| program == moat)
+    };
+    ps(&["-axo", "pid=,args="])
+        .lines()
+        .filter_map(|line| line.trim_start().split_once(' '))
+        .filter(|(_, command)| is_one(command.trim()))
+        .filter_map(|(pid, _)| Pid::from_raw(pid.parse().ok()?))
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn ps(args: &[&str]) -> String {
+    let output = Command::new("/bin/ps").args(args).output().expect("ps");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// The processes of sessions that were started at a terminal. They are not children of the test, and go on without it.
+#[cfg(target_os = "linux")]
 fn session_processes() -> Vec<Pid> {
     processes(b"session-process")
 }
 
 /// The processes of `moat` with this command.
+#[cfg(target_os = "linux")]
 fn processes(command: &[u8]) -> Vec<Pid> {
     let is_one = |dir: &Path| {
         let arguments = fs::read(dir.join("cmdline")).unwrap_or_default();
@@ -143,30 +184,46 @@ fn processes(command: &[u8]) -> Vec<Pid> {
 pub fn assert_hidden(key: &str) -> usize {
     let has_key = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains(key);
     let processes = session_processes();
+    #[cfg(target_os = "macos")]
+    for pid in &processes {
+        // With the environment, which shows that there is something to see.
+        let text = ps(&["-Ewwo", "command=", "-p", &pid.as_raw_nonzero().to_string()]);
+        assert!(text.contains("session-process") && text.contains("HOME="), "{text}");
+        assert!(
+            !has_key(text.as_bytes()),
+            "the key is in the arguments or the environment"
+        );
+    }
+    #[cfg(target_os = "linux")]
+    assert_hidden_in_proc(&processes, has_key);
+    for entry in fs::read_dir(machine().state.join("sessions")).expect("sessions") {
+        let path = entry.expect("entry").path();
+        assert!(!has_key(&fs::read(&path).expect("read")), "{}", path.display());
+    }
+    processes.len()
+}
+
+#[cfg(target_os = "linux")]
+fn assert_hidden_in_proc(sessions: &[Pid], has_key: impl Fn(&[u8]) -> bool) {
+    let root = rustix::process::geteuid().is_root();
     // The one in the terminal has the key from its environment, where at least no other program of the user finds it.
-    if !rustix::process::geteuid().is_root() {
-        for pid in self::processes(b"run") {
+    if !root {
+        for pid in processes(b"run") {
             let environment = fs::read(format!("/proc/{pid}/environ"));
             assert!(environment.is_err_and(|e| e.kind() == ErrorKind::PermissionDenied));
         }
     }
-    for pid in &processes {
+    for pid in sessions {
         let dir = Path::new("/proc").join(pid.as_raw_nonzero().to_string());
         let arguments = fs::read(dir.join("cmdline")).expect("cmdline");
         assert!(!has_key(&arguments), "the key is among the arguments");
         // Not even the user gets to see these. Root does.
-        let root = rustix::process::geteuid().is_root();
         match fs::read(dir.join("environ")) {
             Ok(environment) => assert!(root && !has_key(&environment), "the key is in the environment"),
             Err(e) => assert_eq!((root, e.kind()), (false, ErrorKind::PermissionDenied)),
         }
         assert_eq!(File::open(dir.join("mem")).is_ok(), root, "the memory");
     }
-    for entry in fs::read_dir(machine().state.join("sessions")).expect("sessions") {
-        let path = entry.expect("entry").path();
-        assert!(!has_key(&fs::read(&path).expect("read")), "{}", path.display());
-    }
-    processes.len()
 }
 
 /// Runs `moat` for a session that is there already.
@@ -198,7 +255,12 @@ impl Drop for Terminal {
 
 impl Terminal {
     pub fn new(rows: u16, cols: u16, mut command: Command) -> Self {
-        let screen = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC).expect("openpt");
+        let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY;
+        // macOS has no flag for this. If the program got this end as well, it would not notice that the terminal closes.
+        #[cfg(target_os = "linux")]
+        let flags = flags | OpenptFlags::CLOEXEC;
+        let screen = openpt(flags).expect("openpt");
+        rustix::io::fcntl_setfd(&screen, rustix::io::FdFlags::CLOEXEC).expect("close it for others");
         grantpt(&screen).expect("grantpt");
         unlockpt(&screen).expect("unlockpt");
         let name = ptsname(&screen, Vec::new()).expect("ptsname");
@@ -210,8 +272,10 @@ impl Terminal {
             ws_xpixel: 0,
             ws_ypixel: 0,
         };
-        tcsetwinsize(&screen, size).expect("size");
-        let program = command.stdin(end()).stdout(end()).stderr(end()).spawn().expect("start");
+        // macOS takes a size only once the other end is open.
+        let first = end();
+        tcsetwinsize(&first, size).expect("size");
+        let program = command.stdin(first).stdout(end()).stderr(end()).spawn().expect("start");
         Self {
             screen: screen.into(),
             program,

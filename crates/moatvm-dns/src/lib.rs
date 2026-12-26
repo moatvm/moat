@@ -1,21 +1,20 @@
 //! The DNS resolver of a session. It is the only name server the VM can reach.
 //!
 //! It answers names the policy allows with the address of the proxy, and all others with NXDOMAIN. It never sends a
-//! query anywhere: this crate opens no socket, it only answers on the two it is given. That is what closes the DNS
+//! query anywhere: this crate opens no socket, it only answers what it is given. That is what closes the DNS
 //! tunnel (attack 3 in `docs/threat-model.md`). The design is in `docs/dns.md`.
 
 mod limit;
 mod message;
 
-use std::io;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use moatvm_log::{DnsAnswer, Event, Log};
+use moatvm_net::{Datagrams, Listener};
 use moatvm_policy::{HostName, Policy};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::task::JoinSet;
 use tokio::time::{MissedTickBehavior, timeout};
 
@@ -53,13 +52,11 @@ impl Resolver {
         }
     }
 
-    /// Answers queries on the two sockets until the future is dropped. Returns only if a socket cannot be used.
+    /// Answers queries over UDP and TCP until the future is dropped.
     ///
-    /// The caller binds the sockets, because they belong into the network namespace of the VM, while this runs outside
-    /// of it. They must be non-blocking.
-    pub async fn serve(self, udp: std::net::UdpSocket, tcp: std::net::TcpListener) -> io::Result<()> {
-        let udp = UdpSocket::from_std(udp)?;
-        let tcp = TcpListener::from_std(tcp)?;
+    /// The caller says where they arrive, because that belongs into the network of the VM, while this runs outside of
+    /// it.
+    pub async fn serve(self, mut udp: impl Datagrams, mut tcp: impl Listener) {
         let resolver = Arc::new(self);
         let mut connections = JoinSet::new();
         let mut report = tokio::time::interval(REPORT);
@@ -67,12 +64,12 @@ impl Resolver {
         let mut buf = [0; MAX_QUERY];
         loop {
             tokio::select! {
-                received = udp.recv_from(&mut buf) => match received {
-                    Ok((len, from)) => resolver.answer_udp(&udp, &buf[..len], from),
+                received = udp.receive(&mut buf) => match received {
+                    Ok((len, from)) => resolver.answer_udp(&mut udp, &buf[..len], from),
                     Err(_) => pause().await,
                 },
                 accepted = tcp.accept(), if connections.len() < MAX_TCP => match accepted {
-                    Ok((stream, _)) => {
+                    Ok(stream) => {
                         connections.spawn(Arc::clone(&resolver).answer_tcp(stream));
                     }
                     Err(_) => pause().await,
@@ -83,19 +80,19 @@ impl Resolver {
         }
     }
 
-    fn answer_udp(&self, udp: &UdpSocket, msg: &[u8], from: SocketAddr) {
+    fn answer_udp<D: Datagrams>(&self, udp: &mut D, msg: &[u8], from: D::Peer) {
         if self.admit()
             && let Some(reply) = self.answer(msg)
         {
-            // Never wait here: a guest that does not answer ARP keeps the send buffer full for seconds, and nobody
+            // This never waits: a guest that does not answer ARP keeps the send buffer full for seconds, and nobody
             // would be answered in the meantime. If the reply cannot be sent now, it is lost, and the guest asks again.
-            let _ = udp.try_send_to(&reply, from);
+            udp.answer(&reply, from);
         }
     }
 
     /// Answers the queries on one connection, each with its length in front (RFC 7766), until the guest closes it, is
     /// silent for too long or sends something that is not a query.
-    async fn answer_tcp(self: Arc<Self>, mut stream: TcpStream) {
+    async fn answer_tcp(self: Arc<Self>, mut stream: impl AsyncRead + AsyncWrite + Send + Unpin) {
         let mut buf = [0; MAX_QUERY];
         loop {
             let query = async {
@@ -212,9 +209,10 @@ async fn pause() {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
+    use std::io::{self, Write};
 
     use moatvm_policy::Mode;
+    use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
     use super::*;
     use crate::message::TYPE_A;
@@ -413,10 +411,8 @@ mod tests {
     #[tokio::test]
     async fn serves_udp_and_tcp() {
         let (resolver, out) = resolver(Mode::Deny, u64::MAX);
-        let udp = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind");
-        let tcp = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        udp.set_nonblocking(true).expect("non-blocking");
-        tcp.set_nonblocking(true).expect("non-blocking");
+        let udp = UdpSocket::bind("127.0.0.1:0").await.expect("bind");
+        let tcp = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let (udp_addr, tcp_addr) = (udp.local_addr().expect("address"), tcp.local_addr().expect("address"));
         let server = tokio::spawn(resolver.serve(udp, tcp));
 

@@ -14,7 +14,7 @@ use moatvm_proto::{Error, Reply, Request, VERSION, tunnel};
 use crate::log;
 use crate::processes::Processes;
 use crate::resolve::Program;
-use crate::{exec, files};
+use crate::{clock, exec, files};
 
 /// How long a server on the guest's loopback may take to accept.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
@@ -78,6 +78,7 @@ impl Server {
                 }
                 Err(err) => reply(Err(format!("port {port}: {err}"))),
             },
+            Request::SetClock { unix_ms } => reply(clock::catch_up(unix_ms)),
             Request::Shutdown { grace_ms } => {
                 frame::send(stream, &Reply::Ok)?;
                 // The host closes the connection when it has the reply.

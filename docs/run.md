@@ -13,15 +13,19 @@ moat run claude
 moat run claude --policy npm,github-read -- --dangerously-skip-permissions -p "Fix the failing tests"
 ```
 
-**None of this runs as root.** The VM comes from the service [`moat-vmd`](vmd.md), which members of the group `moat` can
-use. Everything else is done by processes of the user. With `sudo`, `moat` gives root up before it does anything.
+**None of this runs as root.** On Linux the VM comes from the service [`moat-vmd`](vmd.md), which members of the group
+`moat` can use. Everything else is done by processes of the user. With `sudo`, `moat` gives root up before it does
+anything.
+
+**On macOS there is nothing to install:** `make dist` is enough, and `target/dist/bin/moat` makes the VM itself, with the
+rights of the user ([vm-macos.md](vm-macos.md)). It refuses to run with `sudo`.
 
 ## A session from start to end
 
 1. **Before anything runs:** the repository, the policy and the credentials are checked.
 2. **The image** becomes a file system ([rootfs.md](rootfs.md)), once per image.
 3. **The network:** `moat-vmd` makes the VM's disk, namespace and firewall, and the first time also
-   [its copy of the image](vm.md#disks). Then the resolver and the proxy start on its sockets.
+   [its copy of the image](vm.md#disks). On macOS the session process makes [all of that](vm-macos.md). Then the resolver and the proxy start on its sockets.
    Everything the guest can reach is there before the guest is.
 4. **The VM boots.** Over vsock it gets the certificate of the session's certificate authority, the
    [workspace](#workspace) and the first settings of the agent.
@@ -66,7 +70,9 @@ bytes. So
 - from there a `git fetch` with `fsckObjects` takes the commits into the user's repository. It refuses trees that
   would write into `.git`, `.gitmodules` that run commands, and commits with something missing, and then takes nothing;
 - hooks are off (`core.hooksPath=/dev/null`), also the user's own, and nothing is checked out, so no filter runs;
-- Git may use at most 4 GiB of address space there, because a small pack can describe a huge object;
+- Git may use at most 4 GiB of address space there, because a small pack can describe a huge object. macOS has no such
+  limit, so Moat looks at the memory of Git every 100 ms there, with what is compressed or swapped out, and ends it above
+  4 GiB;
 - the name of the branch comes from the host, never from the guest.
 
 If a result is refused, the bundle stays next to the log and Moat says where, so the work is not lost.
@@ -105,6 +111,10 @@ The environment of the image, and:
   Debian and Ubuntu find it when they are installed or updated during the session.
 - **Proxy:** `HTTPS_PROXY` and `HTTP_PROXY`. Connections end at the proxy without them as well, but with them a tool
   gets told why a host is denied instead of "unknown host".
+- **Time zone:** `TZ` is that of the user, so that commits and times on the screen are right. Its file from
+  `/usr/share/zoneinfo` goes into the VM, because small images have none. The agent learns from it roughly where the user
+  is, as from the commits that the user has made. `TZ=UTC moat run claude` keeps that from it. An image that sets `TZ`
+  keeps its own, and if the user's has no name, it is UTC.
 - **Claude Code:** `CLAUDE_CODE_GZIP_REQUEST_BODIES=0`, because the proxy has to read a body to check it;
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` and
   `DISABLE_UPDATES=1`, because the policy denies that traffic anyway. `~/.claude.json` answers the questions of the
@@ -144,25 +154,25 @@ Lines of Moat itself start with `moat:`, but the agent can print that as well.
 | The result is fetched | first a warning, the second one gives the work up | the same |
 
 At a terminal, Ctrl-C is a key like any other and goes to the agent. While the result is fetched there, it ends only the
-view, and the work still arrives. If a signal ends a session that is just starting, the files of its VM go with the next
-session. A guest that was taken over, or that is out of
-memory, may never say that the agent has ended. 30 s after the SIGKILL Moat closes the connection, gives the terminal
+view, and the work still arrives. If a signal ends a session that is just starting, the files of its VM go with it. A guest
+that was taken over, or that is out of memory, may never say that the agent has ended. 30 s after the SIGKILL Moat closes the connection, gives the terminal
 back and tries to fetch the work. If the session process is killed, `moat-vmd` ends the VM, and the next session removes the
 files. The agent's work is lost then. If [`moat-vmd` has to stop](vmd.md#when-moat-vmd-has-to-stop), the session ends as
 with SIGTERM.
 
 ## Files on the host
 
-| `MOAT_STATE_DIR`, default `~/.local/state/moat` | |
+| `MOAT_STATE_DIR`, default `~/.local/state/moat`, on macOS `~/Library/Application Support/moat` | |
 |---|---|
 | `images/` | converted images |
+| `vms/` | only on macOS: the disks of running VMs, gone with them |
 | `work/<session>/` | the result of a running session on its way, gone with it |
 | `sessions/<session>.jsonl` | its log. It takes at most 1 GiB; then nothing gets through any more |
 | `sessions/<session>.txt` | what Moat said during the session |
 | `run/<session>` | the [socket](attach.md#the-socket) of a running session |
 
-All of it belongs to the user, and nobody else can look into it. `XDG_STATE_HOME` moves it, as usual. The disks of the VMs
-are with [`moat-vmd`](vmd.md#installing-it).
+All of it belongs to the user, and nobody else can look into it. `XDG_STATE_HOME` moves it on Linux, as usual. There the
+disks of the VMs are with [`moat-vmd`](vmd.md#installing-it).
 
 `MOAT_LIB_DIR`, default `../lib/moat` next to the program, has `moat-init`, `mke2fs` and `images/`, and what
 `moat-vmd` needs. `make dist` makes it.
@@ -182,8 +192,8 @@ no preset before phase 2.
 |---|---|---|
 | Arguments, policy, environment, terminal filter, clean-up | nothing | `make test` |
 | The workspace, against the real `moat-init` server without a VM: the way in and out, and bundles an attacker made | Git, Linux | `make test` |
-| Whole sessions against npm, GitHub, and the Anthropic and OpenAI APIs, as a user without root | [`moat-vmd`](vmd.md#installing-it), KVM, the internet, Docker or Podman | `make test-session` |
-| Attacks on whole sessions, as root in the VM ([red-team.md](red-team.md)) | the same without the internet, and root for the networks around it | `make test-red-team` |
+| Whole sessions against npm, GitHub, and the Anthropic and OpenAI APIs, as a user without root | the internet, Docker or Podman, on Linux also [`moat-vmd`](vmd.md#installing-it) and KVM | `make test-session` |
+| Attacks on whole sessions, as root in the VM ([red-team.md](red-team.md)) | the same without the internet, on Linux also root for the networks around it | `make test-red-team` |
 
 `make test-session` tries the ways out from inside the VM: foreign key, `npm publish`, a gist, a push, fronting, DNS,
 the LAN, the metadata address. It needs no API key: the real APIs refuse a made-up one, which shows that the request got

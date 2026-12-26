@@ -14,13 +14,13 @@ mod ca;
 mod guard;
 mod limit;
 mod messages;
+mod replay;
 mod responses;
 mod secret;
 mod upstream;
 
 use std::convert::Infallible;
 use std::fmt;
-use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -35,9 +35,9 @@ use hyper::upgrade::OnUpgrade;
 use hyper::{Method, Request, Response, StatusCode, Uri, server};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use moatvm_log::{Event, Log};
+use moatvm_net::Listener;
 use moatvm_policy::{Body, Credentials, Decision, Grant, HostName, Mode, Policy, RequestPath, Source};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -47,6 +47,7 @@ use crate::ask::{Destination, Shown, Subject, Verdict};
 use crate::body::{Checked, Exchange, FromGuest, RequestBody, ResponseBody, Sending, Watched};
 use crate::ca::SessionCa;
 use crate::limit::{Allowed, Budget, Budgets, head_size};
+use crate::replay::Replay;
 use crate::secret::Secrets;
 use crate::upstream::{Connection, Failure, Upstream};
 
@@ -237,31 +238,26 @@ impl Proxy {
         self.ca.pem()
     }
 
-    /// Serves the guest on `listeners` until the future is dropped. Returns only if a listener cannot be used.
+    /// Serves the guest on `listeners` until the future is dropped.
     ///
-    /// All of them take the same: TLS, HTTP, and HTTP for a proxy (`CONNECT` and absolute URLs). The caller binds
-    /// them, because they belong into the network namespace of the VM, while the connections to the outside are made
-    /// where this runs. They must be non-blocking.
-    pub async fn serve(self, listeners: Vec<std::net::TcpListener>) -> io::Result<()> {
-        let listeners = listeners
-            .into_iter()
-            .map(TcpListener::from_std)
-            .collect::<io::Result<Vec<_>>>()?;
+    /// All of them take the same: TLS, HTTP, and HTTP for a proxy (`CONNECT` and absolute URLs). The caller makes them,
+    /// because they belong into the network of the VM, while the connections to the outside are made where this runs.
+    /// **Only the guest may reach them:** whoever does can send requests with the session's credentials.
+    pub async fn serve(self, listeners: Vec<impl Listener>) {
         let proxy = Arc::new(self);
         let mut accepting = JoinSet::new();
         for listener in listeners {
             accepting.spawn(Arc::clone(&proxy).accept(listener));
         }
         while accepting.join_next().await.is_some() {}
-        Ok(())
     }
 
-    async fn accept(self: Arc<Self>, listener: TcpListener) {
+    async fn accept(self: Arc<Self>, mut listener: impl Listener) {
         let mut connections = JoinSet::new();
         loop {
             tokio::select! {
                 accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => match accepted {
-                    Ok((stream, _)) => {
+                    Ok(stream) => {
                         connections.spawn(Arc::clone(&self).connection(stream));
                     }
                     // For example no file descriptors left. Wait, so that this does not become a busy loop.
@@ -272,13 +268,11 @@ impl Proxy {
         }
     }
 
-    async fn connection(self: Arc<Self>, stream: TcpStream) {
-        let _ = stream.set_nodelay(true); // only costs speed if it fails
-        let mut first = [0];
-        match timeout(HANDSHAKE_TIMEOUT, stream.peek(&mut first)).await {
+    async fn connection(self: Arc<Self>, stream: impl AsyncRead + AsyncWrite + Send + Unpin + 'static) {
+        match timeout(HANDSHAKE_TIMEOUT, Replay::new(stream)).await {
             // The type of a TLS handshake record. No HTTP method starts with it.
-            Ok(Ok(1)) if first == [0x16] => self.tls(stream, None).await,
-            Ok(Ok(1)) => {
+            Ok(Ok((0x16, stream))) => self.tls(stream, None).await,
+            Ok(Ok((_, stream))) => {
                 if let Some((upgrade, host)) = Arc::clone(&self).http(stream, Channel::Plain).await
                     && let Ok(upgraded) = upgrade.await
                 {

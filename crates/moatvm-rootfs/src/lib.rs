@@ -10,6 +10,7 @@
 
 mod archive;
 mod digest;
+mod disk;
 mod error;
 mod layer;
 mod manifest;
@@ -18,13 +19,6 @@ mod reference;
 mod source;
 mod store;
 mod tree;
-
-#[cfg(target_os = "linux")]
-#[path = "disk_linux.rs"]
-mod disk;
-#[cfg(not(target_os = "linux"))]
-#[path = "disk_other.rs"]
-mod disk;
 
 pub use digest::Digest;
 pub use error::Error;

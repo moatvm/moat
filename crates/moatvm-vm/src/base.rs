@@ -8,11 +8,12 @@
 
 use std::fs::{self, DirBuilder, File, TryLockError};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
+use crate::disk::copy_blocks;
 use crate::error::Context;
 use crate::{Error, Result};
 
@@ -199,47 +200,6 @@ fn copy(image: &File, to: &Path, size: u64, go_on: &dyn Fn() -> io::Result<()>) 
     // VMs run as users of their own and only read it.
     copy.set_permissions(fs::Permissions::from_mode(0o444))?;
     copy.sync_all()
-}
-
-/// Makes the new file `to` with `size` bytes from the start of `from`: shared blocks where the file system can do that,
-/// otherwise only the parts that hold data.
-///
-/// Whoever has opened `from` may change it meanwhile, or be the one who says where its data is (FUSE). That may spoil the
-/// copy, but the copy has its size, and this comes to an end if reading does. They share the file's position with us, so
-/// nothing here relies on it.
-fn copy_blocks(from: &File, to: &Path, size: u64, go_on: &dyn Fn() -> io::Result<()>) -> io::Result<File> {
-    let to = File::options().write(true).create_new(true).mode(0o600).open(to)?;
-    if rustix::fs::ioctl_ficlone(&to, from).is_ok() {
-        to.set_len(size)?;
-        return Ok(to);
-    }
-    to.set_len(size)?;
-    let mut buffer = vec![0; 1 << 20];
-    let mut at = 0;
-    while at < size {
-        let start = match rustix::fs::seek(from, rustix::fs::SeekFrom::Data(at)) {
-            Ok(start) => start,
-            Err(rustix::io::Errno::NXIO) => break, // only a hole is left
-            Err(e) => return Err(e.into()),
-        };
-        if start >= size {
-            break;
-        }
-        let end = rustix::fs::seek(from, rustix::fs::SeekFrom::Hole(start))?.min(size);
-        if start < at || end <= start {
-            return Err(io::Error::other("the file does not say where its data is"));
-        }
-        at = start;
-        while at < end {
-            go_on()?;
-            let most = usize::try_from(end - at).map_or(buffer.len(), |left| left.min(buffer.len()));
-            let piece = &mut buffer[..most];
-            from.read_exact_at(piece, at)?;
-            to.write_all_at(piece, at)?;
-            at += piece.len() as u64;
-        }
-    }
-    Ok(to)
 }
 
 #[cfg(test)]

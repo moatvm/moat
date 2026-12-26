@@ -80,7 +80,6 @@ impl Image {
 impl Store {
     /// Opens the store and makes its directory if there is none.
     pub fn open(config: StoreConfig) -> Result<Self> {
-        disk::check()?;
         let what = || format!("read the init process {}", config.init.display());
         let (init, init_size) = File::open(&config.init).and_then(Digest::of_reader).context(what)?;
         for dir in ["images", "tmp"] {
@@ -256,7 +255,6 @@ fn remove_leftovers(tmp: &Path) {
 }
 
 #[cfg(test)]
-#[cfg(target_os = "linux")]
 mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
@@ -267,6 +265,7 @@ mod tests {
 
     use super::*;
     use crate::archive::tests::{pax, raw};
+    use crate::manifest::ARCHITECTURE;
     use crate::tree::tests::{Entry::*, archive};
 
     /// An OCI layout with one image of two layers.
@@ -296,23 +295,25 @@ mod tests {
             format!(r#""digest":"{digest}","size":{}"#, bytes.len())
         };
         let layers: Vec<_> = layers.iter().map(|layer| format!("{{{}}}", add(layer))).collect();
-        let config =
-            add(br#"{"os":"linux","architecture":"amd64","config":{"Cmd":["tool"],"WorkingDir":"/work/here"}}"#);
+        let config = add(format!(
+            r#"{{"os":"linux","architecture":"{ARCHITECTURE}","config":{{"Cmd":["tool"],"WorkingDir":"/work/here"}}}}"#
+        )
+        .as_bytes());
         let manifest = add(format!(r#"{{"config":{{{config}}},"layers":[{}]}}"#, layers.join(",")).as_bytes());
         let index = add(format!(
-            r#"{{"manifests":[{{{manifest},"platform":{{"os":"linux","architecture":"amd64"}}}}]}}"#
+            r#"{{"manifests":[{{{manifest},"platform":{{"os":"linux","architecture":"{ARCHITECTURE}"}}}}]}}"#
         )
         .as_bytes());
         fs::write(dir.join("index.json"), format!(r#"{{"manifests":[{{{index}}}]}}"#)).expect("write");
     }
 
-    /// The pinned mke2fs. `make test` builds it.
-    fn mke2fs() -> PathBuf {
+    /// A program of the pinned e2fsprogs. `make test` builds them.
+    fn tool(name: &str) -> PathBuf {
         let dir = std::env::var_os("MOAT_TEST_ARTIFACTS").map_or_else(
             || PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".cache/moat/artifacts"),
             PathBuf::from,
         );
-        let path = dir.join("mke2fs");
+        let path = dir.join(name);
         assert!(path.exists(), "{} is missing: run `make mke2fs`", path.display());
         path
     }
@@ -320,21 +321,12 @@ mod tests {
     fn store(dir: &Path) -> Store {
         let init = dir.join("init");
         fs::write(&init, "the init process").expect("write");
-        Store::open(StoreConfig::new(dir.join("store"), init, mke2fs())).expect("open the store")
-    }
-
-    /// Debian leaves the directories of the administrator's commands out of a normal user's PATH.
-    fn tool(name: &str) -> Command {
-        let mut path = std::env::var_os("PATH").unwrap_or_default();
-        path.push(":/usr/sbin:/sbin");
-        let mut command = Command::new(name);
-        command.env("PATH", path);
-        command
+        Store::open(StoreConfig::new(dir.join("store"), init, tool("mke2fs"))).expect("open the store")
     }
 
     /// What debugfs says about a file system, without mounting it.
     fn debugfs(image: &Path, command: &str) -> String {
-        let output = tool("debugfs")
+        let output = Command::new(tool("debugfs"))
             .arg("-R")
             .arg(command)
             .arg(image)
@@ -391,7 +383,11 @@ mod tests {
 
     /// Whether the file system is sound, by e2fsck.
     fn assert_sound(image: &Path) {
-        let output = tool("e2fsck").arg("-fn").arg(image).output().expect("run e2fsck");
+        let output = Command::new(tool("e2fsck"))
+            .arg("-fn")
+            .arg(image)
+            .output()
+            .expect("run e2fsck");
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
     }
 

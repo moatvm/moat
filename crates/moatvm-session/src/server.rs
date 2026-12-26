@@ -799,8 +799,13 @@ fn is_user(stream: &UnixStream, uid: u32) -> bool {
     rustix::net::sockopt::socket_peercred(stream).is_ok_and(|peer| peer.uid.is_root() || peer.uid.as_raw() == uid)
 }
 
-/// There are no sessions on other systems so far.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+fn is_user(stream: &UnixStream, uid: u32) -> bool {
+    nix::unistd::getpeereid(stream).is_ok_and(|(peer, _)| peer.is_root() || peer.as_raw() == uid)
+}
+
+/// There are no sessions on other systems.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn is_user(_: &UnixStream, _: u32) -> bool {
     false
 }

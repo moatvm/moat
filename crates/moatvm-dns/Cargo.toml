@@ -10,11 +10,13 @@ publish.workspace = true
 
 [dependencies]
 moatvm-log.workspace = true
+moatvm-net.workspace = true
 moatvm-policy.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "time"] }
 
 [dev-dependencies]
 serde_json.workspace = true
+tokio = { workspace = true, features = ["net"] }
 
 [lints]
 workspace = true

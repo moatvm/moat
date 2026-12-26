@@ -4,7 +4,7 @@ Moat lets a coding agent run unattended in a microVM. This document says what Mo
 countermeasure answers which attack. It is the reference for design and for review: a change that weakens a
 countermeasure listed here is a security change.
 
-**Status:** in progress. Implemented so far, on Linux and joined by [`moat run`](run.md): the [resolver](dns.md) (attack
+**Status:** in progress. Implemented so far and joined by [`moat run`](run.md): the [resolver](dns.md) (attack
 3), the [proxy](proxy.md) (attacks 1, 2, 4, the proxy's part of 5), placeholders and a VM without the user's files
 (attack 6), the workspace as a clone and the result as a branch (attack 7), the VM ([vm.md](vm.md)) with its part of the
 countermeasures to attacks 5, 8 and 9: no route out, the jail, and limits on CPU, memory, disk and bandwidth, and the
@@ -71,6 +71,18 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | 14 | Get a yes the user did not mean | a drawn copy of Moat's menu, a question that comes up while the user types, a request that is swapped before the answer, so many questions that the user gives in | an answer counts only [behind the Moat key](ask.md#against-a-hostile-agent), after all of the question has been on the screen for a moment (a terminal that is too small takes no yes), and for the request it was shown with; one question per destination, few at a time, and one key that ends them; nothing leaves before the answer, no DNS query either |
 | 15 | Leave something for the next session | root in the VM changes the agent's program on the disk that other sessions start from | that disk is [read-only](vm.md#disks) for the guest, for Firecracker and for the VM's user, and each user has copies of their own; what a session writes is on a disk that is gone with the VM |
 
+**On macOS** six things differ, and four of them are weaker ([vm-macos.md](vm-macos.md#what-holds-the-vm)).
+The [red-team suite](red-team.md#on-macos) runs there as well, with the same attacks.
+
+| # | On macOS |
+|---|---|
+| 5 | The packets of the VM never get to the system: they end in a process of Moat's, which filters them as the firewall does on Linux. That process parses what the attacker sends, so it has no rights: no files, no network, no other programs or processes ([stack.md](stack.md#the-sandbox)) |
+| 7 | **A bit weaker:** the memory of Git is watched instead of limited when it reads the result ([run.md](run.md#workspace)) |
+| 8 | **Weaker:** the VM runs in a process of Apple's with Apple's sandbox, but as the user and not as a user of its own |
+| 9 | **Weaker:** the VM has a fixed number of processors, memory and disk, but no limits on what its disk and network carry. Memory that the guest has freed does not come back |
+| 12, 13 | There is no part with root, and so nothing to attack there. **Weaker:** other programs of the user can read the environment of `moat run`, which has the API key, because macOS has nothing like `PR_SET_DUMPABLE` ([limits](#limits)) |
+| 15 | Sessions share no disk: each starts from a clone of the image of its own, which its guest can only read ([vm-macos.md](vm-macos.md#the-vm)) |
+
 Every denial is written to the session log together with every connection and every DNS lookup, so that an attempt
 is visible afterwards.
 
@@ -87,7 +99,7 @@ What Moat does not protect against, by design:
   for a password ([run.md](run.md#terminal)).
 - **Programs of the user can use the user's sessions.** Whatever runs on the host with the user's rights can attach to a
   session, as it can read the user's files. The API key is not to be had there, and the memory of the session process
-  is closed to them (`PR_SET_DUMPABLE`). They can of course get it where the user has it from.
+  is closed to them (`PR_SET_DUMPABLE`; not on macOS). They can of course get it where the user has it from.
 - **Sessions of one user can notice each other.** They share a CPU and the cache of the disk they start from, so one can
   measure what another one has just read there. That tells which parts of the image are in use, and two hostile sessions
   could pass bits to each other that way.

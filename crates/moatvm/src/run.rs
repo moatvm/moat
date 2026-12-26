@@ -9,7 +9,6 @@ use moatvm_policy::{HostName, HostPattern, Mode, Policy, Preset};
 use moatvm_rootfs::Reference;
 use moatvm_session::agent::{self, Access, Agent, Provider};
 use moatvm_session::{Error, Imported, Machine, Repository, Server, Session, Spec, User, Viewed, client, hide_memory};
-use moatvm_vmd::SOCKET;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{EXIT_MOAT, EXIT_OK};
@@ -107,8 +106,8 @@ impl Values {
 
 /// Runs a session and returns the exit code of the program.
 pub fn run(args: RunArgs) -> Result<u8, Error> {
-    if !cfg!(target_os = "linux") {
-        return Err(Error::Invalid("microVMs run only on Linux so far".to_owned()));
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return Err(Error::Invalid("microVMs run only on Linux and macOS".to_owned()));
     }
     // Behind sudo this also gives up root, which nothing here needs.
     User::current()?;
@@ -144,6 +143,13 @@ pub fn session_process() -> Result<u8, Error> {
     let (server, Request { args, values }) = Server::background()?;
     let server = Arc::new(server);
     Ok(finish(&server, session(args, values, &server)))
+}
+
+/// The process that is the network of a VM on macOS.
+pub fn network_process() -> Result<u8, Error> {
+    moatvm_session::network_process()
+        .map(|()| EXIT_OK)
+        .map_err(Error::Invalid)
 }
 
 /// Tells everybody how the session has ended.
@@ -282,6 +288,9 @@ pub fn state(user: &User) -> Result<PathBuf, Error> {
     if let Some(dir) = from_env("MOAT_STATE_DIR")? {
         return Ok(dir);
     }
+    if cfg!(target_os = "macos") {
+        return Ok(user.home().join("Library/Application Support/moat"));
+    }
     // The specification says to ignore a relative one.
     let dir = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
@@ -292,17 +301,18 @@ pub fn state(user: &User) -> Result<PathBuf, Error> {
 
 /// Where the parts and the state are. `make dist` lays out the first.
 fn machine(user: &User) -> Result<Machine, Error> {
+    let program = std::env::current_exe().map_err(|e| Error::Invalid(format!("find this program: {e}")))?;
     let parts = match from_env("MOAT_LIB_DIR")? {
         Some(dir) => dir,
         None => {
-            let program = std::env::current_exe().map_err(|e| Error::Invalid(format!("find this program: {e}")))?;
             let prefix = program.parent().and_then(|dir| dir.parent());
             prefix.map_or_default(|dir| dir.join("lib/moat"))
         }
     };
     if !parts.is_dir() {
+        let kernel = if cfg!(target_os = "macos") { "vmlinux, " } else { "" };
         return Err(Error::Invalid(format!(
-            "{} does not exist: it should have mke2fs, moat-init and the image \
+            "{} does not exist: it should have {kernel}mke2fs, moat-init and the image \
              (make dist, or set MOAT_LIB_DIR)",
             parts.display()
         )));
@@ -310,7 +320,10 @@ fn machine(user: &User) -> Result<Machine, Error> {
     Ok(Machine {
         state: state(user)?,
         parts,
-        service: SOCKET.into(),
+        #[cfg(not(target_os = "macos"))]
+        service: moatvm_vmd::SOCKET.into(),
+        #[cfg(target_os = "macos")]
+        program,
     })
 }
 

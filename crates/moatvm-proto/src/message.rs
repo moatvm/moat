@@ -28,6 +28,8 @@ pub enum Request {
     GetFile { path: String },
     /// Connect to a TCP port on the guest's loopback interface. After [`Reply::Ok`] both sides send `Data` and `Eof`.
     Connect { port: u16 },
+    /// Set the clock to the host's time of day, in milliseconds since 1970, if it is behind.
+    SetClock { unix_ms: u64 },
     /// End the VM: SIGTERM to every process, SIGKILL to what is left after `grace_ms`, sync, reboot.
     Shutdown { grace_ms: u32 },
 }
@@ -115,6 +117,7 @@ mod tests {
              r#"{"op":"exec","args":["claude"],"env":{"A":"b"},"cwd":"","user":"","tty":{"rows":24,"cols":80}}"#),
             (Request::Signal { process: 1, signal: 15 }, r#"{"op":"signal","process":1,"signal":15}"#),
             (Request::Connect { port: 3000 }, r#"{"op":"connect","port":3000}"#),
+            (Request::SetClock { unix_ms: 1_798_308_348_000 }, r#"{"op":"set_clock","unix_ms":1798308348000}"#),
         ];
         for (request, json) in requests {
             assert_eq!(serde_json::to_string(&request).expect("encode"), json);

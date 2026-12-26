@@ -16,11 +16,13 @@ publish = false
 [workspace.dependencies]
 moatvm-dns = { path = "crates/moatvm-dns" }
 moatvm-log = { path = "crates/moatvm-log" }
+moatvm-net = { path = "crates/moatvm-net" }
 moatvm-policy = { path = "crates/moatvm-policy" }
 moatvm-proto = { path = "crates/moatvm-proto" }
 moatvm-proxy = { path = "crates/moatvm-proxy" }
 moatvm-rootfs = { path = "crates/moatvm-rootfs" }
 moatvm-session = { path = "crates/moatvm-session" }
+moatvm-stack = { path = "crates/moatvm-stack" }
 moatvm-vm = { path = "crates/moatvm-vm" }
 moatvm-vmd = { path = "crates/moatvm-vmd" }
 serde = { version = "1.0.230", features = ["derive"] }

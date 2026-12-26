@@ -51,6 +51,8 @@ has started from for 30 days is removed when the next VM starts. A VM that runs 
 with those there can be more than four on the disk. One copy at a time is made for each user; VMs whose image is there
 already do not wait for it.
 
+On macOS every VM has a [clone](vm-macos.md#the-vm) of its own instead.
+
 **The disk for what is written** is made by `mke2fs` in 13 ms and takes 4 MB until the guest writes to it. It has no
 journal: after a crash nobody needs it.
 
@@ -248,5 +250,4 @@ addresses, the host's own addresses, IPv6, forged sources, other protocols) and 
 ## Not here yet
 
 - Snapshots, if a start ever has to be faster than booting ([concept](concept.md#images)).
-- The macOS backend (phase 3), which will offer the same interface.
 - A limit on the memory of all VMs together. `moat-vmd` limits those of each user.

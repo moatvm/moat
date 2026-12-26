@@ -4,7 +4,8 @@
 #
 #   deploy/build-image.sh NAME OUT_DIR
 #
-# DOCKER=podman picks the engine. OUT_DIR is replaced if it is an OCI layout already.
+# The image is for the processor of this machine. DOCKER=podman picks the engine. OUT_DIR is replaced if it is an OCI
+# layout already.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -20,7 +21,11 @@ mkdir -p "$(dirname "$out")"
 work=$(mktemp -d "$(dirname "$out")/image.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-build=(--platform linux/amd64 --target "$name" -t "localhost/moat-$name" "$root/images")
+case $(uname -m) in
+  aarch64 | arm64) platform=linux/arm64 ;;
+  *) platform=linux/amd64 ;;
+esac
+build=(--platform "$platform" --target "$name" -t "localhost/moat-$name" "$root/images")
 case $(basename "$docker") in
   podman*)
     "$docker" build "${build[@]}"

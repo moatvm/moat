@@ -74,9 +74,9 @@ Questions of the agent to the terminal get no answer while nobody is there.
 
 ## The socket
 
-Every session listens at `run/<session>` in the state directory. Only the user can enter that directory, so nobody else can
-connect or put another socket there. The session process also asks the kernel who is at the other end (`SO_PEERCRED`): the
-user or root, nobody else.
+Every session listens at `run/<session>` in the state directory. Only the user can enter that directory, so nobody else
+can connect or put another socket there. The session process also asks the kernel who is at the other end
+(`SO_PEERCRED`, on macOS `getpeereid`): the user or root, nobody else.
 
 The messages are frames as in the [guest protocol](proto.md#frames), with JSON in them. The first one names the
 version of the protocol and what the connection is for:
@@ -85,7 +85,7 @@ version of the protocol and what the connection is for:
 |---|---|
 | `info` | name, agent, state, age and repository of the session, how many questions are open, and how programs run in its VM |
 | `attach` | keys, sizes and answers to [questions](ask.md) in one direction, output and the open questions in the other |
-| `dial` | hands over an open connection to `moat-init` in the VM |
+| `dial` | hands over an open connection to `moat-init` in the VM. The other side confirms it with one byte, and until then the session process keeps the connection open, too: macOS closes one that is on its way otherwise |
 | `stop` | ends the agent as SIGTERM does, and says how the session goes on until it is over |
 
 A session keeps the version it was started with. A newer `moat` is told so instead of guessing.
@@ -146,4 +146,4 @@ because they have not done anything.
 | The screen: random output drawn from memory equals the original; keys, queues, messages | nothing | `make test` |
 | Session process and view on pseudo-terminals, against the real `moat-init` server without a VM: leaving, coming back, displacing, a terminal that takes nothing, strangers at the socket | Linux | `make test` |
 | `pull` during a session, history that was rewritten, a branch that is checked out | Git, Linux | `make test` |
-| The program itself: `moat run claude`, leave, and everything else | [`moat-vmd`](vmd.md#installing-it), KVM, Docker or Podman | `make test-session` |
+| The program itself: `moat run claude`, leave, and everything else | Docker or Podman, on Linux also [`moat-vmd`](vmd.md#installing-it) and KVM | `make test-session` |

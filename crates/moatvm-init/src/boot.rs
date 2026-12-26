@@ -239,11 +239,19 @@ fn shut_down(processes: &Processes, grace: Duration) {
     end()
 }
 
-/// Ends the VM: with `reboot=k` on the kernel command line Firecracker exits when the guest reboots.
+/// Ends the VM.
+///
+/// On x86_64 Firecracker exits when the guest reboots, with `reboot=k` on the kernel command line, and has nothing to
+/// power off with. On aarch64 the hypervisor can do both, and Virtualization.framework starts a guest that reboots again.
 fn end() -> ! {
     sync();
-    let Err(err) = reboot(RebootMode::RB_AUTOBOOT);
-    log!("reboot: {}", err.desc());
+    let mode = if cfg!(target_arch = "aarch64") {
+        RebootMode::RB_POWER_OFF
+    } else {
+        RebootMode::RB_AUTOBOOT
+    };
+    let Err(err) = reboot(mode);
+    log!("end the VM: {}", err.desc());
     // PID 1 must not exit. The host kills the VM when it does not end by itself.
     loop {
         thread::park();

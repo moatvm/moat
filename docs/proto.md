@@ -39,6 +39,7 @@ output.
 | `put_file` | `ok`, then the host sends `Data`… `Eof`, then `ok` | the workspace's bundle, the session CA |
 | `get_file` | `ok`, then the guest sends `Data`… `Eof` | the result |
 | `connect` | `ok`, then `Data`… `Eof` in both directions | `--publish`: a TCP port on the guest's loopback |
+| `set_clock` | `ok` | the time of day of the host, after which the guest [sets its clock](init.md#the-clock) |
 | `shutdown` | `ok`, then the VM ends | stopping cleanly |
 
 Instead of the expected reply the guest can always send `error` with a message.

@@ -37,11 +37,13 @@ the maintainer before implementing it.
 | `crates/moatvm-init` | PID 1 in the VM, binary `moat-init`, a static Linux binary ([docs/init.md](docs/init.md)) |
 | `crates/moatvm-policy` | the policy: `moat.toml`, rules, presets ([docs/policy.md](docs/policy.md)) |
 | `crates/moatvm-log` | the session log as JSON lines, shared by all parts ([docs/log.md](docs/log.md)) |
+| `crates/moatvm-net` | how the proxy and the resolver get what the guest sends ([docs/net.md](docs/net.md)) |
+| `crates/moatvm-stack` | the network of a VM on macOS: packet filter and TCP/IP stack ([docs/stack.md](docs/stack.md)) |
 | `crates/moatvm-dns` | the resolver ([docs/dns.md](docs/dns.md)) |
 | `crates/moatvm-proxy` | the policy proxy ([docs/proxy.md](docs/proxy.md)), questions to the user and upload limits ([docs/ask.md](docs/ask.md)) |
 | `crates/moatvm-rootfs` | OCI images to ext4 root file systems ([docs/rootfs.md](docs/rootfs.md)) |
-| `crates/moatvm-vm` | the Firecracker microVM, its jail and its network ([docs/vm.md](docs/vm.md)) |
-| `crates/moatvm-vmd` | the only part with root: makes one VM per connection, binary `moat-vmd`, and its client ([docs/vmd.md](docs/vmd.md)) |
+| `crates/moatvm-vm` | the Firecracker microVM, its jail and its network ([docs/vm.md](docs/vm.md)), and the backend for macOS ([docs/vm-macos.md](docs/vm-macos.md)) |
+| `crates/moatvm-vmd` | on Linux the only part with root: makes one VM per connection, binary `moat-vmd`, and its client ([docs/vmd.md](docs/vmd.md)) |
 
 ## Platforms
 
@@ -70,14 +72,15 @@ or let rustup install it on first use. To change the Rust version, edit both fil
 | Lint (pinned versions agree, `cargo fmt --check`, clippy and rustdoc `-D warnings` for Linux and macOS, licenses and sources of the dependencies; [docs/ci.md](docs/ci.md#lint)) | `make lint` |
 | Known vulnerabilities in the dependencies (needs the network) | `make advisories` |
 | Firewall tests, on Linux as root | `make test-root` |
-| Tests with real microVMs, on Linux with KVM as root | `make test-vm` |
-| The pinned `mke2fs` for the tests of `moatvm-rootfs` (`make test` runs it, on Linux) | `make mke2fs` |
+| Tests with real microVMs, on Linux with KVM as root, or on macOS on Apple silicon | `make test-vm` |
+| The pinned `mke2fs` for the tests of `moatvm-rootfs` (`make test` runs it) | `make mke2fs` |
 | The images of `moat run` (`images/Dockerfile`), part of the next one | `make images` |
-| `moat` with Firecracker, kernel and images, into `target/dist` | `make dist` |
-| Install that with the service `moat-vmd` ([docs/vmd.md](docs/vmd.md)), before the next three | `sudo make install` |
+| `moat` with kernel, images and on Linux Firecracker, into `target/dist` | `make dist` |
+| On Linux: install that with the service `moat-vmd` ([docs/vmd.md](docs/vmd.md)), before the next three | `sudo make install` |
 | Attacks on `moat-vmd` by a user in the group `moat`, on Linux with KVM | `make test-vmd` |
-| Tests of whole sessions against the real services, on Linux with KVM, as that user | `make test-session` |
-| Attacks from inside of whole sessions ([docs/red-team.md](docs/red-team.md)), on Linux with KVM as root | `make test-red-team` |
+| Tests of whole sessions against the real services, on Linux with KVM as that user, or on macOS on Apple silicon | `make test-session` |
+| Attacks from inside of whole sessions ([docs/red-team.md](docs/red-team.md)), on Linux with KVM as root, or on macOS on Apple silicon | `make test-red-team` |
+| A session while the Mac sleeps: somebody has to put it to sleep | `make test-sleep` |
 | Sign-offs of the commits since `origin/main`, as CI checks them | `make signoff` |
 | Format | `make fmt` |
 | The static `moat-init` / its tests in a microVM (needs KVM, [docs/init.md](docs/init.md#tests)) | `make build-init` / `make test-init-vm KERNEL=…` |

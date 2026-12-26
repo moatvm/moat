@@ -104,7 +104,7 @@ reached neither from the VM nor through the proxy.
 | Part | Linux | macOS |
 |---|---|---|
 | Hypervisor | Firecracker with the jailer, a user of its own per VM, cgroup v2, seccomp | Apple Virtualization.framework (through the Rust bindings `objc2-virtualization`) |
-| Network of the VM | tap device in a network namespace of its own; nftables lets only the proxy and the resolver through | userspace network (smoltcp) in the session process, no device into the LAN |
+| Network of the VM | tap device in a network namespace of its own; nftables lets only the proxy and the resolver through | userspace network (smoltcp) in a process of its own without rights, no device into the LAN |
 | Workspace | disk image or transfer over vsock (Firecracker has no virtiofs) | additionally virtiofs |
 | Start | boot from a shared read-only disk with an overlay | the same; later perhaps a saved VM state (macOS 14 and newer) |
 
@@ -121,7 +121,7 @@ policy proxy on the host. It is the only way out and the only place where policy
 
 1. **No forwarding.** The host forwards nothing for the VM and masquerades nothing. On Linux, nftables enforces that
    at the tap interface (protection against spoofing, drop for everything except the proxy and DNS). On macOS there
-   is no network device into the LAN at all: the network stack runs in userspace (smoltcp) in the session process.
+   is no network device into the LAN at all: the network stack runs in userspace (smoltcp), in a process without rights.
 2. **Transparent proxy.** TCP 80 and 443 from the VM end at the proxy, wherever the agent wanted to connect. The image
    also sets `HTTP(S)_PROXY`, so that well-behaved tools use it directly. Other ports and UDP are dropped, except DNS
    to the host's resolver and ports the policy explicitly allows (for example SSH to a Git host).
@@ -300,7 +300,7 @@ Every phase ends with something usable and a test that tries to get around the s
    Cargo, Go, Maven, apt; a shared disk for a fast start; documentation and threat model in the repository. Gate: start
    in under one second, the red-team suite in CI on a runner with KVM.
 3. **macOS.** Virtualization.framework, userspace network, workspace `mount` over virtiofs. Gate: the same red-team
-   suite green on a Mac.
+   suite green on a Mac. Started before phase 2 on a branch ([vm-macos.md](vm-macos.md)).
 4. **Servers and CI.** Serve mode with the API, a GitHub Action, several sessions per host, a package cache with a
    minimum age and an OSV check.
 
@@ -338,10 +338,10 @@ What that means already for the first version:
 | # | Question | Decision |
 |---|---|---|
 | 1 | Own project or a contribution to Matchlock? | **Own project, with the proxy as a library that can be used on its own.** L7 presets, `ask` and budgets are the core of the proxy, not an addition, and the core has to fit Iceway and the control plane. |
-| 2 | Which platform first? | **Linux first** (phases 1 and 2), macOS in phase 3. The security model is tested most strictly there. |
+| 2 | Which platform first? | **Linux first** (phases 1 and 2), macOS in phase 3. The security model is tested most strictly there. Work on macOS began before phase 2, on a branch. |
 | 3 | Name and place of the repository | **Moat**: the CLI is `moat`; the GitHub organization, the domain and the package names are `moatvm`. |
 | 4 | Language | **Rust for everything that runs at the user** (CLI, proxy, resolver, init, later the host agent); **Go for the control plane**. The recommendation had been Go for everything. |
-| 5 | Hypervisor on macOS | **Virtualization.framework** (`objc2-virtualization`), not libkrun. Maintained by Apple, virtiofs built in, no additional C project to ship. |
+| 5 | Hypervisor on macOS | **Virtualization.framework** (`objc2-virtualization`), not libkrun. The network stack that replaces nftables there runs in a process of its own, away from the credentials. Maintained by Apple, virtiofs built in, no additional C project to ship. |
 | 6 | TLS termination on by default? | **On.** Without it there are no path rules, no protection against fronting and no placeholder secrets. Pass-through only for hosts with pinning, marked in the log. |
 | 7 | Default network mode | **`ask` when there is a terminal, otherwise `deny`.** Always with the preset of the chosen agent, so that it starts at all. |
 | 8 | Default workspace | **`git`.** The result is a branch that can be reviewed, hooks do not run, several agents in parallel work by themselves. |

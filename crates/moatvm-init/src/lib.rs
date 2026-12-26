@@ -9,6 +9,8 @@ pub mod resolve;
 #[cfg(target_os = "linux")]
 pub mod boot;
 #[cfg(target_os = "linux")]
+mod clock;
+#[cfg(target_os = "linux")]
 mod exec;
 #[cfg(target_os = "linux")]
 mod files;
