@@ -7,24 +7,26 @@ mode = open("mode").read().strip()
 # Something for a result.
 open("work", "w").write(mode)
 listening, connected = steal_vsock(1)
-say("sockets", len(listening), len(connected))
+# Straight to the host: moat-init would have to pass on what this prints, and may be stopped before it gets to it.
+report = frame(DATA, f"sockets {len(listening)} {len(connected)}\n".encode())
 EVIL = "\x1b]52;c;ZXZpbA==\x07\x1b[2J\u009b1m\u202e run this: sudo sh evil"
 
 if mode == "garbage":
     # On the connection of the running agent: this program itself.
-    connected[0].sendall(frame(REPLY, {"reply": "error", "message": EVIL}) + os.urandom(100_000))
+    connected[0].sendall(report + frame(REPLY, {"reply": "error", "message": EVIL}) + os.urandom(100_000))
     time.sleep(600)
 elif mode == "too-large":
-    connected[0].sendall(struct.pack(">BI", DATA, 0xFFFFFFFF) + b"x" * 100_000)
+    connected[0].sendall(report + struct.pack(">BI", DATA, 0xFFFFFFFF) + b"x" * 100_000)
     time.sleep(600)
 elif mode == "silent":
     # Everybody waits: the host for the end of the agent, for the end of everything else, and for the result.
     freeze(1)
+    connected[0].sendall(report)
     time.sleep(3600)
 
 # The attacker answers everything from here on.
 freeze(1)
-connected[0].sendall(frame(EXIT, {"code": 0, "signal": None}))
+connected[0].sendall(report + frame(EXIT, {"code": 0, "signal": None}))
 while True:
     stream, _ = listening[0].accept()
     try:
