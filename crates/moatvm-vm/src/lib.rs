@@ -23,8 +23,6 @@ mod host;
 #[cfg(target_os = "linux")]
 mod net;
 #[cfg(target_os = "linux")]
-pub mod service;
-#[cfg(target_os = "linux")]
 mod slot;
 
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};

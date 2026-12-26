@@ -69,10 +69,6 @@ pub struct Image {
 }
 
 impl Image {
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     /// Makes a copy of the file system for one session. `path` must not exist.
     pub fn clone_to(&self, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref();
@@ -83,8 +79,7 @@ impl Image {
 impl Store {
     /// Opens the store and makes its directory if there is none.
     pub fn open(config: StoreConfig) -> Result<Self> {
-        let root = rustix::process::geteuid().is_root() && std::env::var_os("MOAT_TAR").is_none();
-        Self::open_as(config, if root { Privileges::Root } else { Privileges::Tar })
+        Self::open_as(config, Privileges::Root)
     }
 
     fn open_as(config: StoreConfig, privileges: Privileges) -> Result<Self> {
@@ -170,14 +165,7 @@ impl Store {
         }
         self.add_ours(&mut tree, &config)?;
 
-        let staging = if self.privileges == Privileges::Tar {
-            let tar = staging.join("root.tar");
-            disk::write_tar(&tree, &layers, &tar)?;
-            tar
-        } else {
-            disk::extract(&tree, &layers, &staging, self.privileges)?;
-            staging
-        };
+        disk::extract(&tree, &layers, &staging, self.privileges)?;
         // The space is better used for the file system.
         fs::remove_dir_all(&blobs).context(|| "remove the layers".to_owned())?;
 
@@ -318,9 +306,7 @@ mod tests {
 
     /// Without root, owners and device nodes are left out, so everything else is tested everywhere.
     fn privileges() -> Privileges {
-        if std::env::var_os("MOAT_TAR").is_some() {
-            Privileges::Tar
-        } else if rustix::process::geteuid().is_root() {
+        if rustix::process::geteuid().is_root() {
             Privileges::Root
         } else {
             Privileges::None
@@ -369,7 +355,7 @@ mod tests {
         assert!(stat("/escape").contains("/../../../tmp"), "{}", stat("/escape"));
         assert!(stat("/work/here").contains("Type: directory"));
         assert!(stat("/tmp").contains("Mode:  01777"), "{}", stat("/tmp"));
-        if privileges() != Privileges::None {
+        if privileges() == Privileges::Root {
             let tool = stat("/bin/tool");
             assert!(tool.contains("User:    12   Group:    34"), "{tool}");
             assert!(stat("/null").contains("Type: character special"));

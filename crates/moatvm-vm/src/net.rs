@@ -204,19 +204,6 @@ pub struct Denials {
     socket: OwnedFd,
 }
 
-impl From<OwnedFd> for Denials {
-    /// A subscription that another process has made. Reading needs no rights.
-    fn from(socket: OwnedFd) -> Self {
-        Self { socket }
-    }
-}
-
-impl AsFd for Denials {
-    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
-        self.socket.as_fd()
-    }
-}
-
 impl Denials {
     /// Subscribes to the packet log of the namespace this thread is in.
     fn open() -> io::Result<Self> {

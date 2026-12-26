@@ -17,8 +17,7 @@ use moatvm_proto::host::{Dial, Guest};
 use moatvm_proto::{Exec, Exit};
 use moatvm_proxy::Proxy;
 use moatvm_rootfs::{Reference, Store, StoreConfig};
-use moatvm_vm::service::Service;
-use moatvm_vm::{Denials, HOST_ADDRESS};
+use moatvm_vm::{Denials, HOST_ADDRESS, Host, HostConfig, NewVm, Vm, VmSpec};
 use rustix::process::{Resource, getrlimit, setrlimit};
 use tokio::runtime::Runtime;
 
@@ -80,7 +79,7 @@ pub struct Outcome {
 }
 
 /// Opens vsock connections into the VM of the session.
-struct Dialer(Arc<Service>);
+struct Dialer(Arc<Vm>);
 
 impl Dial for Dialer {
     fn dial(&self, port: u32) -> io::Result<UnixStream> {
@@ -92,7 +91,7 @@ impl Dial for Dialer {
 /// what it could reach.
 pub struct Session {
     guest: Arc<Guest<Dialer>>,
-    vm: Arc<Service>,
+    vm: Arc<Vm>,
     denials: DenialLog,
     signals: Signals,
     runtime: Runtime,
@@ -115,6 +114,15 @@ impl Session {
         } = spec;
         state::prepare(&machine.state)?;
         let part = |name: &str| machine.parts.join(name);
+        let host = Host::open(HostConfig {
+            dir: machine.state.join("vms"),
+            firecracker: part("firecracker"),
+            jailer: part("jailer"),
+            kernel: part("vmlinux"),
+        })?;
+        for problem in host.problems() {
+            progress(&format!("left by an earlier session: {problem}"));
+        }
         raise_open_files();
 
         let (dir, log) = SessionDir::create(&machine.state, repository.user())?;
@@ -128,6 +136,8 @@ impl Session {
 
         progress("preparing the image (the first time this takes some minutes)");
         let image = Store::open(StoreConfig::new(machine.state.join("images"), part("moat-init")))?.get(&image)?;
+        let rootfs = dir.work.join("rootfs.ext4");
+        image.clone_to(&rootfs)?;
 
         let presets: Vec<_> = policy.presets.iter().map(|preset| preset.name()).collect();
         log.record(&Event::Session {
@@ -145,9 +155,9 @@ impl Session {
         .map_err(|e| Error::io("write the session log", e))?;
 
         progress("starting the VM");
-        let socket = std::env::var_os("MOAT_VMD").unwrap_or_else(|| "/run/moat-vmd.sock".into());
-        let rootfs = File::open(image.path()).map_err(|e| Error::io("open the image", e))?;
-        let (vm, sockets, denials) = Service::prepare(Path::new(&socket), &rootfs, 2, 4096)?;
+        let mut spec = VmSpec::new(rootfs);
+        spec.hostname = format!("moat-{}", dir.name);
+        let NewVm { vm, sockets, denials } = host.prepare(&spec)?;
         // Everything the guest can reach is there before the guest is.
         let policy = Arc::new(policy);
         let proxy = Proxy::new(Arc::clone(&policy), Arc::clone(&log), agent.secrets)?;
@@ -158,8 +168,7 @@ impl Session {
         runtime.spawn(resolver.serve(sockets.dns_udp, sockets.dns_tcp));
         let denials = DenialLog::start(denials, Arc::clone(&log));
 
-        vm.boot()?;
-        let vm = Arc::new(vm);
+        let vm = Arc::new(vm.boot()?);
         let guest = Arc::new(Guest::new(Dialer(Arc::clone(&vm))));
         let session = Self {
             exec: Exec {
@@ -255,7 +264,7 @@ impl Session {
         // The guest is not needed any more, so it is gone before anybody looks at what it sent.
         let counters = vm.counters();
         drop(guest);
-        let ended = Arc::into_inner(vm).map_or(Ok(()), Service::kill);
+        let ended = Arc::into_inner(vm).map_or(Ok(()), Vm::kill);
         denials.stop();
 
         let mut left_behind = Vec::new();
