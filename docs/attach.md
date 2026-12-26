@@ -1,0 +1,139 @@
+# Leaving a session and coming back
+
+The agent does not depend on the window it was started in. If that window closes, the agent goes on, and `moat attach`
+shows it again, in the same terminal or in another one. Meanwhile the user can look after the session without stopping
+the agent.
+
+```bash
+moat ls                          # the user's sessions
+moat attach [<session>]          # show the agent again
+moat exec [<session>] [-- <cmd>] # run a program next to the agent, or a shell
+moat pull [<session>]            # take over what the agent has committed so far
+moat stop [<session>]            # end the agent and take over its work
+```
+
+Without a name, a command means the only session there is. None of them needs root, only `moat run` does
+([vm.md](vm.md#privileges)).
+
+While the agent has the terminal, one key belongs to Moat: **Ctrl-Q**. It opens a small menu:
+
+| Key | |
+|---|---|
+| `d` | leave, the agent goes on |
+| `s` | stop the agent and fetch its work |
+| Ctrl-Q | send Ctrl-Q to the agent |
+| Esc | back to the agent |
+
+`MOAT_KEY` chooses another key, such as `ctrl-g`, or none (`none`). `sudo` drops the variable, so `moat run` needs
+`sudo --preserve-env=MOAT_KEY`.
+
+## Two processes
+
+```
+moat run ──starts──▶ session process ──vsock──▶ VM
+   │                   │  the agent's terminal and its screen
+   └── socket pair ────┤
+moat attach ──socket───┘
+```
+
+`moat run` at a terminal starts itself a second time, as the **session process**. That one has the VM, the proxy, the
+resolver and the log. It is in a session of its own (`setsid`), so neither a closed window nor Ctrl-C reaches it. What
+it shall do comes over a socket pair and not in its arguments or its environment, because that includes the API key.
+
+What stays in the terminal is only a **view**: it shows what the session process sends and passes on keys. Views come and go,
+one at a time. If a second one attaches, the first one is told so and ends.
+
+Without a terminal (`moat run claude -- -p … | jq`, a CI job) there is nothing to leave: the session runs in the process
+that was started and ends with it, as before. It can still be listed, stopped and used with `exec` and `pull`.
+
+As long as the VM starts there is nothing to come back to: if the window closes then, the session ends.
+
+There is no service that has to run all the time. When the session ends, so does its process.
+
+## The screen
+
+A terminal only knows what was printed to it, so somebody has to remember the screen for the next one. The session
+process does, with the terminal emulator [avt](https://github.com/asciinema/avt). It is fed with what has passed the
+[terminal filter](run.md#terminal), never with raw output, and it remembers 1000 lines above the screen. What avt does not
+know Moat keeps itself: modes such as mouse reports and bracketed paste, the keyboard protocols, the shape of the cursor
+and the title.
+
+Attaching sets the size of the agent's terminal to that of the new one, draws the screen from memory and goes on with
+what the agent prints. If the emulator fails on something, Moat starts it anew and makes the agent draw everything again
+by changing the size.
+
+**A terminal that takes nothing cannot stop the agent.** A slow one slows the agent down, as always. After 10 s in which
+it has taken nothing at all it is detached.
+
+What gets lost when the screen is drawn from memory, until the agent draws the place again: accents that are characters
+of their own, colored emoji variants of characters that also exist as text, and styles of underlining.
+Questions of the agent to the terminal get no answer while nobody is there.
+
+## The socket
+
+Every session listens at `run/<session>` in the state directory. Root owns the directory `run`, so nobody can put
+another socket there. The socket itself belongs to the user, with mode 0600, and the session process also asks the
+kernel who is at the other end (`SO_PEERCRED`): the user or root, nobody else.
+
+The messages are frames as in the [guest protocol](proto.md#frames), with JSON in them. The first one names the
+version of the protocol and what the connection is for:
+
+| Operation | |
+|---|---|
+| `info` | name, agent, state, age and repository of the session, and how programs run in its VM |
+| `attach` | keys and sizes in one direction, output in the other |
+| `dial` | hands over an open connection to `moat-init` in the VM |
+| `stop` | ends the agent as SIGTERM does, and says how the session goes on until it is over |
+
+A session keeps the version it was started with. A newer `moat` is told so instead of guessing.
+
+**The session process is root and its clients are not**, so it does nothing for them that the user could not do anyway.
+No operation takes a path, a command or an environment. `exec` and `pull` do their work in the client, as the user, over
+the connection from `dial`: the session process only opens it. The size of messages, the time to send the first
+one and the number of connections (64) are limited.
+
+The agent cannot reach the socket: it is on the host, and the VM has no connection that starts there.
+
+## `exec`
+
+`moat exec -- git log` runs a program in the VM, `moat exec` alone a shell. It runs as the user of the image, in the workspace, with the environment of the
+agent. It has a terminal if standard input and output are one, with the same filter, and `moat` exits with its code. A
+program that still runs when the agent ends is killed: everything in the VM is.
+
+## `pull`
+
+`moat pull` takes over the commits the agent has made so far and leaves the agent alone. What is not committed stays in
+the VM, and Moat says that there is something. The way back is the one at the [end of a session](run.md#workspace), with
+the same quarantine and the same checks.
+
+The commits go to `moat/<session>`. The end of the session moves that branch on. Moat never throws away
+commits: if the agent has rewritten its history, or the user has added something to the branch or has it checked out, the
+new state goes to `moat/<session>-2`, and so on, and Moat says so.
+
+## The end
+
+If somebody is attached, they see how the work is fetched, as always. If nobody is, everything Moat says is also in
+`sessions/<session>.txt`, next to the log, and `moat attach <session>` shows that for a session that has ended.
+Output of the agent is not in there.
+
+`moat run` and `moat attach` exit with the code of the agent if they are there at the end, with 0 after `d`, and with
+128 plus the number of the signal if one ended them. No signal to a view ends the agent; `moat stop` does.
+
+## Limits
+
+- **The host must stay on.** A session does not survive a restart, and neither does the VM a crash of its session
+  process ([run.md](run.md#signals-and-crashes)).
+- **`KillUserProcesses=yes` in systemd-logind** ends everything that belongs to a login when the user logs out, also
+  what they have started with `sudo`. Debian, Ubuntu and Arch have it off; where it is on, a session ends with the login.
+- **The menu can be imitated.** The agent draws the whole screen, so it can also draw this menu. It does not get the
+  Moat key, though: if Ctrl-Q opens a menu, it is the real one.
+- **`ls` shows sessions of the user only.** Root sees its own as well, not everybody's.
+
+## How it is tested
+
+| Test | Needs | Command |
+|---|---|---|
+| The screen: random output drawn from memory equals the original; keys, queues, messages | nothing | `make test` |
+| Session process and view on pseudo-terminals, against the real `moat-init` server without a VM: leaving, coming back, displacing, a terminal that takes nothing, strangers at the socket | Linux | `make test` |
+| `pull` during a session, history that was rewritten, a branch that is checked out | Git, Linux | `make test` |
+| The program itself: `moat run claude`, leave, and everything else as the user without root | root, KVM, Docker or Podman | `make test-session` |
