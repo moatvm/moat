@@ -14,6 +14,9 @@ use crate::{Error, Exec, Exit, INPUT_WINDOW, PORT, Reply, Request, VERSION, WinS
 
 /// How long the guest may take to answer a request.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long it may take to start a program with [`Guest::run`]. A guest that is out of memory needs a while, but one that
+/// says nothing at all must not take all the time the program would have.
+const START_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long one attempt of [`Guest::wait_ready`] may take, and the pause before the next one.
 const READY_ATTEMPT: Duration = Duration::from_secs(1);
 const READY_PAUSE: Duration = Duration::from_millis(5);
@@ -101,8 +104,9 @@ impl<D: Dial> Guest<D> {
 
     /// Runs a program without input and collects its output.
     pub fn run(&self, exec: &Exec, limits: Limits) -> Result<Completed, Error> {
-        let until = Instant::now() + limits.time;
-        let Process { mut output, stdin, .. } = self.start(exec, until)?;
+        let start = Instant::now();
+        let until = start + limits.time;
+        let Process { mut output, stdin, .. } = self.start(exec, until.min(start + START_TIMEOUT))?;
         output.until = Some(until);
         stdin.close_by(Some(until))?;
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());

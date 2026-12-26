@@ -28,6 +28,10 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a destination may take nothing of a request.
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// What is kept of a response that the guest does not read, and the longest head of one. The guest can have some
+/// thousands of these connections, and by default hyper keeps more than 400 KiB for each.
+const MAX_BUFFER: usize = 64 * 1024;
+
 /// Why a request did not get to its destination.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Failure {
@@ -103,7 +107,9 @@ impl Upstream {
         } else {
             Box::new(tcp)
         };
-        let (sender, connection) = http1::handshake(TokioIo::new(NoStall::new(stream, STALL_TIMEOUT)))
+        let (sender, connection) = http1::Builder::new()
+            .max_buf_size(MAX_BUFFER)
+            .handshake(TokioIo::new(NoStall::new(stream, STALL_TIMEOUT)))
             .await
             .map_err(|err| format!("HTTP with {host}: {err}"))?;
         let driver = tokio::spawn(async move {

@@ -75,6 +75,7 @@ that do not.
 | Time for the TLS handshake | 30 s |
 | Time for the head of a request, and between two requests | 120 s |
 | Head of a request | 64 KiB, path and query 8 KiB |
+| Buffer for a response the guest does not read, and the head of one | 64 KiB |
 | Bodies that are checked | 32 MB each, 120 s to arrive; 8 at a time, from the first byte until the destination has taken the last one |
 | A destination that takes nothing of a request | 60 s, then the connection is closed |
 | Resolving, connecting to one address, TLS with the destination | 10 s, 5 s, 10 s |
@@ -93,4 +94,4 @@ much larger parser for hostile input.
 The tests in the crate play the guest against a destination on `127.0.0.1`: another SNI than `Host`, foreign keys,
 `npm publish`, a gist, request smuggling, relays through the Messages API, addresses that are not public, a destination
 that reads nothing, a full log. curl, git, npm and Claude Code were run against it by hand, with local stand-ins for
-GitHub and the Anthropic API. The proof from inside a VM comes with the red-team suite.
+GitHub and the Anthropic API. The [red-team suite](red-team.md) attacks it from inside a VM.

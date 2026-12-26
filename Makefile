@@ -20,7 +20,7 @@ FIRECRACKER ?= $(shell command -v firecracker)
 BUSYBOX ?= $(shell command -v busybox)
 
 .DEFAULT_GOAL := help
-.PHONY: help bootstrap build build-init image-claude dist test test-root test-vm test-init-vm test-session lint lint-versions lint-fmt lint-clippy fmt \
+.PHONY: help bootstrap build build-init image-claude dist test test-root test-vm test-init-vm test-session test-red-team lint lint-versions lint-fmt lint-clippy fmt \
 	check clean
 
 help: ## List targets
@@ -52,7 +52,7 @@ dist: build-init image-claude ## Build moat with all it needs for `moat run`, in
 test: ## Run all tests
 	$(CARGO) test --workspace --locked
 
-test-root test-vm test-session: export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER = $(AS_ROOT)
+test-root test-vm test-session test-red-team: export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER = $(AS_ROOT)
 
 test-root: ## Firewall and network tests, on Linux as root (AS_ROOT=env if you are root)
 	$(CARGO) test -p moatvm-vm --lib --locked -- --ignored
@@ -67,6 +67,11 @@ test-vm: ## Tests with real microVMs, on Linux with KVM as root; builds the gues
 test-session: dist ## Tests of whole sessions against npm, GitHub and Anthropic, on Linux with KVM as root
 	MOAT_LIB_DIR="$(CURDIR)/$(DIST)/lib/moat" MOAT_STATE_DIR="$(ARTIFACTS)/sessions" MOAT="$(CURDIR)/$(DIST)/bin/moat" \
 	$(CARGO) test -p moatvm --test session --locked -- --ignored --test-threads=1
+
+# No internet and no key: what the attacks could reach is in network namespaces of the tests.
+test-red-team: dist ## Attacks from inside of whole sessions, all of which have to fail, on Linux with KVM as root
+	MOAT_LIB_DIR="$(CURDIR)/$(DIST)/lib/moat" MOAT_STATE_DIR="$(ARTIFACTS)/sessions" MOAT="$(CURDIR)/$(DIST)/bin/moat" \
+	$(CARGO) test -p moatvm --test red_team --locked -- --ignored --test-threads=1
 
 # Unprivileged: in a user and network namespace of its own the test may have a tap device. On Debian
 # mkfs.ext4 is in /usr/sbin, which is not in the PATH of a normal user.
