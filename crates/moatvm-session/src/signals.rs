@@ -13,7 +13,7 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep_until};
 
-use crate::{Error, Result, terminal, workspace};
+use crate::{Error, Result, terminal, user, workspace};
 
 /// How long the agent may take to end after it was asked to.
 const GRACE: Duration = Duration::from_secs(10);
@@ -196,6 +196,7 @@ impl Shared {
             }
             (_, Action::Send(number)) => *number,
         };
+        user::stop_programs();
         for path in &self.cleanup {
             workspace::remove(path);
         }

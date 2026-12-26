@@ -73,7 +73,7 @@ const COLLECT: &str = include_str!("collect.sh");
 /// Packs what is new so far, while the agent goes on, and changes nothing in its workspace. Arguments: bundle, base
 /// commit, the most bytes the bundle may have. What it prints is for [`note`].
 const COLLECT_SO_FAR: &str = r#"set -eu
-find "$(dirname "$1")" -maxdepth 1 -name 'so-far-*' -mmin +60 -exec rm -f {} + || :
+find "$(dirname "$1")" -maxdepth 1 -name 'so-far-*' -mmin +30 -exec rm -f {} + || :
 if [ -n "$(git --no-optional-locks status --porcelain | head -n 1)" ]; then echo "pending yes"; fi
 new=$(git rev-list -n 1 HEAD "^$2")
 if [ -z "$new" ]; then exit 3; fi
@@ -280,12 +280,16 @@ impl Repository {
 
     /// Fetches the new commits in the guest into `to`, a bundle, while the agent goes on.
     pub(crate) fn collect_so_far<D: Dial>(&self, guest: &Guest<D>, agent: &Exec, to: &mut File) -> Result<Collected> {
-        let name = format!("so-far-{}", std::process::id());
-        let collected = self.collect_with(COLLECT_SO_FAR, &name, guest, agent, to);
-        let bundle = format!("{}/{name}.bundle", self.guest_transfer);
-        // It is only in the way, and the space is the agent's.
-        let _ = run(guest, agent, "/", r#"rm -f "$1""#, &[&bundle], SHORT);
+        let collected = self.collect_with(COLLECT_SO_FAR, &so_far(), guest, agent, to);
+        self.forget_so_far(guest, agent);
         collected
+    }
+
+    /// Removes the bundle of [`Repository::collect_so_far`] in the guest, also one that is still being written. It is
+    /// only in the way, and the space is the agent's.
+    pub(crate) fn forget_so_far<D: Dial>(&self, guest: &Guest<D>, agent: &Exec) {
+        let bundle = format!("{}/{}.bundle", self.guest_transfer, so_far());
+        let _ = run(guest, agent, "/", r#"rm -f "$1" "$1.lock""#, &[&bundle], SHORT);
     }
 
     fn collect_with<D: Dial>(
@@ -485,6 +489,11 @@ fn run<D: Dial>(
             Err(format!("exit code {code} in the guest: {}", printable(said.trim())))
         }
     }
+}
+
+/// Several commands can do this at the same time.
+fn so_far() -> String {
+    format!("so-far-{}", std::process::id())
 }
 
 /// Makes the directory for the workspace, for the user of `agent`.

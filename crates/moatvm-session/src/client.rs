@@ -29,10 +29,10 @@ const ANSWER: Duration = Duration::from_secs(15);
 /// The shell for `moat exec` without a command.
 const SHELL: &str = "if command -v bash >/dev/null; then exec bash; else exec sh; fi";
 
-/// Makes a directory of the user's for the result of [`Running::pull`]. Old ones are from pulls that were killed.
-const MAKE_DIR: &str = r#"umask 077; dir="${HOME:-/}/.cache/moat"; mkdir -p "$dir" || exit
+/// Makes the directory `$1` of the user's for the result of [`Running::pull`]. Old ones are from pulls that were killed.
+const MAKE_DIR: &str = r#"umask 077; dir=$(dirname "$1"); mkdir -p "$dir" || exit
 find "$dir" -maxdepth 1 -name 'pull.*' -mmin +1440 -exec rm -rf {} + || :
-exec mktemp -d "$dir/pull.XXXXXX""#;
+rm -rf "$1" && exec mkdir "$1""#;
 
 /// Starts a session process with `command`, tells it what to do and shows it until the session is over or the user
 /// leaves. The process takes all this with [`crate::Server::background`].
@@ -233,17 +233,26 @@ impl Running {
     pub fn pull(&self, user: &User) -> Result<(Option<Imported>, Vec<String>)> {
         let info = self.started()?;
         let repository = Repository::of(&info, user.clone());
-        let dir = user::output(user.command("sh").args(["-c", MAKE_DIR]), ANSWER)
-            .map_err(|e| Error::Workspace(format!("make a directory for the result: {e}")))?;
-        let dir = Path::new(dir.trim_end_matches('\n'));
-        // A signal ends this at once, but the result can be large.
+        let dir = pull_dir(user);
+        // A signal ends this at once, but the result can be large, here and in the VM.
         let runtime = runtime()?;
-        let signals = Signals::start(runtime.handle(), &[dir], None)?;
-        let result = pull(&Guest::new(self.clone()), &info.exec, &repository, dir, &self.name);
-        workspace::remove(dir);
+        let goodbye = {
+            let (guest, exec, repository) = (Guest::new(self.clone()), info.exec.clone(), repository.clone());
+            Box::new(move |_| repository.forget_so_far(&guest, &exec))
+        };
+        let signals = Signals::start(runtime.handle(), &[&dir], Some(goodbye))?;
+        user::output(user.command("sh").args(["-c", MAKE_DIR, "moat"]).arg(&dir), ANSWER)
+            .map_err(|e| Error::Workspace(format!("make a directory for the result: {e}")))?;
+        let result = pull(&Guest::new(self.clone()), &info.exec, &repository, &dir, &self.name);
+        workspace::remove(&dir);
         drop(signals);
         result
     }
+}
+
+/// Each process has its own.
+fn pull_dir(user: &User) -> PathBuf {
+    user.home().join(format!(".cache/moat/pull.{}", std::process::id()))
 }
 
 /// For [`Signals`].
@@ -288,8 +297,9 @@ mod tests {
         let script = "cd ~ && mkdir -p .cache/moat/pull.old .cache/moat/pull.new && touch .cache/moat/pull.old/x && \
                       touch -t 202001010000 .cache/moat/pull.old";
         user::output(user.command("sh").args(["-c", script]), ANSWER).expect("prepare");
-        let made = user::output(user.command("sh").args(["-c", MAKE_DIR]), ANSWER).expect("make");
-        assert!(Path::new(made.trim_end()).is_dir(), "{made}");
+        let dir = pull_dir(&user);
+        user::output(user.command("sh").args(["-c", MAKE_DIR, "moat"]).arg(&dir), ANSWER).expect("make");
+        assert!(dir.is_dir());
         let old = home.join(".cache/moat/pull.old");
         assert!(!old.exists() && home.join(".cache/moat/pull.new").exists());
         fs::remove_dir_all(&home).expect("clean up");

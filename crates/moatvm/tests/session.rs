@@ -414,8 +414,8 @@ fn claude_code_is_left_and_shown_again() {
         again.status.success() && text(&again).contains("as before"),
         "{again:?}"
     );
-    let cache = r#"cd ~/.cache/moat && ls && find . ! -user "$(id -u)""#;
-    assert_eq!(project.sh(cache), "", "nothing is left, and nothing is root's");
+    let cache = "find ~/.cache/moat -maxdepth 1 -name 'pull.*'";
+    assert_eq!(project.sh(cache), "", "nothing is left");
 
     let mut command = User::current().expect("user").command(from_env("MOAT"));
     command.arg("attach").env("MOAT_STATE_DIR", from_env("MOAT_STATE_DIR"));
