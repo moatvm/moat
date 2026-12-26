@@ -12,6 +12,13 @@ repository = "https://github.com/moatvm/moat"
 # Nothing is published to crates.io before the first release.
 publish = false
 
+# Versions of everything more than one crate uses.
+[workspace.dependencies]
+moatvm-log = { path = "crates/moatvm-log" }
+moatvm-policy = { path = "crates/moatvm-policy" }
+serde = { version = "1.0.230", features = ["derive"] }
+tokio = { version = "1.55.0", default-features = false }
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 
