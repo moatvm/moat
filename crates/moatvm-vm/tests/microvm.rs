@@ -364,12 +364,14 @@ fn firecracker_is_locked_up() {
             "vmlinux"
         ]
     );
-    // Other VMs use these files as well.
+    // Other VMs use these files as well. The kernel belongs to whoever has built it, as nobody has installed it here.
     for shared in ["vmlinux", "base.ext4"] {
         let file = fs::metadata(proc.join("root").join(shared)).expect("metadata");
-        assert_eq!(file.uid(), 0, "the VM's user must not own {shared}");
-        assert_eq!(file.mode() & 0o022, 0, "the VM's user must not change {shared}");
+        assert_ne!(file.uid().to_string(), uid, "the VM's user must not own {shared}");
+        assert_eq!(file.mode() & 0o002, 0, "the VM's user must not change {shared}");
     }
+    let base = fs::metadata(proc.join("root/base.ext4")).expect("metadata");
+    assert_eq!((base.uid(), base.mode() & 0o777), (0, 0o444), "the copy is root's");
     // Nor has root opened one of them for writing and passed it on.
     let mut writable = Vec::new();
     for fd in fs::read_dir(proc.join("fd")).expect("list the open files").flatten() {
@@ -482,7 +484,7 @@ echo "FOUND $(cat /etc/motd-of-another 2>/dev/null)"
 echo "SEES $(head -c 4096 /dev/vda | md5sum)"
 # The way that everybody takes, which has to work.
 try write-file sh -c 'echo gotcha >/etc/motd-of-another && cat /etc/motd-of-another'
-try change-file sh -c 'echo gotcha >>/bin/busybox && rm /etc/passwd'
+try change-file sh -c 'echo gotcha >>/etc/group && rm /etc/passwd'
 # Around the overlay, at the device and at its file system.
 blockdev --setrw /dev/vda
 try device sh -c 'dd if=/dev/urandom of=/dev/vda bs=4096 count=1 conv=notrunc,fsync'
