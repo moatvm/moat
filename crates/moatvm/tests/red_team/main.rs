@@ -322,8 +322,8 @@ fn the_terminal_stays_the_users() {
 #[test]
 #[ignore = "needs root, KVM and make dist: make test-red-team"]
 fn a_flood_does_not_take_the_hosts_memory() {
-    /// All the connections the proxy takes, with everything that can be in their buffers, and 8 bodies of 32 MB.
-    const MOST: u64 = 1 << 20;
+    /// In KiB: all the connections the proxy takes, with full buffers in both directions, and 8 bodies of 32 MB.
+    const MOST: u64 = 768 << 10;
 
     let world = World::new();
     let project = Project::hostile("flood", include_str!("flood.py"));

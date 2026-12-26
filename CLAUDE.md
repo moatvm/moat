@@ -70,6 +70,7 @@ or let rustup install it on first use. To change the Rust version, edit both fil
 | Tests with real microVMs, on Linux with KVM as root | `make test-vm` |
 | `moat` with Firecracker, kernel and image, into `target/dist` | `make dist` |
 | Tests of whole sessions against the real services, on Linux with KVM as root | `make test-session` |
+| Attacks from inside of whole sessions ([docs/red-team.md](docs/red-team.md)), on Linux with KVM as root | `make test-red-team` |
 | Format | `make fmt` |
 | The static `moat-init` / its tests in a microVM (needs KVM, [docs/init.md](docs/init.md#tests)) | `make build-init` / `make test-init-vm KERNEL=…` |
 
@@ -118,7 +119,8 @@ These hold for every change. If a change needs an exception, stop and ask.
   hooks, no config, no filters.
 - **Deny is the default.** A request that no rule matches is denied (or held, in `ask` mode). Every connection, DNS
   lookup and denial goes into the session log.
-- **A countermeasure comes with a test that tries to get around it**, and a change to one updates
+- **A countermeasure comes with a test that tries to get around it**, in the crate and, as far as it can be attacked from
+  inside of the VM, in the [red-team suite](docs/red-team.md). A change to one updates
   [docs/threat-model.md](docs/threat-model.md).
 
 ## Iceway is the template
