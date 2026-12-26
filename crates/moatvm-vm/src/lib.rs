@@ -28,11 +28,10 @@ mod slot;
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 
 pub use config::{Disk, HostConfig, MAX_DISKS, VmSpec};
-pub use denial::Denial;
 pub use error::Error;
-pub use firewall::Counters;
 pub use host::{Denials, Host, Prepared, Vm};
 pub use moatvm_log::PacketReason as Reason;
+pub use moatvm_net::{Counters, Denial};
 
 /// The result of everything in this crate.
 pub type Result<T> = std::result::Result<T, Error>;

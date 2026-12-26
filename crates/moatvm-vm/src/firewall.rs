@@ -5,7 +5,7 @@
     allow(dead_code, reason = "only the Linux backend has nftables")
 )]
 
-use moatvm_log::Event;
+use moatvm_net::Counters;
 use serde::Deserialize;
 
 use crate::config::{GUEST_MAC, TAP};
@@ -79,50 +79,31 @@ pub fn rules() -> String {
     )
 }
 
-/// How many packets of the guest the firewall has stopped so far.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Counters {
-    /// Packets to somewhere the guest may not go, or more connections than it may have.
-    pub denied: u64,
-    /// Packets with a source address that is not the guest's.
-    pub spoofed: u64,
-}
-
-impl Counters {
-    /// What the session log says about them.
-    pub fn event(&self) -> Event<'static> {
-        Event::Firewall {
-            denied: self.denied,
-            spoofed: self.spoofed,
+/// Reads the output of `nft -j list counters`.
+pub fn parse_counters(json: &[u8]) -> serde_json::Result<Counters> {
+    #[derive(Deserialize)]
+    struct Output {
+        nftables: Vec<Item>,
+    }
+    #[derive(Deserialize)]
+    struct Item {
+        counter: Option<Counter>,
+    }
+    #[derive(Deserialize)]
+    struct Counter {
+        name: String,
+        packets: u64,
+    }
+    let output: Output = serde_json::from_slice(json)?;
+    let mut out = Counters::default();
+    for counter in output.nftables.into_iter().filter_map(|i| i.counter) {
+        match counter.name.as_str() {
+            PREFIX_DENIED => out.denied = counter.packets,
+            PREFIX_SPOOFED => out.spoofed = counter.packets,
+            _ => {}
         }
     }
-
-    /// Reads the output of `nft -j list counters`.
-    pub fn parse(json: &[u8]) -> serde_json::Result<Self> {
-        #[derive(Deserialize)]
-        struct Output {
-            nftables: Vec<Item>,
-        }
-        #[derive(Deserialize)]
-        struct Item {
-            counter: Option<Counter>,
-        }
-        #[derive(Deserialize)]
-        struct Counter {
-            name: String,
-            packets: u64,
-        }
-        let output: Output = serde_json::from_slice(json)?;
-        let mut out = Self::default();
-        for counter in output.nftables.into_iter().filter_map(|i| i.counter) {
-            match counter.name.as_str() {
-                PREFIX_DENIED => out.denied = counter.packets,
-                PREFIX_SPOOFED => out.spoofed = counter.packets,
-                _ => {}
-            }
-        }
-        Ok(out)
-    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -136,8 +117,8 @@ mod tests {
             {"counter": {"family": "inet", "name": "denied", "table": "moat", "handle": 3, "packets": 7, "bytes": 420}},
             {"counter": {"family": "inet", "name": "spoofed", "table": "moat", "handle": 5, "packets": 2, "bytes": 96}}]}"#;
         let want = Counters { denied: 7, spoofed: 2 };
-        assert_eq!(Counters::parse(json).expect("valid"), want);
-        assert!(Counters::parse(b"").is_err());
+        assert_eq!(parse_counters(json).expect("valid"), want);
+        assert!(parse_counters(b"").is_err());
     }
 
     /// What the rules must never contain, whatever else changes: a way to another interface.

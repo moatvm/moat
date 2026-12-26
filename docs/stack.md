@@ -1,7 +1,8 @@
 # The network of a VM on macOS
 
-**Status:** a proposal. Nothing of it is implemented; a [spike](vm-macos.md#what-the-spike-showed) has shown that it
-works.
+**Status:** the crate [`moatvm-stack`](../crates/moatvm-stack) is implemented and tested, also with a real VM: the
+filter, the stack, and both ends of the channel between the processes. Missing: starting it as a process of its own,
+the [sandbox](#the-sandbox) of that process, and the session on macOS that uses it. The sandbox is a proposal.
 
 macOS has no network namespaces and no nftables. `moatvm-stack` takes their place: it reads the Ethernet frames of the
 VM, drops what is not allowed, and ends the guest's connections. It answers attacks 3, 4 and 5 of the
@@ -49,11 +50,12 @@ Go. What it does not have:
 
 - **No backlog.** A listening socket takes one connection. So the stack makes the socket when the filter sees the first
   packet of a connection, and not in advance.
-- **No limits.** Every connection has two buffers of 64 KiB. There are at most 1,024 connections, which is 128 MiB, and
-  a further one is refused. A connection that does not finish its handshake loses its place after 10 seconds.
+- **No limits.** Every connection has two buffers of 64 KiB. There are at most as many as the caller says; 1,024 are 128
+  MiB. A further one is refused. A connection that does not finish its handshake loses its place after 10 seconds.
 - **No selective acknowledgements.** Nothing gets lost between two processes, so they do not matter.
 
-If the guest does not read, frames for it are dropped, and TCP sends them again. The stack never waits for the guest.
+If the VM has no room for a frame, the stack keeps this one and makes no others until there is room. smoltcp waits a
+second before it sends something again, so losing frames would be slow. In the meantime it goes on with everything else.
 
 ## A process of its own
 
@@ -67,27 +69,55 @@ them made by the session process, and nothing else:
 | Socket | What goes over it |
 |---|---|
 | Frames | between the VM and the stack |
-| Connections | for each connection of the guest one byte that names the service, and a descriptor: one end of a new pair of Unix sockets |
+| Connections, one socket for the proxy and one for the resolver | one byte that asks for a connection, and back a descriptor: one end of a new pair of Unix sockets |
 | DNS | queries over UDP and their answers, each with a number in front that the answer repeats |
 | Denials | records of fixed size for the log, and the counters |
 
 **Everything that comes from there counts as written by the guest.** The session process checks every message, takes no
-more connections than the proxy serves, and stops reading when it has enough. Then the stack stops accepting, too.
+more connections than the proxy serves, and stops reading when it has enough.
 
-**The sandbox.** The process runs under `sandbox-exec` with a profile that denies by default. It allows to start this
-one program, to read it and the libraries of the system, and to read `sysctl` values. Tried out on macOS 27.2.1, with
-these rules:
+**It takes bytes from there, but no descriptors.** It makes the pairs of sockets itself and gives one end away. If the
+network process made them, one that has been taken over could keep a copy of the other end, switch it to blocking and so
+stop the threads of the session process.
 
-| Tried in the process | Result |
-|---|---|
-| Read `/etc/passwd`, list the home directory, write to `/tmp` | denied |
-| Connect to the internet or to `localhost`, listen | denied |
-| Run another program | denied |
-| Hand over a connection | works, 11 ms after the start of the process |
-| Throughput of a connection that was handed over | 1,403 MiB/s |
+**The session process keeps its copy of the end it gives away** until the network process says, with one byte on the
+new connection, that it has it. macOS throws away what is in a socket on its way to another process if nobody else has
+it open: without this, one in five answers of a service that answers and closes at once was lost. A network process that
+says nothing gets no further connection.
 
-Apple calls `sandbox-exec` deprecated, but has no replacement for command line programs. If it is missing or fails, the
-session does not start.
+### The sandbox
+
+**The proposal: the process locks itself in** with `sandbox_init`, before it reads the first frame, with this profile:
+
+```
+(version 3)
+(deny default)
+(allow syscall*)
+```
+
+Then it tries to open a file, and ends if it can. If the function fails, there is no session. This needs an exception
+for unsafe code, for two functions of the C library.
+
+A process started with `sandbox-exec` was the first idea. **With the profile of the first trial it could read the
+environment of the user's other processes**, where API keys are: version 1 of the profile language does not deny that by
+default. It must also be allowed to read the system's libraries and to start itself, or it could not start at all.
+Compared on macOS 27.2.1:
+
+| Tried in the process | `sandbox-exec`, first trial | `sandbox_init`, version 3 |
+|---|---|---|
+| Read or write files of the user | denied | denied |
+| Read `/usr/lib`, start its own program | allowed | denied |
+| Connect, listen, also to Unix sockets by their path | denied | denied |
+| Read the environment of another process | **allowed** | denied |
+| Send a signal to another process | denied | denied |
+| Look up Mach services | not tried | denied |
+| Use the sockets it was given | works | works |
+
+What Apple supports instead does not fit: the App Sandbox still lets a process start programs and read the environment
+of others, XPC services and extensions need an app bundle, and Endpoint Security needs an entitlement that Apple has
+to grant. `sandbox_init` has been marked as deprecated since macOS 10.8, and the profile language is not documented.
+Chromium, Firefox and Nix use it all the same. A new macOS can break it, so it is tested on each, and it fails closed.
+**macOS 26 has not been tried.**
 
 **If the process ends,** the VM has no network any more. That is the safe way to fail, and the session says so and ends.
 If the session process ends, its sockets close, and the network process ends as well.
@@ -96,15 +126,16 @@ If the session process ends, its sockets close, and the network process ends as 
 
 | Test | Where |
 |---|---|
-| The filter, frame by frame | everywhere |
-| A second smoltcp plays the guest: the services, denied ports, too many connections, a guest that does not read | everywhere |
-| Random and mutated frames: no panic, and nothing denied gets to a service | everywhere |
-| The process under its sandbox tries everything in the table above | on macOS |
-| The process sends nonsense, too much, or nothing: the session process neither fails nor waits for it | everywhere |
-| A real VM | on macOS, with the backend |
+| The filter, frame by frame, and with 500,000 changed frames | everywhere |
+| A second smoltcp plays the guest: the services, denied ports, too many connections, a guest that does not read, both ends going away | everywhere |
+| Broken and odd frames with right checksums: no panic, no more connections than allowed, none but to a service | everywhere |
+| The network process sends nonsense, too much, or nothing: the session process neither fails nor waits for it | everywhere |
+| The process under its sandbox tries everything in the table above | missing |
+| A real VM | by hand so far, with the backend later |
+
+With a real VM, on an M5 Max: `npm install` through the proxy works, other ports are refused within a millisecond and
+reported, and one connection carries about 450 MiB/s from the session process to the VM.
 
 ## Open
 
-- The MTU: 1500 gave 848 MiB/s in the spike, 65,000 gave 2,147 MiB/s. The proxy is slower than both, so 1500 to start
-  with.
 - A bandwidth limit such as Firecracker's 125 MB/s.

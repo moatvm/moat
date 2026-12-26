@@ -9,6 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Only the events: writing them is up to the caller.
+moatvm-log.workspace = true
 tokio = { workspace = true, features = ["net"] }
 
 [dev-dependencies]

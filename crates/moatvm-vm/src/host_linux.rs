@@ -17,11 +17,11 @@ use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use crate::cgroup::Cgroup;
 use crate::config::{self, HostConfig, VmSpec};
 use crate::error::Context;
-use crate::firewall::Counters;
 use crate::net::{self, Namespace};
 use crate::slot::{self, Slot};
 use crate::vsock;
 use crate::{Error, NewVm, Result};
+use moatvm_net::Counters;
 
 pub use crate::net::Denials;
 

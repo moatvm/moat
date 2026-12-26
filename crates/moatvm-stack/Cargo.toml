@@ -1,0 +1,31 @@
+[package]
+name = "moatvm-stack"
+description = "The network of a Moat VM on macOS: a packet filter and a TCP/IP stack in a process without rights"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+moatvm-log.workspace = true
+moatvm-net.workspace = true
+# Safe wrappers for the system calls the standard library lacks: poll, passing descriptors, socket options.
+rustix = { version = "1.1", features = ["event", "net"] }
+# ARP, IPv4, TCP and UDP in Rust. The alternative is to write that ourselves.
+smoltcp = { version = "0.14.0", default-features = false, features = [
+    "medium-ethernet",
+    "proto-ipv4",
+    "socket-tcp",
+    "socket-udp",
+    "std",
+] }
+# The session process takes the connections with it.
+tokio = { workspace = true, features = ["io-util", "net"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

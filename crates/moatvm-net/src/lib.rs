@@ -8,12 +8,16 @@
 //!
 //! Whatever comes out of these traits was written by the guest and counts as hostile.
 
+mod denial;
+
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
+
+pub use denial::{Counters, Denial};
 
 /// Where connections of the guest arrive. Only the guest may be able to make them.
 pub trait Listener: Send + 'static {

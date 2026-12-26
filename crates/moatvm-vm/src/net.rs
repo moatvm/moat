@@ -8,13 +8,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use moatvm_net::{Counters, Denial};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::net::{AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, netlink};
 use rustix::thread::LinkNameSpaceType;
 
 use crate::config::{GUEST_MAC, TAP};
-use crate::denial::{self, Denial};
-use crate::firewall::{self, Counters};
+use crate::denial;
+use crate::firewall;
 use crate::{GUEST_ADDRESS, HOST_ADDRESS, PREFIX_LENGTH, Sockets};
 
 /// A network namespace with a name, which `ip netns` and the jailer know it by.
@@ -96,7 +97,7 @@ impl Namespace {
 
     pub fn counters(&self) -> io::Result<Counters> {
         let output = self.enter(|| run(tool("nft").args(["-j", "list", "counters", "table", "inet", "moat"])))?;
-        Ok(Counters::parse(&output)?)
+        Ok(firewall::parse_counters(&output)?)
     }
 }
 

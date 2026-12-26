@@ -74,6 +74,9 @@ macOS together with the backend.
   ([run.md](run.md#workspace)). **On macOS that command fails, and the error is hidden.** The proposal: look at the
   memory of the process every 100 ms, end it above 4 GiB, and let the import fail if the limit cannot be set or
   watched.
+- `moat attach` passes connections with the guest from one process to another. macOS can lose what is in a Unix socket on
+  that way ([stack.md](stack.md#a-process-of-its-own)). These are vsock connections, so they should not be affected, but
+  that has to be tried.
 - Who connects to the session's socket comes from `getpeereid` instead of `SO_PEERCRED`.
 
 ## Signing
