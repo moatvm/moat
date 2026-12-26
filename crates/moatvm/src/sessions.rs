@@ -8,6 +8,7 @@ use moatvm_session::{Error, Info, Key, User, Viewed, printable};
 
 use crate::cli::{EXIT_MOAT, EXIT_OK};
 use crate::run::{describe, state};
+use crate::table;
 
 /// The variable with the key that opens the menu.
 const KEY: &str = "MOAT_KEY";
@@ -35,18 +36,17 @@ pub fn list(out: &mut dyn Write) -> Result<u8, Error> {
         .iter()
         .map(|session| row(&session.name, session.info()))
         .collect();
-    write_table(out, &rows).map_err(|source| Error::Io {
+    let header = ["SESSION", "AGENT", "STATE", "SINCE", "REPOSITORY"];
+    table::write(out, &header, &rows).map_err(|source| Error::Io {
         what: "write the list".to_owned(),
         source,
     })?;
     Ok(EXIT_OK)
 }
 
-type Row = [String; 5];
-
-fn row(name: &str, info: Result<Info, Error>) -> Row {
+fn row(name: &str, info: Result<Info, Error>) -> Vec<String> {
     match info {
-        Ok(info) => [
+        Ok(info) => vec![
             name.to_owned(),
             info.agent,
             match info.questions {
@@ -54,40 +54,16 @@ fn row(name: &str, info: Result<Info, Error>) -> Row {
                 1 => format!("{}, 1 question", info.state),
                 more => format!("{}, {more} questions", info.state),
             },
-            duration(info.seconds),
+            table::duration(info.seconds),
             printable(&info.repository.to_string_lossy()),
         ],
-        Err(e) => [
+        Err(e) => vec![
             name.to_owned(),
             "?".to_owned(),
             "?".to_owned(),
             "?".to_owned(),
             e.to_string(),
         ],
-    }
-}
-
-fn write_table(out: &mut dyn Write, rows: &[Row]) -> io::Result<()> {
-    let header = ["SESSION", "AGENT", "STATE", "SINCE", "REPOSITORY"].map(str::to_owned);
-    let rows: Vec<_> = std::iter::once(&header).chain(rows).collect();
-    let width = |column: usize| rows.iter().map(|row| row[column].chars().count()).max().unwrap_or(0);
-    let widths: [usize; 5] = std::array::from_fn(width);
-    for row in rows {
-        let line: String = row
-            .iter()
-            .zip(widths)
-            .map(|(cell, width)| format!("{cell:width$}  "))
-            .collect();
-        writeln!(out, "{}", line.trim_end())?;
-    }
-    Ok(())
-}
-
-fn duration(seconds: u64) -> String {
-    match (seconds / 60, seconds / 3600) {
-        (0, _) => format!("{seconds}s"),
-        (minutes, 0) => format!("{minutes}m"),
-        (minutes, hours) => format!("{hours}h{:02}m", minutes % 60),
     }
 }
 
@@ -145,42 +121,6 @@ fn with_session(
             say(&format!("session {name} has ended. It said:"));
             say(&words);
             Ok(ended)
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sessions_are_shown_as_a_table() {
-        let row = |cells: [&str; 5]| cells.map(str::to_owned);
-        let rows = [
-            row(["3f9a2c", "claude", "attached", "5m", "/home/jane/project"]),
-            row(["b20c11", "claude", "no terminal", "1h02m", "/srv/x"]),
-        ];
-        let mut out = Vec::new();
-        write_table(&mut out, &rows).expect("write");
-        let want = "\
-SESSION  AGENT   STATE        SINCE  REPOSITORY
-3f9a2c   claude  attached     5m     /home/jane/project
-b20c11   claude  no terminal  1h02m  /srv/x
-";
-        assert_eq!(String::from_utf8(out).expect("text"), want);
-    }
-
-    #[test]
-    fn durations_are_short() {
-        for (seconds, want) in [
-            (0, "0s"),
-            (59, "59s"),
-            (60, "1m"),
-            (3599, "59m"),
-            (3720, "1h02m"),
-            (360_000, "100h00m"),
-        ] {
-            assert_eq!(duration(seconds), want);
         }
     }
 }
