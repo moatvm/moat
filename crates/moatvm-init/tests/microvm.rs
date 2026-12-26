@@ -330,9 +330,10 @@ fn a_lost_connection_kills_the_program() {
 #[test]
 #[ignore = "needs KVM: make test-init-vm"]
 fn a_guest_without_threads_does_not_hang() {
-    let vm = Vm::ready("", false);
+    const ROUNDS: u32 = 12;
+    // With the console, which a panic would show up on.
+    let vm = Vm::ready("console=ttyS0", false);
     let guest = vm.guest();
-    let server = guest.exec(&sh("", "exec nc -lk -p 3000 -e cat")).expect("server");
     // Only builtins: it has to work when nothing else can be started. The fourth field of loadavg has the number of
     // threads there are, and a limit applies to root, too.
     let script = "while read more; do
@@ -340,9 +341,9 @@ fn a_guest_without_threads_does_not_hang() {
             [ $more = all ] && limit=$most || limit=$((${threads#*/} + more))
             echo $limit >/proc/sys/kernel/threads-max && echo set
         done";
-    let mut limiter = guest
-        .exec(&sh("", &format!("read most </proc/sys/kernel/threads-max; {script}")))
-        .expect("limiter");
+    // Not with read: it reads byte by byte, and such a file only answers the first time.
+    let script = format!("most=$(cat /proc/sys/kernel/threads-max); {script}");
+    let mut limiter = guest.exec(&sh("", &script)).expect("limiter");
     let mut limit = |more: &str| {
         limiter.stdin.write_all(format!("{more}\n").as_bytes()).expect("write");
         assert_eq!(limiter.output.next().expect("output"), Event::Stdout(b"set\n".to_vec()));
@@ -351,16 +352,23 @@ fn a_guest_without_threads_does_not_hang() {
         time: Duration::from_secs(5),
         ..LIMITS
     };
-    let (mut failed, mut worked) = (0, 0);
-    for more in 0..10 {
+    let (mut runs, mut forwards) = (0, 0);
+    for more in 0..ROUNDS {
+        // It serves one connection. 0BB8 is port 3000.
+        let server = guest.exec(&sh("", "exec nc -l -p 3000 -e cat")).expect("server");
+        let start = Instant::now();
+        while !vm.sh("", "cat /proc/net/tcp /proc/net/tcp6").contains(":0BB8 ") {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "nobody listens\n{}",
+                vm.console()
+            );
+        }
         limit(&more.to_string());
         let result = guest.run(&sh("", "echo $$; exec sleep 0.2"), limits);
         println!("{more} threads left: run: {result:?}");
         assert!(!matches!(result, Err(Error::TimedOut)), "{more} threads left");
-        match result {
-            Ok(_) => worked += 1,
-            Err(_) => failed += 1,
-        }
+        runs += u32::from(result.is_ok());
 
         let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
         let mut client = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
@@ -374,22 +382,30 @@ fn a_guest_without_threads_does_not_hang() {
             });
             let _ = client.write_all(b"x");
             let _ = client.shutdown(Shutdown::Write);
-            let end = client.read_to_end(&mut Vec::new());
+            let mut answer = Vec::new();
+            let end = client.read_to_end(&mut answer);
             assert!(
                 !end.is_err_and(|err| err.kind() == io::ErrorKind::WouldBlock),
                 "{more} threads left: forward hangs"
             );
-            println!("{more} threads left: forward: {:?}", forward.join().expect("no panic"));
+            let result = forward.join().expect("no panic");
+            println!("{more} threads left: forward: {result:?}");
+            if result.is_ok() {
+                assert_eq!(answer, b"x");
+                forwards += 1;
+            }
         });
         limit("all");
+        drop(server);
         let start = Instant::now();
-        while vm.sh("", "ps").contains("sleep 0.2") {
+        while ["sleep 0.2", "nc -l"].iter().any(|name| vm.sh("", "ps").contains(name)) {
             assert!(start.elapsed() < Duration::from_secs(5), "a program was left running");
         }
     }
-    assert!(failed > 0 && worked > 0, "{failed} failed, {worked} worked");
+    // Both went through the point from which on there are enough.
+    assert!((1..ROUNDS).contains(&runs), "{runs} runs worked");
+    assert!((1..ROUNDS).contains(&forwards), "{forwards} forwards worked");
     assert!(!vm.console().contains("panicked"), "{}", vm.console());
-    drop(server);
 }
 
 /// Why the end of a stream is a frame of its own (docs/proto.md). If this fails, Firecracker has changed.
