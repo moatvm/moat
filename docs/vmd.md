@@ -43,7 +43,7 @@ What members do get:
 | Memory of a VM | 16 GiB |
 | Image of a VM | 80 GiB |
 | What a VM writes | 10 GiB |
-| Images that are kept for the next VM | 4 |
+| Images that are kept for the next VM | 4, and those of VMs that run |
 
 VMs do not count towards limits the administrator has set for the user's own processes and files (cgroups, quotas). A
 member can use up a machine's memory and the disk under `/var/lib/moat-vmd`, as with any program of theirs, and can keep
@@ -138,12 +138,12 @@ session process from inside of a VM.
 | Become root with odd requests | only numbers, each checked against its limits; five operations in a fixed order; a message that is cut off or has too many files ends the connection |
 | Have root read a file the user cannot | no paths; the file is opened by the user, has to be a regular file and at least 1 MiB (what the kernel shows in `/proc` says 0) |
 | Get at the VM of somebody else | a connection can only name its own VM; jails and locks are in directories of root's; the VM's user is new for each |
-| Exchange the image after it was checked | the size is read once, the copy has that size whatever happens to the file, and nobody can write to the copy |
+| Exchange the image after it was checked | the size is read once, a file that has another one afterwards is refused, and nobody can write to the copy |
 | Have the VM of somebody else start from an image of the attacker's | each user has copies of their own, and `SO_PEERCRED` says who the user is |
 | Pass off a changed image as one that is there already | the copy is found by the time of the file's last change, which users cannot set, and an image that changes while it is copied is refused |
-| Fill the disk with copies | four for each user, and none that was not used for 30 days |
+| Fill the disk with copies | four for each user, one more for each VM that still runs from an older one, and none that was not used for 30 days |
 | Get out through a socket of the VM's network | there is no interface to anywhere, and a socket cannot change its namespace |
-| Hold things up: say nothing, take no answers, give a file that never ends reading | 10 s for the first request and for taking an answer; the rest costs only one of the user's own 8 places |
+| Hold things up: say nothing, take no answers, give a file that never ends reading | 10 s for the first request and for taking an answer; the rest costs only the user's own 8 places. An image that takes forever to read holds up only VMs of the same user that need a new copy, and only until their sessions end |
 | Put another program in place of Firecracker | everything that runs is root's, checked up to `/` |
 
 ## How it is tested

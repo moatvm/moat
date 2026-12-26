@@ -26,7 +26,7 @@ if [ "$1" != again ]; then
   mount -t devtmpfs dev /dev 2>/dev/null
   mount -t ext4 /dev/vdb /run
   mkdir /run/upper /run/work /run/root
-  mount -t overlay -o lowerdir=/,upperdir=/run/upper,workdir=/run/work overlay /run/root
+  mount -t overlay -o lowerdir=/,upperdir=/run/upper,workdir=/run/work,redirect_dir=on overlay /run/root
   exec chroot /run/root "$0" again
 fi
 mount -t proc proc /proc
@@ -95,7 +95,8 @@ const USER: u32 = 0;
 
 fn prepare(spec: &VmSpec, image: &Image) -> NewVm {
     let host = host();
-    host.base(USER, &image.open().expect("open the image"))
+    let file = image.open().expect("open the image");
+    host.base(USER, &file, image.size, &|| Ok(()))
         .and_then(|base| host.prepare(spec, base))
         .expect("prepare")
 }

@@ -117,7 +117,8 @@ fn make_root(scratch: Option<&str>) -> Result<(), String> {
     for dir in ["/run/upper", "/run/work", "/run/root"] {
         fs::create_dir(dir).map_err(|err| format!("create {dir}: {err}"))?;
     }
-    let layers = "lowerdir=/,upperdir=/run/upper,workdir=/run/work";
+    // Without redirect_dir, a directory of the image could not be renamed.
+    let layers = "lowerdir=/,upperdir=/run/upper,workdir=/run/work,redirect_dir=on";
     mount(
         Some("overlay"),
         "/run/root",

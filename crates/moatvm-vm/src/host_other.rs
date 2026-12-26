@@ -23,7 +23,7 @@ impl Host {
     }
 
     /// See the Linux version.
-    pub fn base(&self, _: u32, _: &File) -> Result<Base> {
+    pub fn base(&self, _: u32, _: &File, _: u64, _: &dyn Fn() -> io::Result<()>) -> Result<Base> {
         match *self {}
     }
 

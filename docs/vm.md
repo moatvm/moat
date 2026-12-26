@@ -47,7 +47,9 @@ the device is read-only and refuses its writes; and the file has mode 0444 and i
 Firecracker has been taken over. Users do not share copies, because who makes the image decides what is in it.
 
 A user has at most four copies, of which the one that was not used for the longest time goes first, and a copy that no VM
-has started from for 30 days is removed when the next VM starts. A VM that runs keeps its file by the link.
+has started from for 30 days is removed when the next VM starts. A VM that runs keeps its file by the link, so together
+with those there can be more than four on the disk. One copy at a time is made for each user; VMs whose image is there
+already do not wait for it.
 
 **The disk for what is written** is made by `mke2fs` in 13 ms and takes 4 MB until the guest writes to it. It has no
 journal: after a crash nobody needs it.

@@ -34,7 +34,8 @@ Two things it does keep up, because they cost nothing and make life harder for c
 
 1. Read the parameters below, and make `/` writable. The root disk is [shared with other VMs](vm.md#disks) and read-only,
    so what is written goes to the disk `moat.scratch`: an overlay of both becomes the new root. The overlay is put
-   together under `/run`, where nothing of it is left to be seen afterwards.
+   together under `/run`, where nothing of it is left to be seen afterwards. A directory of the image can be renamed (`redirect_dir`), which
+   containers usually cannot do.
 2. Mount `/proc`, `/sys`, `/dev`, `/dev/pts` and `/dev/shm`. `/run` and `/tmp` are created if the image has none; they are
    in the overlay, which is gone with the session.
 3. Raise the limits for open files (65,536 soft, 1,048,576 hard) and memory maps (1,048,576): the kernel's own are too

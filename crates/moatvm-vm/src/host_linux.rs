@@ -103,8 +103,11 @@ impl Host {
 
     /// The copy of `image`, an ext4 file system with an init process, that the VMs of `user` start from. The first time
     /// it has to be made.
-    pub fn base(&self, user: u32, image: &File) -> Result<Base> {
-        base::get(&self.bases(), user, image)
+    ///
+    /// `size` is the size of the image. It is refused if it has another one by now, so a caller with a limit has to look
+    /// only once. Copying can take long, so this asks `go_on` again and again, and ends with its error.
+    pub fn base(&self, user: u32, image: &File, size: u64, go_on: &dyn Fn() -> io::Result<()>) -> Result<Base> {
+        base::get(&self.bases(), user, image, size, go_on)
     }
 
     /// Makes everything a VM needs, without starting it. What the VM reads is in `base`, and what it writes goes to a disk

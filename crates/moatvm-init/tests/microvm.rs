@@ -38,7 +38,7 @@ static DIR: LazyLock<PathBuf> = LazyLock::new(|| {
     let root = dir.join("root");
     // No /sys and no /tmp: init has to make them. /dev is where the kernel mounts devtmpfs, and init needs /proc and
     // /run before it can write.
-    for path in ["sbin", "bin", "etc", "dev", "proc", "run", "home/agent"] {
+    for path in ["sbin", "bin", "etc", "dev", "proc", "run", "home/agent", "opt/tool"] {
         fs::create_dir_all(root.join(path)).expect("mkdir");
     }
     for (name, path) in [
@@ -71,6 +71,7 @@ static DIR: LazyLock<PathBuf> = LazyLock::new(|| {
         "root:x:0:0::/root:/bin/sh\nagent:x:1000:1000::/home/agent:/bin/sh\n",
     )
     .expect("passwd");
+    fs::write(root.join("opt/tool/file"), "tool\n").expect("file");
     fs::write(root.join("etc/group"), "root:x:0:\nagent:x:1000:\n").expect("group");
     // As in images made for systemd: a link that leads nowhere here.
     symlink("../run/systemd/resolve/stub-resolv.conf", root.join("etc/resolv.conf")).expect("link");
@@ -242,6 +243,13 @@ fn the_guest_is_set_up() {
         ("", "grep ' / ' /proc/mounts | cut -d ' ' -f 1,3; ls /run", "overlay overlay\n"),
         ("", "grep -c /dev/vd /proc/mounts", "0\n"),
         ("", "echo x 2>/dev/null >/dev/vda || echo no", "no\n"),
+        // A directory that is on the shared disk is renamed. If that fails, mv makes a copy, which is another file.
+        (
+            "",
+            "stat -c %d:%i /opt/tool/file >/tmp/file; mv /opt/tool /opt/other; stat -c %d:%i /opt/other/file |
+                diff /tmp/file - && cat /opt/other/file && ls /opt",
+            "tool\nother\n",
+        ),
     ];
     for (user, script, want) in cases {
         assert_eq!(vm.sh(user, script), want, "{script}\n{}", vm.console());
