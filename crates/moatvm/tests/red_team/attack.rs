@@ -119,9 +119,21 @@ impl Project {
     }
 }
 
+/// Ends with the test, also with one that fails.
+struct Moat(Child);
+
+impl Drop for Moat {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
 /// `moat run` with the attacker in it.
 pub struct Attack {
-    child: Child,
+    moat: Moat,
     started: Instant,
     stdout: JoinHandle<Vec<u8>>,
     stderr: JoinHandle<Vec<u8>>,
@@ -210,7 +222,7 @@ impl Attack {
         let stdout = collect(child.stdout.take());
         let stderr = collect(child.stderr.take());
         Self {
-            child,
+            moat: Moat(child),
             started: Instant::now(),
             stdout,
             stderr,
@@ -219,7 +231,9 @@ impl Attack {
 
     /// To `moat`: everything before it has replaced itself.
     pub fn signal(&self, name: &str) {
-        let status = Command::new("kill").args([name, &self.child.id().to_string()]).status();
+        let status = Command::new("kill")
+            .args([name, &self.moat.0.id().to_string()])
+            .status();
         assert!(status.expect("kill").success());
     }
 
@@ -230,7 +244,7 @@ impl Attack {
 
     /// The same, and `watch` gets to see the process id of `moat` again and again.
     pub fn end_watched(mut self, limit: Duration, watch: impl FnMut(u32)) -> Ended {
-        let status = wait(&mut self.child, self.started, limit, watch);
+        let status = wait(&mut self.moat.0, self.started, limit, watch);
         let [stdout, stderr] = [self.stdout, self.stderr].map(|thread| text(thread.join().expect("output")));
         let Some(status) = status else {
             panic!("moat still runs after {limit:?}: {stdout:#?}\n{stderr:#?}");
@@ -242,7 +256,7 @@ impl Attack {
         let ended = Ended {
             code: status.code(),
             log: text(fs::read(&log).unwrap_or_else(|e| panic!("{log}: {e}"))),
-            branch: after(" on the branch ", '.').map(|branch| branch.replace(", as before", "")),
+            branch: after(" on the branch ", '.'),
             stdout,
             stderr,
         };

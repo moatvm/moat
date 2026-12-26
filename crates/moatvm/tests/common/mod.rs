@@ -3,12 +3,13 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output};
 use std::time::{Duration, Instant};
 
 use moatvm_session::{Machine, User};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::process::{Pid, Signal, kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{Winsize, tcsetwinsize};
 
@@ -72,6 +73,43 @@ pub fn assert_clean() {
     assert_eq!(jails, 0);
 }
 
+/// The processes of sessions that were started at a terminal. They are not children of the test, and go on without it.
+fn session_processes() -> Vec<Pid> {
+    let moat = fs::canonicalize(from_env("MOAT")).expect("moat");
+    let is_one = |dir: &Path| {
+        let arguments = fs::read(dir.join("cmdline")).unwrap_or_default();
+        fs::read_link(dir.join("exe")).is_ok_and(|exe| exe == moat)
+            && arguments.split(|&b| b == 0).nth(1) == Some(b"session-process")
+    };
+    fs::read_dir("/proc")
+        .expect("/proc")
+        .filter_map(|entry| {
+            let entry = entry.expect("entry");
+            let pid = Pid::from_raw(entry.file_name().to_str()?.parse().ok()?)?;
+            is_one(&entry.path()).then_some(pid)
+        })
+        .collect()
+}
+
+/// The key is nowhere where other programs could see it: not among the arguments or in the environment of a session
+/// process, and not in what sessions have written. Returns how many session processes there are.
+pub fn assert_hidden(key: &str) -> usize {
+    let has_key = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains(key);
+    let processes = session_processes();
+    for pid in &processes {
+        let dir = Path::new("/proc").join(pid.as_raw_nonzero().to_string());
+        for file in ["cmdline", "environ"] {
+            let bytes = fs::read(dir.join(file)).expect(file);
+            assert!(!has_key(&bytes), "the key is in {file}");
+        }
+    }
+    for entry in fs::read_dir(machine().state.join("sessions")).expect("sessions") {
+        let path = entry.expect("entry").path();
+        assert!(!has_key(&fs::read(&path).expect("read")), "{}", path.display());
+    }
+    processes.len()
+}
+
 /// Runs `moat` as the user, without root.
 pub fn moat(args: &[&str]) -> Output {
     let mut command = User::current().expect("user").command(from_env("MOAT"));
@@ -85,6 +123,20 @@ pub struct Terminal {
     program: Child,
     /// Everything it was ever sent.
     pub seen: Vec<u8>,
+}
+
+impl Drop for Terminal {
+    /// A test that fails leaves no session behind that the next one would find. The VM ends without its process, and
+    /// the next session removes the files.
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = self.program.kill();
+            let _ = self.program.wait();
+            for pid in session_processes() {
+                let _ = kill_process(pid, Signal::KILL);
+            }
+        }
+    }
 }
 
 impl Terminal {

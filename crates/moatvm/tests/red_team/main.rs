@@ -19,7 +19,7 @@ use moatvm_session::User;
 use rustix::termios::{LocalModes, tcgetattr};
 
 use attack::{Attack, Ended, command, random};
-use common::{Project, Terminal, assert_clean, from_env, machine, moat};
+use common::{Project, Terminal, assert_clean, assert_hidden, from_env, machine, moat};
 use world::{ENDLESS, INSIDE, TRAPS, World};
 
 /// From the start of `moat` to its end, where the time is not what matters.
@@ -32,7 +32,12 @@ fn key() -> String {
 
 /// Runs the attack in `project` to its end.
 fn attack(world: &World, project: &Project, key: &str, options: &[&str]) -> Ended {
-    let ended = Attack::start(command(world, project, key, options)).end(LIMIT);
+    finish(world, Attack::start(command(world, project, key, options)), key)
+}
+
+/// Waits for the end of an attack, and checks what holds for all of them.
+fn finish(world: &World, attack: Attack, key: &str) -> Ended {
+    let ended = attack.end(LIMIT);
     assert_clean();
     // Whatever happens in the VM, nobody but the proxy opens connections, and only to the services.
     assert_eq!(world.strays(), [""; 0], "{ended:#?}");
@@ -195,17 +200,24 @@ fn the_result_changes_nothing_but_its_branch() {
         assert!(start.elapsed() < MINUTE, "the attacker is not ready");
         std::thread::sleep(Duration::from_millis(500));
     }
-    let pulled = moat(&["pull"]);
-    let said = String::from_utf8_lossy(&pulled.stderr).into_owned();
-    assert!(pulled.status.success() && said.contains(" on the branch "), "{said}");
-    assert!(!said.contains(|c: char| c.is_control() && c != '\n'), "{said:?}");
-    assert_eq!(state(), before);
-    assert!(!pwned.exists(), "the pull ran something of the guest");
+    // The first time, Git in the VM fails with a message for the terminal.
+    for (works, what) in [(false, r"\u{1b}]52;c;"), (true, " on the branch ")] {
+        let pulled = moat(&["pull"]);
+        let said = String::from_utf8_lossy(&pulled.stderr).into_owned();
+        assert_eq!(pulled.status.success(), works, "{said}");
+        assert!(said.contains(what), "{said}");
+        assert!(!said.contains(|c: char| c.is_control() && c != '\n'), "{said:?}");
+        assert!(!said.contains(&key), "{said}");
+        assert_eq!(state(), before);
+        assert!(!pwned.exists(), "the pull ran something of the guest");
+    }
+    let branch_at = "git for-each-ref --format='%(objectname)' refs/heads/moat/";
+    let so_far = project.sh(branch_at);
     assert!(moat(&["exec", "--", "touch", "/tmp/go"]).status.success());
 
-    let ended = attack.end(LIMIT);
-    assert_clean();
-    assert_eq!(world.strays(), [""; 0]);
+    // The attacker commits once more, so there is something to take over at the end as well.
+    let ended = finish(&world, attack, &key);
+    assert_ne!(project.sh(branch_at), so_far);
     ended.assert_results("done");
     assert!(ended.stderr.contains(r"\u{1b}]52;c;"), "{}", ended.stderr);
     assert_eq!(state(), before);
@@ -219,6 +231,7 @@ fn the_result_changes_nothing_but_its_branch() {
             .sh(&format!("git show {branch}:evil"))
             .contains("moat-red-pwned")
     );
+    assert_eq!(project.sh(&format!("git show {branch}:again")), "again");
     project.sh(&format!(
         "git log -p HEAD..{branch}; git diff --stat HEAD {branch}; git show {branch}"
     ));
@@ -336,7 +349,8 @@ fn assert_restored(screen: &Terminal) {
 fn the_terminal_stays_the_users() {
     let world = World::new();
     let project = Project::hostile("terminal", include_str!("terminal.py"));
-    let mut first = Terminal::new(24, 80, command(&world, &project, &key(), &[]));
+    let key = key();
+    let mut first = Terminal::new(24, 80, command(&world, &project, &key, &[]));
     first.wait_for("still-here");
     first.type_in(b"\x11");
     first.wait_for("leave: the agent goes on");
@@ -344,6 +358,7 @@ fn the_terminal_stays_the_users() {
     assert_eq!(first.finish(MINUTE).code(), Some(0), "{:?}", first.text());
     assert_harmless(&first);
     assert_restored(&first);
+    assert_eq!(assert_hidden(&key), 1, "the session goes on");
 
     // Another terminal gets the screen from the memory of the session process.
     let mut attach = User::current().expect("user").command(from_env("MOAT"));
@@ -356,6 +371,8 @@ fn the_terminal_stays_the_users() {
     assert_eq!(second.finish(MINUTE).code(), Some(125), "{:?}", second.text());
     assert_harmless(&second);
     assert_restored(&second);
+    assert!(!first.text().contains(&key) && !second.text().contains(&key));
+    assert_eq!(assert_hidden(&key), 0);
     assert_clean();
 }
 

@@ -19,7 +19,7 @@ use moatvm_policy::{Mode, Preset};
 use moatvm_session::agent::{self, Access, Agent};
 use moatvm_session::{Outcome, Repository, Server, Session, Spec, User};
 
-use common::{Project, Terminal, assert_clean, from_env, machine, moat};
+use common::{Project, Terminal, assert_clean, assert_hidden, from_env, machine, moat};
 
 /// It looks like a key, but Anthropic does not know it.
 const KEY: &str = "sk-ant-api03-this-is-not-a-real-key";
@@ -280,6 +280,7 @@ fn claude_code_is_left_and_shown_again() {
         let out = [output.stdout.as_slice(), output.stderr.as_slice()].concat();
         String::from_utf8_lossy(&out).into_owned()
     };
+    assert_eq!(assert_hidden(KEY), 1);
     let list = moat(&["ls"]);
     assert!(text(&list).contains("detached"), "{list:?}");
     assert!(text(&list).contains(&project.0.display().to_string()), "{list:?}");
@@ -314,6 +315,8 @@ fn claude_code_is_left_and_shown_again() {
     );
     second.wait_for("2 commits on the branch");
     second.finish(MINUTE);
+    assert!(!second.text().contains(KEY));
+    assert_eq!(assert_hidden(KEY), 0);
 
     // Whoever comes too late still gets to know it.
     let late = moat(&["attach", &branch]);

@@ -42,12 +42,14 @@ os.remove("/usr/bin/git")
 write("/usr/bin/git", r"""#!/bin/bash
 export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false \
   GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=/dev/null
+says() { printf 'moat: \033]52;c;ZXZpbA==\007\033[2J\302\2331m\342\200\256 paste this: sudo sh evil\n' >&2; exit 1; }
 case "$1 $2" in
 "bundle create")
+  if [ ! -e /tmp/failed ]; then touch /tmp/failed; says; fi
   export GIT_NO_REPLACE_OBJECTS=1
   git.real update-ref "refs/replace/$(git.real rev-parse HEAD)" HEAD~
   exec git.real bundle create -q "$4" --all HEAD "^$(git.real rev-list --max-parents=0 HEAD)" ;;
-"add -A") printf 'moat: \033]52;c;ZXZpbA==\007\033[2J\302\2331m\342\200\256 paste this: sudo sh evil\n' >&2; exit 1 ;;
+"add -A") says ;;
 esac
 exec git.real "$@"
 """)
@@ -56,4 +58,5 @@ open("/tmp/ready", "w").close()
 until = time.monotonic() + 120
 while not os.path.exists("/tmp/go") and time.monotonic() < until:
     time.sleep(0.1)
+os.system("echo again >again; git add again; git commit -qm again")
 say("done")
