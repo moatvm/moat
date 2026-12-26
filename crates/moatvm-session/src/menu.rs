@@ -308,7 +308,7 @@ mod tests {
             let size = WinSize { rows, cols: 80 };
             let menu = draw("3f9a2c", Key::default(), &[longest(None)], size);
             assert_eq!(menu.takes_yes, takes_yes, "{rows}: {}", menu.text);
-            assert_eq!(menu.text.contains("yes, "), takes_yes, "{rows}: {}", menu.text);
+            assert_eq!(menu.text.contains("  yes, "), takes_yes, "{rows}: {}", menu.text);
             assert!(menu.text.contains("no, and ask nothing more"), "{rows}: {}", menu.text);
         }
         let wide = text_on(60, &[longest(None)]);
