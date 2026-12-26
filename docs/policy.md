@@ -4,7 +4,7 @@ The policy says what the agent in a session may reach. It is the `[network]` tab
 [`moatvm-policy`](../crates/moatvm-policy) reads it. The [resolver](dns.md) and the [proxy](proxy.md) decide by the
 same `Policy` value, so that they cannot disagree.
 
-**Status:** implemented, except for `ask`, which counts as `deny` until phase 2.
+**Status:** implemented.
 
 ```toml
 [network]
@@ -16,6 +16,9 @@ host = "api.stripe.com"
 methods = ["GET"]
 path = "/v1/**"
 action = "ask"          # allow | deny | ask
+
+[network.upload]        # how much may be sent, see below
+npm = "50 MB"
 ```
 
 ## Order
@@ -29,8 +32,8 @@ action = "ask"          # allow | deny | ask
 So a rule can narrow a preset (`host = "api.github.com"`, `action = "deny"`) as well as widen it.
 
 `mode` may be left out. The caller then sets the default: `ask` with a terminal, otherwise `deny`
-([decision 7](concept.md#decisions)). Until `ask` is implemented (phase 2), a request that would be asked about is
-denied.
+([decision 7](concept.md#decisions)). How the user is asked, and what an answer covers, is in [ask.md](ask.md). If there
+is nobody to ask, `ask` means `deny`.
 
 ## Fields of a rule
 
@@ -41,6 +44,7 @@ denied.
 | `path` | A path in which `*` stands for one segment; `/**` at the end stands for everything below. Upper and lower case differ. Matched against the [decoded path](#paths) without the query. Left out: all. |
 | `http` | `true`: an `allow` rule also holds for unencrypted HTTP on port 80. Left out: only for HTTPS. `deny` and `ask` rules always hold for both. |
 | `action` | `allow`, `deny` or `ask` |
+| `upload` | How much the agent may send because of this rule, to all its hosts together: `"200 MB"`, or `"none"` for no limit. Not for `deny`. Left out: the default. |
 
 A policy is about names, never about addresses: `10.0.0.1` as `host` is an error. Host names are compared in lower
 case and without the trailing dot, wherever they come from (DNS query, SNI, `Host` header); `HostName` is the only type
@@ -49,6 +53,13 @@ that compares them.
 An unknown table, field, preset or value is an error, so also `[Network]`. A policy with a typo must not turn into one
 that means something else. If another part of Moat gets a table of its own in `moat.toml`, it is added to the known
 ones.
+
+## Upload limits
+
+Whatever allows a request also limits how much may be sent because of it in a session: 10 MB, except for the presets of
+model APIs, which have no limit. `[network.upload]` sets others, by the name of the preset, and `default` for everything
+that has none of its own. Sizes are a whole number with `kB`, `MB` or `GB`, or `none`. What counts, and why the limit
+belongs to the rule and not to the host, is in [ask.md](ask.md#upload-limits).
 
 ## Paths
 

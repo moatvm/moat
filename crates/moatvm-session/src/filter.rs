@@ -424,6 +424,19 @@ mod tests {
         }
     }
 
+    /// While Moat has a question, its hint must stay.
+    #[test]
+    fn a_title_is_only_remembered_while_moat_needs_it() {
+        let (mut filter, mut out) = (Filter::default(), Vec::new());
+        filter.keeps_title = true;
+        filter.push(b"\x1b]0;nothing\x07a\x1b]2;else\x1b\\b", &mut out);
+        assert_eq!(out, b"ab");
+        filter.keeps_title = false;
+        assert_eq!(filter.modes.title, "else");
+        filter.push(b"\x1b]2;again\x07", &mut out);
+        assert_eq!(out, b"ab\x1b]2;again\x07");
+    }
+
     #[test]
     fn long_sequences_are_dropped_and_titles_cut() {
         let long = [b"\x1b[".as_slice(), &b"1;".repeat(100_000), b"mx"].concat();

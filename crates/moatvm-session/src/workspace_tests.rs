@@ -589,3 +589,37 @@ fn what_the_guest_says_cannot_drive_the_terminal() {
     let err = setup.collect().expect_err("no repository").to_string();
     assert!(!err.contains('\x1b'), "{err:?}");
 }
+
+#[test]
+fn an_approved_rule_goes_to_the_end_of_the_users_policy() {
+    let dir = std::env::temp_dir().join(format!("moat-add-rule-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("a directory");
+    let rule = |host: &str| Rule::allowing(&moatvm_policy::HostName::parse(host).expect("a host"), true, true);
+    let policy = dir.join(POLICY);
+
+    // The first rule makes the file.
+    add_rule(&dir, &rule("docs.rs"), "first").expect("add");
+    let one = fs::read_to_string(&policy).expect("read");
+    assert!(one.contains("# first\n") && one.contains("\"docs.rs\""), "{one}");
+    add_rule(&dir, &rule("example.com"), "second").expect("add");
+    let two = fs::read_to_string(&policy).expect("read");
+    assert!(two.starts_with(&one) && two.contains("\"example.com\""), "{two}");
+
+    // What Moat does not understand stays as it is, also if it was changed during the session.
+    fs::write(&policy, "[network]\nmode = \"maybe\"\n").expect("write");
+    add_rule(&dir, &rule("docs.rs"), "third").expect_err("no policy");
+    assert_eq!(
+        fs::read_to_string(&policy).expect("read"),
+        "[network]\nmode = \"maybe\"\n"
+    );
+
+    // Nothing is written through a link.
+    let other = dir.join("other");
+    fs::write(&other, &one).expect("write");
+    fs::remove_file(&policy).expect("remove");
+    std::os::unix::fs::symlink(&other, &policy).expect("link");
+    add_rule(&dir, &rule("example.com"), "fourth").expect_err("a link");
+    assert_eq!(fs::read_to_string(&other).expect("read"), one);
+    fs::remove_dir_all(&dir).expect("remove");
+}
