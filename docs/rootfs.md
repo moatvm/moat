@@ -51,6 +51,7 @@ mounted there, and a small layer cannot take much of the host:
 | Extension headers (PAX, GNU long names) | 1 MiB each |
 | Manifest and configuration | a few MiB |
 | File names | 255 bytes |
+| Names of one file, subdirectories of one directory | 65,000, as in ext4 |
 | Time to make the file system | 1 hour |
 | Silence of a registry in the middle of an answer | 30 seconds |
 

@@ -21,6 +21,10 @@ const SHORT: usize = 100;
 /// ext4 with 256-byte inodes ends in 2446; what lies beyond is nonsense in the archive.
 const MAX_TIME: u64 = 1 << 33;
 
+/// As many names a file may have in ext4, and subdirectories a directory without losing count. mke2fs does not look at
+/// that: the counter has 16 bits and would start again from zero.
+const MAX_LINKS: u32 = 65_000;
+
 /// Writes `tree` to `out`. The contents come from the layers' blobs. Every path appears once, directories before what
 /// is in them and hard links after what they point to.
 pub fn write(tree: &Tree, layers: &[PathBuf], out: &mut dyn Write) -> Result<()> {
@@ -29,11 +33,27 @@ pub fn write(tree: &Tree, layers: &[PathBuf], out: &mut dyn Write) -> Result<()>
     let mut first: HashMap<InodeId, &[u8]> = HashMap::new();
     let mut wanted: HashMap<(usize, usize), InodeId> = HashMap::new();
     let mut links = Vec::new();
+    let mut counts: HashMap<&[u8], u32> = HashMap::new();
 
     for (path, id) in &paths {
         // mke2fs has made it as a directory already, and would not take that out again whole.
         if path == b"lost+found" && tree.inode(*id).kind != Kind::Directory {
             return Err(Error::Image("/lost+found is not a directory".to_owned()));
+        }
+        let counts_for = match first.get(id) {
+            Some(&target) => Some(target),
+            None if tree.inode(*id).kind == Kind::Directory => {
+                Some(&path[..path.iter().rposition(|&b| b == b'/').unwrap_or(0)])
+            }
+            None => None,
+        };
+        if let Some(path) = counts_for {
+            let count = counts.entry(path).or_insert(0);
+            *count += 1;
+            // Every file has its first name, and every directory `.` and `..`.
+            if *count > MAX_LINKS - 2 {
+                return Err(Error::Image(format!("/{} has too many links", path.escape_ascii())));
+            }
         }
         if let Some(&target) = first.get(id) {
             links.push((path, *id, target));
@@ -359,6 +379,20 @@ mod tests {
         assert_eq!(number(&format!("{deep} ")), number(&format!("{deep}.link ")));
         assert_eq!(number("empty/f "), number("empty/g "));
         assert!(!all.iter().any(|line| line.starts_with("inner")));
+    }
+
+    #[test]
+    fn links_are_bounded() {
+        let names: Vec<_> = (0..MAX_LINKS).map(|n| format!("d/{n}")).collect();
+        let mut files = vec![File("a", "")];
+        files.extend(names.iter().map(|name| Hardlink(name, "a")));
+        let directories = names.iter().map(|name| Dir(name, 0o755)).collect();
+        for (path, entries) in [("a", files), ("d", directories)] {
+            let mut tree = Tree::default();
+            tree.apply(0, &archive(&entries)[..]).expect("a valid layer");
+            let error = write(&tree, &[], &mut io::sink()).expect_err(path).to_string();
+            assert_eq!(error, format!("image: /{path} has too many links"));
+        }
     }
 
     #[test]

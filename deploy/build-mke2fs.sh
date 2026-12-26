@@ -47,7 +47,7 @@ source_of e2fsprogs \
 (cd "$work/e2fsprogs" && GIT_CEILING_DIRECTORIES=$work git apply "$patch")
 
 jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
-build() (
+build() {
   # Only what reads an archive that is not compressed, so no other library is needed.
   cd "$work/libarchive"
   ./configure --prefix="$work/lib" --disable-shared --enable-static --disable-bsdtar --disable-bsdcat \
@@ -63,9 +63,17 @@ build() (
     --disable-defrag --disable-fsck --disable-e2initrd-helper --disable-uuidd --disable-fuse2fs --disable-tdb
   make -j"$jobs" libs
   make -C misc mke2fs
-)
+  # Moat gives it an archive, so one that has ended up without libarchive must not pass.
+  touch "$work/disk"
+  misc/mke2fs -q -F -t ext4 -d - "$work/disk" 8M </dev/null
+}
 echo "build-mke2fs: building e2fsprogs $E2FSPROGS_VERSION with libarchive $LIBARCHIVE_VERSION"
-if ! build >"$work/log" 2>&1; then
+# Not `if ! build`: in a condition bash goes on after a command that failed.
+set +e
+(set -e; build) >"$work/log" 2>&1
+status=$?
+set -e
+if [ "$status" != 0 ]; then
   tail -n 40 "$work/log" >&2
   exit 1
 fi
