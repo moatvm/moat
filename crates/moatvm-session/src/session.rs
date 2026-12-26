@@ -151,7 +151,7 @@ impl Session {
         let signals = Signals::start(runtime.handle(), &[&dir.socket, &dir.work], Some(server.goodbye()))?;
         let about = About {
             name: dir.name.clone(),
-            agent: agent.name.to_owned(),
+            agent: agent.name,
             repository: repository.root().to_owned(),
             base: repository.base().to_owned(),
             object_format: repository.object_format().to_owned(),
@@ -223,6 +223,12 @@ impl Session {
             .guest
             .put_file(CA_FILE, 0o644, "0:0", ca.as_bytes(), BOOT)
             .map_err(failed)?;
+        for (path, content) in &agent.files {
+            session
+                .guest
+                .put_file(path, 0o644, "0:0", content.as_bytes(), BOOT)
+                .map_err(failed)?;
+        }
         workspace::make_dir(&session.guest, &session.exec)?;
         session
             .repository
