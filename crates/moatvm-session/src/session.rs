@@ -345,7 +345,7 @@ async fn follow(notice: PipeReader, server: Arc<Server>) {
     if let Ok(notice) = pipe::Receiver::from_owned_fd(notice.into())
         && notice.readable().await.is_ok()
     {
-        server.stop("the service that runs the VM is being stopped, so the session ends");
+        server.stop("the service moat-vmd ends, and the VM with it, so the session ends too");
     }
 }
 

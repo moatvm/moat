@@ -100,8 +100,11 @@ struct Connection(Mutex<OwnedFd>);
 impl Connection {
     fn ask(&self, request: Request, files: &[BorrowedFd<'_>]) -> io::Result<([u64; 2], Vec<OwnedFd>)> {
         let connection = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        // Whoever refuses at once may have closed the connection already, but has said why.
-        let sent = request.send(&*connection, files);
+        let sent = match request.send(&*connection, files) {
+            // Whoever refuses at once may have closed the connection already, but has said why.
+            Err(e) if !matches!(e.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset) => return Err(e),
+            sent => sent,
+        };
         match (Answer::receive(&*connection), sent) {
             (Ok((Answer::Done(a, b), files)), _) => Ok(([a, b], files)),
             (Ok((Answer::Failed(text), _)), _) => Err(io::Error::other(text)),
@@ -181,5 +184,19 @@ mod tests {
             .ask(Request::Boot, &[])
             .expect_err("refused");
         assert_eq!(error.to_string(), "no place is left");
+    }
+
+    /// There is no answer to wait for then. The kernel refuses, for example, when the user has too many files under way.
+    #[test]
+    fn a_request_that_cannot_be_sent_is_an_error_at_once() {
+        let flags = SocketFlags::CLOEXEC;
+        let (ours, _theirs) =
+            rustix::net::socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, flags, None).expect("a pair");
+        let connection = Connection(Mutex::new(ours));
+        let null = File::open("/dev/null").expect("open");
+        let error = connection
+            .ask(Request::Boot, &[null.as_fd(); 20])
+            .expect_err("more files than a message has room for");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 }

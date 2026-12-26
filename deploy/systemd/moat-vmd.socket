@@ -9,7 +9,10 @@ SocketMode=0660
 # One moat-vmd for each connection, which is one VM.
 Accept=yes
 MaxConnections=256
-# Many connections at once make systemd slow down (PollLimit), instead of giving up on the socket for good.
+# Who comes after these waits in connect(), before it has sent anything. A long queue would go on for minutes after whoever
+# filled it has gone, because systemd accepts them slowly (PollLimit).
+Backlog=16
+# Many connections at once make systemd slow down, instead of giving up on the socket for good.
 TriggerLimitIntervalSec=0
 
 [Install]

@@ -46,9 +46,14 @@ pub fn serve(connection: OwnedFd, stop: impl AsFd, config: &Config, say: &dyn Fn
     let user = socket_peercred(&connection)?.uid.as_raw();
     let say = |text: &dyn Display| say(&format!("user {user}: {text}"));
     set_socket_timeout(&connection, Timeout::Send, Some(PATIENCE))?;
+    let tell = |answer: Answer, files: &[BorrowedFd<'_>]| match answer.send(&connection, files) {
+        // The other side has gone. That is noticed below, like at any other time.
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        sent => sent,
+    };
     let failed = |e: &dyn Display| {
         say(e);
-        Answer::Failed(e.to_string()).send(&connection, &[])
+        tell(Answer::Failed(e.to_string()), &[])
     };
 
     // Dropped last: the place is free when everything else is gone.
@@ -87,7 +92,7 @@ pub fn serve(connection: OwnedFd, stop: impl AsFd, config: &Config, say: &dyn Fn
             Ok(request) => request,
             Err(e) => return failed(&e),
         };
-        let done = |a, b, files: &[BorrowedFd<'_>]| Answer::Done(a, b).send(&connection, files);
+        let done = |a, b, files: &[BorrowedFd<'_>]| tell(Answer::Done(a, b), files);
         state = match (request, state) {
             (
                 Request::Prepare {
@@ -134,7 +139,7 @@ pub fn serve(connection: OwnedFd, stop: impl AsFd, config: &Config, say: &dyn Fn
             (Request::Connect, State::Running(vm)) => {
                 match vm.connect_device() {
                     Ok(device) => done(0, 0, &[device.as_fd()])?,
-                    Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => Answer::Refused.send(&connection, &[])?,
+                    Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => tell(Answer::Refused, &[])?,
                     Err(e) => failed(&e)?,
                 }
                 State::Running(vm)
@@ -430,6 +435,13 @@ mod tests {
         let thread = service.thread.take().expect("a thread");
         drop(service);
         assert_eq!(thread.join().expect("it ends"), [""; 0]);
+
+        // The other side has asked for something and has gone without waiting for the answer. That is not a failure.
+        let mut service = Service::new();
+        Request::Boot.send(&service.connection, &[]).expect("send");
+        let thread = service.thread.take().expect("a thread");
+        drop(service);
+        assert_eq!(thread.join().expect("it ends").len(), 1);
     }
 
     #[test]

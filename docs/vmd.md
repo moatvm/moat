@@ -44,7 +44,7 @@ What members do get:
 
 VMs do not count towards limits the administrator has set for the user's own processes and files (cgroups, quotas). A
 member can use up a machine's memory and the disk under `/var/lib/moat-vmd`, as with any program of theirs, and can keep
-others from getting a VM with an endless stream of connections. So the group is for people who may work on the machine,
+others from getting a VM with an endless stream of connections, as long as it goes on (the queue holds only 16). So the group is for people who may work on the machine,
 not for strangers.
 
 ## Messages

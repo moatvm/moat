@@ -304,7 +304,14 @@ fn user_who_is_killed() {
     let Some(boot) = std::env::var_os("MOAT_TEST_BOOT") else {
         return;
     };
-    let new = vm().expect("a VM");
-    let _vm = (!boot.is_empty()).then(|| new.vm.boot().expect("boot"));
-    std::thread::sleep(Duration::from_secs(60));
+    let NewVm { vm: prepared, .. } = vm().expect("a VM");
+    let wait = || std::thread::sleep(Duration::from_secs(60));
+    if boot.is_empty() {
+        wait();
+        drop(prepared);
+    } else {
+        let vm = prepared.boot().expect("boot");
+        wait();
+        drop(vm);
+    }
 }

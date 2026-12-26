@@ -339,28 +339,36 @@ fn claude_code_is_left_and_shown_again() {
     assert_clean();
 }
 
+/// What an agent does to say that it runs.
+const RUNS: &str = "(exec 3<>/dev/tcp/192.0.2.1/7777) 2>/dev/null";
+
+/// Does something to the service when the agent has said that it [`RUNS`]. Returns how long that took.
+fn when_it_runs(log: &Path, command: &'static [&'static str]) -> JoinHandle<Duration> {
+    let log = log.to_owned();
+    std::thread::spawn(move || {
+        while !fs::read_to_string(&log).expect("the log").contains(r#""port":7777"#) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let start = Instant::now();
+        let done = as_root("systemctl", command);
+        assert!(done.status.success(), "{done:?}");
+        start.elapsed()
+    })
+}
+
 /// The machine shuts down, or somebody stops the service: the agent's work is still fetched.
 #[test]
 #[ignore = "needs KVM, make dist and make install: make test-session"]
 fn work_comes_back_when_the_service_is_stopped() {
     let project = Project::new("stopped");
-    let mut session = project.session(
+    let mut session = project.session(&format!(
         "trap 'echo asked >asked; exit 5' TERM; echo one >work; git add work; git commit -qm one; echo two >work
-        (exec 3<>/dev/tcp/192.0.2.1/7777) 2>/dev/null; while :; do sleep 0.1; done",
-    );
-    let log = session.log().to_owned();
-    let stopped = std::thread::spawn(move || {
-        while !fs::read_to_string(&log).expect("the log").contains(r#""port":7777"#) {
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        let start = Instant::now();
-        let stopped = as_root("systemctl", &["stop", "moat-vmd@*.service"]);
-        (stopped, start.elapsed())
-    });
+        {RUNS}; while :; do sleep 0.1; done",
+    ));
+    let stopped = when_it_runs(session.log(), &["stop", "moat-vmd@*.service"]);
     let exit = session.run().expect("run");
     let outcome = session.finish().expect("finish");
-    let (stopped, took) = stopped.join().expect("systemctl");
-    assert!(stopped.status.success(), "{stopped:?}");
+    let took = stopped.join().expect("systemctl");
     assert!(took < Duration::from_secs(40), "{took:?}");
     assert_eq!(exit.code, 5);
     assert_eq!(project.show(&outcome, "work"), "two");
@@ -373,14 +381,14 @@ fn work_comes_back_when_the_service_is_stopped() {
 #[ignore = "needs KVM, make dist and make install: make test-session"]
 fn a_killed_service_ends_the_session() {
     let project = Project::new("killed");
-    let mut session = project.session("sleep 1000");
+    let mut session = project.session(&format!("{RUNS}; sleep 1000"));
     let before = vms();
     assert_eq!(before.len(), 2, "a namespace and a cgroup: {before:?}");
     let start = Instant::now();
-    let killed = as_root("systemctl", &["kill", "--signal=KILL", "moat-vmd@*.service"]);
-    assert!(killed.status.success(), "{killed:?}");
+    let killed = when_it_runs(session.log(), &["kill", "--signal=KILL", "moat-vmd@*.service"]);
     session.run().expect_err("the VM is gone");
     session.finish().expect_err("and the work with it");
+    killed.join().expect("systemctl");
     assert!(start.elapsed() < MINUTE, "{:?}", start.elapsed());
 
     let mut session = project.session("echo again >again");
