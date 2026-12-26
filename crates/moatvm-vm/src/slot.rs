@@ -1,6 +1,7 @@
 //! Numbers for running VMs. Everything a VM has on the host is named after its slot: the user, the network namespace,
 //! the cgroup and the jail.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -51,16 +52,22 @@ impl Slot {
         ))
     }
 
-    /// All numbers that were in use at some time and are not now.
-    pub fn unused() -> io::Result<Vec<Self>> {
+    /// All numbers that were in use at some time and are not now. The jails in the directory `jails` say so as well: they
+    /// are still there after a restart of the machine, and the locks are not.
+    pub fn unused(jails: &Path) -> io::Result<Vec<Self>> {
         make_dir()?;
-        let mut out = Vec::new();
-        for entry in fs::read_dir(DIR)? {
-            if let Some(number) = entry?.file_name().to_str().and_then(|n| n.parse().ok()) {
-                out.extend(Self::try_claim(number)?);
+        let mut numbers = BTreeSet::new();
+        for (dir, prefix) in [(Path::new(DIR), ""), (jails, "moat-")] {
+            for entry in fs::read_dir(dir)? {
+                let name = entry?.file_name();
+                let number: Option<u32> = name.to_str().and_then(|name| name.strip_prefix(prefix)?.parse().ok());
+                numbers.extend(number.filter(|&number| number < COUNT));
             }
         }
-        Ok(out)
+        let slots = numbers
+            .into_iter()
+            .filter_map(|number| Self::try_claim(number).transpose());
+        slots.collect()
     }
 
     fn try_claim(number: u32) -> io::Result<Option<Self>> {
@@ -106,6 +113,18 @@ mod tests {
         let other = Slot::claim().expect("claim another");
         assert_ne!(slot.number, other.number);
         assert!(is_vm_user(slot.uid()) && is_vm_user(other.uid()));
+
+        // What is in use is not among those that are left, and an old jail is.
+        let jails = std::env::temp_dir().join(format!("moat-jails-{}", std::process::id()));
+        for name in ["moat-1000", "moat-5000", "other"] {
+            fs::create_dir_all(jails.join(name)).expect("create");
+        }
+        drop(other);
+        let left = Slot::unused(&jails).expect("list");
+        let left: Vec<_> = left.iter().map(|slot| slot.number).collect();
+        assert!(left.contains(&1000) && !left.contains(&5000), "{left:?}");
+        assert!(!left.contains(&slot.number), "{left:?}");
+        fs::remove_dir_all(&jails).expect("remove");
         assert!(!is_vm_user(0) && !is_vm_user(1000) && !is_vm_user(FIRST_UID + COUNT));
     }
 }

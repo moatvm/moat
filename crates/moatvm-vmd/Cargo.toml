@@ -1,0 +1,22 @@
+[package]
+name = "moatvm-vmd"
+description = "Makes microVMs for users without root: the small privileged part of Moat, and the way to talk to it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# This runs as root, so every dependency counts. The program has no other than these.
+[dependencies]
+moatvm-vm.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# signalfd, which rustix does not have.
+nix = { version = "0.32.0", default-features = false, features = ["signal"] }
+# Messages with open files, who is at the other end of a socket, poll, standard input.
+rustix = { version = "1.1", features = ["event", "fs", "net", "process", "stdio"] }
+
+[lints]
+workspace = true

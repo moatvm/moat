@@ -6,23 +6,21 @@ commits back as a branch. The crate [`moatvm-session`](../crates/moatvm-session)
 [`moatvm`](../crates/moatvm) only reads arguments, policy and credentials. A host agent can later use the same crate.
 
 ```bash
-make dist                                                       # once: target/dist/bin/moat and all it needs
+make dist && sudo make install                                  # once, see vmd.md
 export ANTHROPIC_API_KEY=…
-sudo -E target/dist/bin/moat run claude
-sudo -E target/dist/bin/moat run claude --policy npm,github-read -- \
-  --dangerously-skip-permissions -p "Fix the failing tests"
+moat run claude
+moat run claude --policy npm,github-read -- --dangerously-skip-permissions -p "Fix the failing tests"
 ```
 
-`sudo -E` passes the key on. **With the usual `sudo`, do not use `--preserve-env=ANTHROPIC_API_KEY`:** it writes the
-value of variables that are named there into the system's log. sudo-rs, which is Ubuntu's `sudo` since 25.10, does not log
-it. It knows only that form and ignores `-E`.
+**None of this runs as root.** The VM comes from the service [`moat-vmd`](vmd.md), which members of the group `moat` can
+use. Everything else is done by processes of the user. With `sudo`, `moat` gives root up before it does anything.
 
 ## A session from start to end
 
 1. **Before anything runs:** the repository, the policy and the credentials are checked.
-2. **The image** becomes a file system ([rootfs.md](rootfs.md)), once per image, and the session gets a copy.
-3. **The network:** the VM's namespace and firewall, then the resolver and the proxy on its sockets. Everything the
-   guest can reach is there before the guest is.
+2. **The image** becomes a file system ([rootfs.md](rootfs.md)), once per image.
+3. **The network:** `moat-vmd` copies the image and makes the VM's namespace and firewall. Then the resolver and the proxy
+   start on its sockets. Everything the guest can reach is there before the guest is.
 4. **The VM boots.** Over vsock it gets the certificate of the session's certificate authority, the
    [workspace](#workspace) and the first settings of the agent.
 5. **The agent runs** as the user of the image, on the user's [terminal](#terminal). From there the user can
@@ -71,8 +69,7 @@ bytes. So
 
 If a result is refused, the bundle stays next to the log and Moat says where, so the work is not lost.
 
-Git runs **as the user**, not as root, with a fresh environment: `sudo` says who that is. So all new files in the
-repository are the user's.
+Git runs with a fresh environment, without the credentials that `moat` may have in its own.
 
 ## Policy and credentials
 
@@ -141,25 +138,25 @@ At a terminal, Ctrl-C is a key like any other and goes to the agent. While the r
 view, and the work still arrives. If a signal ends a session that is just starting, the files of its VM go with the next
 session. A guest that was taken over, or that is out of
 memory, may never say that the agent has ended. 30 s after the SIGKILL Moat closes the connection, gives the terminal
-back and tries to fetch the work. If the session process is killed, the VM's
-[watchdog](vm.md#lifetime-and-crashes) ends the VM, and the next session removes the files. The agent's work is lost
-then.
+back and tries to fetch the work. If the session process is killed, `moat-vmd` ends the VM, and the next session removes the
+files. The agent's work is lost then. If [`moat-vmd` has to stop](vmd.md#when-moat-vmd-has-to-stop), the session ends as
+with SIGTERM.
 
 ## Files on the host
 
-| `MOAT_STATE_DIR`, default `/var/lib/moat` | |
+| `MOAT_STATE_DIR`, default `~/.local/state/moat` | |
 |---|---|
 | `images/` | converted images |
-| `vms/` | the jails of running VMs |
-| `work/<session>/` | disk and transfer of a running session, gone with it. Only root can read the disk |
-| `sessions/<session>.jsonl` | its log, which belongs to the user. It takes at most 1 GiB; then nothing gets through any more |
-| `sessions/<session>.txt` | what Moat said during the session, also the user's |
+| `work/<session>/` | the result of a running session on its way, gone with it |
+| `sessions/<session>.jsonl` | its log. It takes at most 1 GiB; then nothing gets through any more |
+| `sessions/<session>.txt` | what Moat said during the session |
 | `run/<session>` | the [socket](attach.md#the-socket) of a running session |
 
-The user has to be able to get into that directory, because Git takes the result over from there as the user.
+All of it belongs to the user, and nobody else can look into it. `XDG_STATE_HOME` moves it, as usual. The disks of the VMs
+are with [`moat-vmd`](vmd.md#installing-it).
 
-`MOAT_LIB_DIR`, default `../lib/moat` next to the program, has `firecracker`, `jailer`, `vmlinux`, `moat-init`,
-`mke2fs` and `images/claude`. `make dist` makes it.
+`MOAT_LIB_DIR`, default `../lib/moat` next to the program, has `moat-init`, `mke2fs` and `images/claude`, and what
+`moat-vmd` needs. `make dist` makes it.
 
 ## The image
 
@@ -176,8 +173,8 @@ user that is not root. Without `fallocate` nothing of the disk is set aside.
 |---|---|---|
 | Arguments, policy, environment, terminal filter, clean-up | nothing | `make test` |
 | The workspace, against the real `moat-init` server without a VM: the way in and out, and bundles an attacker made | Git, Linux | `make test` |
-| Whole sessions against npm, GitHub and the Anthropic API | root, KVM, the internet, Docker or Podman | `make test-session` |
-| Attacks on whole sessions, as root in the VM ([red-team.md](red-team.md)) | root, KVM, Docker or Podman | `make test-red-team` |
+| Whole sessions against npm, GitHub and the Anthropic API, as a user without root | [`moat-vmd`](vmd.md#installing-it), KVM, the internet, Docker or Podman | `make test-session` |
+| Attacks on whole sessions, as root in the VM ([red-team.md](red-team.md)) | the same without the internet, and root for the networks around it | `make test-red-team` |
 
 `make test-session` tries the ways out from inside the VM: foreign key, `npm publish`, a gist, a push, fronting, DNS,
 the LAN, the metadata address. It needs no API key: the real API refuses a made-up one, which shows that the request got
@@ -185,9 +182,6 @@ there. The [red-team suite](red-team.md) goes further, against services of its o
 
 ## Not here yet
 
-- **Without root.** Images need none any more ([rootfs.md](rootfs.md#from-image-to-file-system)), but the VM does, and the
-  whole session process runs as root for it ([vm.md](vm.md#privileges)). That has to change before the
-  first public version.
 - `ask` mode (it denies for now), byte budgets, `moat log`, `--publish`, a cache for dependencies, other agents:
   phase 2.
 - Clean-up of old images and logs.

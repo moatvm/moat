@@ -1,0 +1,16 @@
+[Unit]
+Description=Moat: makes microVMs for the members of the group moat
+Documentation=https://github.com/moatvm/moat/blob/main/docs/vmd.md
+
+[Socket]
+ListenSequentialPacket=/run/moat-vmd.sock
+SocketGroup=moat
+SocketMode=0660
+# One moat-vmd for each connection, which is one VM.
+Accept=yes
+MaxConnections=256
+# Many connections at once make systemd slow down (PollLimit), instead of giving up on the socket for good.
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target

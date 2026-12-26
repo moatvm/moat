@@ -1,5 +1,6 @@
 //! What `host_linux.rs` offers, on systems without Firecracker. Nothing here can be made, so nothing can be called.
 
+use std::fs::File;
 use std::io;
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
@@ -22,7 +23,7 @@ impl Host {
     }
 
     /// See the Linux version.
-    pub fn prepare(&self, _: &VmSpec) -> Result<NewVm> {
+    pub fn prepare(&self, _: &VmSpec, _: &File) -> Result<NewVm> {
         match *self {}
     }
 }
@@ -55,6 +56,11 @@ impl Vm {
 
     /// See the Linux version.
     pub fn connect(&self, _: u32) -> io::Result<UnixStream> {
+        match *self {}
+    }
+
+    /// See the Linux version.
+    pub fn connect_device(&self) -> io::Result<UnixStream> {
         match *self {}
     }
 

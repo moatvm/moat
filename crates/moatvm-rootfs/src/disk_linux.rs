@@ -1,8 +1,7 @@
-//! Making the file system and copying it: the parts that need Linux.
+//! Making the file system: the part that needs Linux.
 
-use std::fs::{self, File};
-use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::File;
+use std::io::{self, BufWriter, Read, Seek, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -125,46 +124,8 @@ fn printable(message: &[u8]) -> String {
     message.trim().replace(|c: char| c.is_control(), " ")
 }
 
-/// Copies the file `src` to the new file `dst`: shared blocks where the file system can do that, otherwise only the
-/// parts that hold data. Only the owner may read the copy, from the start: a VM will write to it, and somebody who has
-/// opened it once can go on reading.
-pub fn clone_file(src: &Path, dst: &Path) -> io::Result<()> {
-    let from = File::open(src)?;
-    let to = File::options().write(true).create_new(true).mode(0o600).open(dst)?;
-    let copied = match rustix::fs::ioctl_ficlone(&to, &from) {
-        Ok(()) => Ok(()),
-        Err(_) => copy_sparse(from, &to),
-    };
-    if copied.is_err() {
-        let _ = fs::remove_file(dst);
-    }
-    copied
-}
-
-fn copy_sparse(mut from: File, mut to: &File) -> io::Result<()> {
-    let size = from.metadata()?.len();
-    to.set_len(size)?;
-    let mut at = 0;
-    while at < size {
-        let start = match rustix::fs::seek(&from, rustix::fs::SeekFrom::Data(at)) {
-            Ok(start) => start,
-            Err(rustix::io::Errno::NXIO) => break, // only a hole is left
-            Err(e) => return Err(e.into()),
-        };
-        at = rustix::fs::seek(&from, rustix::fs::SeekFrom::Hole(start))?;
-        from.seek(SeekFrom::Start(start))?;
-        to.seek(SeekFrom::Start(start))?;
-        if io::copy(&mut (&from).take(at - start), &mut to)? != at - start {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::MetadataExt;
-
     use super::*;
 
     #[test]
@@ -204,25 +165,5 @@ mod tests {
         // Ends, although `cat` would wait for more: the archive's own error counts.
         let bad = |_: &mut dyn Write| Err(Error::Image("bad".to_owned()));
         assert_eq!(make("bad archive", "/bin/cat", bad), "image: bad");
-    }
-
-    #[test]
-    fn clone_keeps_content_and_holes() {
-        let dir = tempfile::tempdir().expect("temporary directory");
-        let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
-        let mut file = File::create(&src).expect("create");
-        file.write_all(b"start").expect("write");
-        file.seek(SeekFrom::Start(50 << 20)).expect("seek");
-        file.write_all(b"middle").expect("write");
-        file.set_len(200 << 20).expect("set size");
-        clone_file(&src, &dst).expect("clone");
-        assert!(
-            fs::read(&src).expect("read") == fs::read(&dst).expect("read"),
-            "the copy differs"
-        );
-        assert_eq!(fs::metadata(&dst).expect("metadata").mode() & 0o777, 0o600);
-        let on_disk = fs::metadata(&dst).expect("metadata").blocks() * 512;
-        assert!(on_disk < 1 << 20, "the copy takes {on_disk} bytes on disk");
-        assert!(clone_file(&src, &dst).is_err(), "an existing file must not be replaced");
     }
 }

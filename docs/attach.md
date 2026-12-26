@@ -12,8 +12,7 @@ moat pull [<session>]            # take over what the agent has committed so far
 moat stop [<session>]            # end the agent and take over its work
 ```
 
-Without a name, a command means the only session there is. None of them needs root, only `moat run` does
-([vm.md](vm.md#privileges)). With `sudo` they give it up before they do anything.
+Without a name, a command means the only session there is.
 
 While the agent has the terminal, one key belongs to Moat: **Ctrl-Q**. It opens a small menu:
 
@@ -24,13 +23,12 @@ While the agent has the terminal, one key belongs to Moat: **Ctrl-Q**. It opens 
 | Ctrl-Q | send Ctrl-Q to the agent |
 | Esc | back to the agent |
 
-`MOAT_KEY` chooses another key, such as `ctrl-g`, or none (`none`). `sudo -E` passes it on to `moat run`
-([with sudo-rs](run.md) it has to be named).
+`MOAT_KEY` chooses another key, such as `ctrl-g`, or none (`none`).
 
 ## Two processes
 
 ```
-moat run ──starts──▶ session process ──vsock──▶ VM
+moat run ──starts──▶ session process ──vsock──▶ VM (made by moat-vmd)
    │                   │  the agent's terminal and its screen
    └── socket pair ────┤
 moat attach ──socket───┘
@@ -48,7 +46,7 @@ that was started and ends with it, as before. It can still be listed, stopped an
 
 As long as the VM starts there is nothing to come back to: if the window closes then, the session ends.
 
-There is no service that has to run all the time. When the session ends, so does its process.
+There is no process that has to run all the time ([`moat-vmd`](vmd.md) runs only as long as a VM). When the session ends, so does its process.
 
 ## The screen
 
@@ -72,9 +70,9 @@ Questions of the agent to the terminal get no answer while nobody is there.
 
 ## The socket
 
-Every session listens at `run/<session>` in the state directory. Root owns the directory `run`, so nobody can put
-another socket there. The socket itself belongs to the user, with mode 0600, and the session process also asks the
-kernel who is at the other end (`SO_PEERCRED`): the user or root, nobody else.
+Every session listens at `run/<session>` in the state directory. Only the user can enter that directory, so nobody else can
+connect or put another socket there. The session process also asks the kernel who is at the other end (`SO_PEERCRED`): the
+user or root, nobody else.
 
 The messages are frames as in the [guest protocol](proto.md#frames), with JSON in them. The first one names the
 version of the protocol and what the connection is for:
@@ -88,8 +86,8 @@ version of the protocol and what the connection is for:
 
 A session keeps the version it was started with. A newer `moat` is told so instead of guessing.
 
-**The session process is root and its clients are not**, so it does nothing for them that the user could not do anyway.
-No operation takes a path, a command or an environment. `exec` and `pull` do their work in the client, as the user, over
+**The session process does nothing for its clients that the user could not do anyway.** It holds the API key, which a client
+never gets, and no operation takes a path, a command or an environment. `exec` and `pull` do their work in the client, as the user, over
 the connection from `dial`: the session process only opens it. The size of messages, the time to send the first
 one and the number of connections (64) are limited.
 
@@ -131,11 +129,11 @@ because they have not done anything.
 
 - **The host must stay on.** A session does not survive a restart, and neither does the VM a crash of its session
   process ([run.md](run.md#signals-and-crashes)).
-- **`KillUserProcesses=yes` in systemd-logind** ends everything that belongs to a login when the user logs out, also
-  what they have started with `sudo`. Debian, Ubuntu and Arch have it off; where it is on, a session ends with the login.
+- **`KillUserProcesses=yes` in systemd-logind** ends everything that belongs to a login when the user logs out. Debian,
+  Ubuntu and Arch have it off; where it is on, a session ends with the login. It fetches the agent's work before.
 - **The menu can be imitated.** The agent draws the whole screen, so it can also draw this menu. It does not get the
   Moat key, though: if Ctrl-Q opens a menu, it is the real one.
-- **`ls` shows sessions of the user only.** Root sees its own as well, not everybody's.
+- **`ls` shows sessions of the user only.** Each user has a state directory of their own.
 
 ## How it is tested
 
@@ -144,4 +142,4 @@ because they have not done anything.
 | The screen: random output drawn from memory equals the original; keys, queues, messages | nothing | `make test` |
 | Session process and view on pseudo-terminals, against the real `moat-init` server without a VM: leaving, coming back, displacing, a terminal that takes nothing, strangers at the socket | Linux | `make test` |
 | `pull` during a session, history that was rewritten, a branch that is checked out | Git, Linux | `make test` |
-| The program itself: `moat run claude`, leave, and everything else as the user without root | root, KVM, Docker or Podman | `make test-session` |
+| The program itself: `moat run claude`, leave, and everything else | [`moat-vmd`](vmd.md#installing-it), KVM, Docker or Podman | `make test-session` |

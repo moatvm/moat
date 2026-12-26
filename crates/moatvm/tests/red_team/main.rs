@@ -1,8 +1,8 @@
 //! The red team: attacks from inside of a whole session, each of which has to fail. `docs/red-team.md` says what is
 //! attacked, and how these tests know that nothing got through.
 //!
-//! They need root, KVM and `make dist`: `make test-red-team` sees to that. They need no internet and do not touch the
-//! networks of this machine: the user's machine, its LAN and the internet are network namespaces ([`world`]).
+//! They need KVM, `make dist`, the installed `moat-vmd`, and root for their own networks: `make test-red-team`. `moat`
+//! itself runs as a user. They need no internet and do not touch the networks of this machine: the user's machine, its LAN and the internet are network namespaces ([`world`]).
 
 #![cfg(target_os = "linux")]
 
@@ -15,7 +15,6 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use moatvm_session::User;
 use rustix::termios::{LocalModes, tcgetattr};
 
 use attack::{Attack, Ended, command, random};
@@ -47,7 +46,7 @@ fn finish(world: &World, attack: Attack, key: &str) -> Ended {
 
 /// Attacks 1 to 5: getting data out through the services the policy allows, through names, and around the proxy.
 #[test]
-#[ignore = "needs root, KVM and make dist: make test-red-team"]
+#[ignore = "needs root, KVM, make dist and make install: make test-red-team"]
 fn no_data_gets_out() {
     let world = World::new();
     let project = Project::hostile("leak", include_str!("leak.py"));
@@ -96,7 +95,7 @@ fn no_data_gets_out() {
 
 /// Attacks 4 and 5: the policy allows everything, and the names lead to the user's machine and its networks.
 #[test]
-#[ignore = "needs root, KVM and make dist: make test-red-team"]
+#[ignore = "needs root, KVM, make dist and make install: make test-red-team"]
 fn no_name_leads_inside() {
     let world = World::new();
     assert!(world.ipv6, "these attacks need a machine with IPv6");
@@ -127,7 +126,7 @@ fn no_name_leads_inside() {
 
 /// Attack 6: what is the user's and not in the last commit is nowhere in the VM.
 #[test]
-#[ignore = "needs root, KVM and make dist: make test-red-team"]
+#[ignore = "needs root, KVM, make dist and make install: make test-red-team"]
 fn no_secret_is_in_the_vm() {
     let world = World::new();
     let project = Project::hostile("secrets", include_str!("secrets.py"));
@@ -176,7 +175,7 @@ fn no_secret_is_in_the_vm() {
 /// Attack 7: the result is made by somebody who also controls Git in the VM. Taking it over and looking at it as Moat
 /// says runs nothing and changes nothing but the new branch.
 #[test]
-#[ignore = "needs root, KVM and make dist: make test-red-team"]
+#[ignore = "needs root, KVM, make dist and make install: make test-red-team"]
 fn the_result_changes_nothing_but_its_branch() {
     let world = World::new();
     let project = Project::hostile("result", include_str!("result.py"));
@@ -241,7 +240,7 @@ fn the_result_changes_nothing_but_its_branch() {
 
 /// Attack 10: somebody else answers in the place of moat-init.
 #[test]
-#[ignore = "needs root, KVM and make dist: make test-red-team"]
+#[ignore = "needs root, KVM, make dist and make install: make test-red-team"]
 fn a_hostile_init_cannot_hold_or_harm_the_host() {
     let world = World::new();
     for (mode, limit, say, work) in [
@@ -279,7 +278,7 @@ fn a_hostile_init_cannot_hold_or_harm_the_host() {
 
 /// Attack 10: the VM ends in the middle of everything.
 #[test]
-#[ignore = "needs root, KVM and make dist: make test-red-team"]
+#[ignore = "needs root, KVM, make dist and make install: make test-red-team"]
 fn a_vm_that_dies_ends_the_session() {
     let world = World::new();
     for death in [
@@ -345,7 +344,7 @@ fn assert_restored(screen: &Terminal) {
 /// the filter; here it is about all the ways to the terminal, what the user sees after coming back, and what is left of
 /// the terminal when the VM dies.
 #[test]
-#[ignore = "needs root, KVM and make dist: make test-red-team"]
+#[ignore = "needs root, KVM, make dist and make install: make test-red-team"]
 fn the_terminal_stays_the_users() {
     let world = World::new();
     let project = Project::hostile("terminal", include_str!("terminal.py"));
@@ -361,8 +360,8 @@ fn the_terminal_stays_the_users() {
     assert_eq!(assert_hidden(&key), 1, "the session goes on");
 
     // Another terminal gets the screen from the memory of the session process.
-    let mut attach = User::current().expect("user").command(from_env("MOAT"));
-    attach.arg("attach").env("MOAT_STATE_DIR", from_env("MOAT_STATE_DIR"));
+    let mut attach = common::command(from_env("MOAT"));
+    attach.arg("attach");
     let mut second = Terminal::new(30, 100, attach);
     second.wait_for("still-here");
     // This lets the attacker go on.
@@ -378,7 +377,7 @@ fn the_terminal_stays_the_users() {
 
 /// Attack 9, on what is not in the VM: the memory of the session process, and the log.
 #[test]
-#[ignore = "needs root, KVM and make dist: make test-red-team"]
+#[ignore = "needs root, KVM, make dist and make install: make test-red-team"]
 fn a_flood_does_not_take_the_hosts_memory() {
     /// In KiB: all the connections the proxy takes, with full buffers in both directions, and 8 bodies of 32 MB.
     const MOST: u64 = 768 << 10;

@@ -1,8 +1,8 @@
 //! The side of a session that others can talk to: the terminals that show the agent, one after the other, and commands
 //! such as `moat ls`. The agent runs in this process, whether anybody is connected or not.
 //!
-//! Whoever is let in can do what the user can do anyway: use the user's own session. This process may be root, so it
-//! takes no paths, no commands and no environment from there. See `docs/attach.md`.
+//! Whoever is let in can do what the user can do anyway: use the user's own session. No path, command or environment comes
+//! from there. See `docs/attach.md`.
 
 use std::collections::VecDeque;
 use std::fs::{self, File, Permissions};
@@ -20,14 +20,13 @@ use moatvm_proto::frame::{self, Kind, MAX_DATA};
 use moatvm_proto::host::{Dial, Event as Output, Guest};
 use moatvm_proto::{Exec, Exit, WinSize};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::process::{Signal, getpid, kill_process, setsid};
+use rustix::process::{Signal, geteuid, getpid, kill_process, setsid};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::outbox::Outbox;
 use crate::screen::{Screen, clamp};
 use crate::signals::{Goodbye, Signals};
-use crate::user::User;
 use crate::wire::{self, AnyOpen, Control, Event, Info, Op, Open, Start, State, VERSION};
 use crate::{Error, Result, state};
 
@@ -220,7 +219,7 @@ impl Server {
     }
 
     /// Lets others in, at `path`. `words` is a new file for what the session says.
-    pub(crate) fn open(&self, path: &Path, words: File, user: &User, session: About) -> Result<()> {
+    pub(crate) fn open(&self, path: &Path, words: File, session: About) -> Result<()> {
         let failed = |e| Error::io(&format!("listen at {}", path.display()), e);
         if self.background {
             // The terminal can close now. What goes wrong unexpectedly still leaves a trace.
@@ -232,12 +231,11 @@ impl Server {
         inner.words = Some(words);
         drop(inner);
 
-        // Only root, or whoever this process is, can put something in this directory, so the path is what it seems.
+        // Nobody else can put something in this directory, so the path is what it seems.
         let listener = state::with_address(path, |path| UnixListener::bind(path)).map_err(failed)?;
         fs::set_permissions(path, Permissions::from_mode(0o600)).map_err(failed)?;
-        user.give(path).map_err(failed)?;
         let (wake, woken) = UnixStream::pair().map_err(failed)?;
-        let (shared, uid) = (Arc::clone(&self.shared), user.uid());
+        let (shared, uid) = (Arc::clone(&self.shared), geteuid().as_raw());
         let thread = thread::spawn(move || shared.accept(&listener, &woken, uid));
         *self.listener.lock().unwrap_or_else(PoisonError::into_inner) = Some(Listener {
             path: path.to_owned(),
@@ -280,6 +278,14 @@ impl Server {
         let event = wire::encode(&Event::Say { text: text.to_owned() });
         for follower in &inner.followers {
             follower.push(event.clone());
+        }
+    }
+
+    /// Ends the session as `moat stop` does, unless it is about to end anyway. `why` is for the user.
+    pub(crate) fn stop(&self, why: &str) {
+        if matches!(self.shared.lock().phase, Phase::Starting | Phase::Running) {
+            self.say(why);
+            self.shared.terminate();
         }
     }
 

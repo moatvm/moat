@@ -73,9 +73,7 @@ fn guest(name: &str, script: &str) -> (Image, VmSpec) {
     let image = Store::open(config)
         .and_then(|store| store.get(&IMAGE.parse()?))
         .expect("convert the image");
-    let rootfs = dir.join(format!("{name}-{}.ext4", std::process::id()));
-    image.clone_to(&rootfs).expect("copy the image");
-    let mut spec = VmSpec::new(rootfs);
+    let mut spec = VmSpec::new(image.size);
     spec.vcpus = 1;
     spec.memory_mib = 256;
     spec.console = true;
@@ -180,13 +178,15 @@ for port in 22 1024 1025; do try "vsock-$port" socat -T 3 -u OPEN:/etc/hostname 
 echo DONE
 sleep 60
 "#;
-    let (_, mut spec) = guest("network", script);
+    let (image, mut spec) = guest("network", script);
     spec.hostname = format!("port-{port}");
     let NewVm {
         vm,
         sockets,
         mut denials,
-    } = host().prepare(&spec).expect("prepare");
+    } = host()
+        .prepare(&spec, &image.open().expect("open the image"))
+        .expect("prepare");
     serve(sockets.http);
     serve(sockets.proxy);
     sockets.dns_udp.set_nonblocking(false).expect("block");
@@ -257,11 +257,13 @@ sleep 60
 #[test]
 #[ignore = "needs root and KVM: make test-vm"]
 fn vsock_and_the_end_of_a_vm() {
-    let (_, spec) = guest(
+    let (image, spec) = guest(
         "vsock",
         "socat VSOCK-LISTEN:1024,fork EXEC:cat &\nsocat -u VSOCK-LISTEN:1026 OPEN:/dev/null\nsync\nreboot -f\n",
     );
-    let NewVm { vm, .. } = host().prepare(&spec).expect("prepare");
+    let NewVm { vm, .. } = host()
+        .prepare(&spec, &image.open().expect("open the image"))
+        .expect("prepare");
     let vm = vm.boot().expect("boot");
     let error = vm.connect(9).expect_err("nobody listens on port 9");
     assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused, "{error}");
@@ -292,7 +294,9 @@ fn vsock_and_the_end_of_a_vm() {
 #[ignore = "needs root and KVM: make test-vm"]
 fn firecracker_is_locked_up() {
     let (image, spec) = guest("jail", "echo DONE\nsleep 60\n");
-    let NewVm { vm, .. } = host().prepare(&spec).expect("prepare");
+    let NewVm { vm, .. } = host()
+        .prepare(&spec, &image.open().expect("open the image"))
+        .expect("prepare");
     let vm = vm.boot().expect("boot");
     wait_for(&vm, "DONE");
     let name = vm.name();
@@ -406,7 +410,9 @@ sleep 60
             read_only: true,
         },
     ];
-    let NewVm { vm, .. } = host().prepare(&spec).expect("prepare");
+    let NewVm { vm, .. } = host()
+        .prepare(&spec, &image.open().expect("open the image"))
+        .expect("prepare");
     let vm = vm.boot().expect("boot");
     wait_for(&vm, "DONE");
     let text = console(&vm);
@@ -437,7 +443,7 @@ sleep 60
 #[test]
 #[ignore = "needs root and KVM: make test-vm"]
 fn the_most_disks() {
-    let (_, mut spec) = guest(
+    let (image, mut spec) = guest(
         "most-disks",
         "for d in /dev/vd[b-z]; do echo \"DISK $(head -n 1 $d)\"; done\ntry network wget -T 5 -q -O- http://198.18.0.1/\n\
          echo DONE\nsleep 60\n",
@@ -450,7 +456,9 @@ fn the_most_disks() {
         fs::write(&path, content).expect("write a disk");
         spec.disks.push(Disk { path, read_only: false });
     }
-    let NewVm { vm, sockets, .. } = host().prepare(&spec).expect("prepare");
+    let NewVm { vm, sockets, .. } = host()
+        .prepare(&spec, &image.open().expect("open the image"))
+        .expect("prepare");
     serve(sockets.http);
     let vm = vm.boot().expect("boot");
     wait_for(&vm, "DONE");
@@ -468,12 +476,16 @@ fn the_most_disks() {
     let path = spec.disks[0].path.clone();
     assert!(fs::metadata(&path).expect("metadata").uid() >= 430_000);
     fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o644)).expect("set the mode");
-    let (_, mut second) = guest("most-disks-again", "");
+    let (image, mut second) = guest("most-disks-again", "");
     second.disks = vec![Disk {
         path: path.clone(),
         read_only: true,
     }];
-    drop(host().prepare(&second).expect("prepare"));
+    drop(
+        host()
+            .prepare(&second, &image.open().expect("open the image"))
+            .expect("prepare"),
+    );
     assert_eq!(fs::metadata(&path).expect("metadata").uid(), 0);
     for disk in spec.disks {
         fs::remove_file(disk.path).expect("remove");
@@ -485,8 +497,13 @@ fn the_most_disks() {
 #[ignore = "needs root and KVM: make test-vm"]
 fn a_broken_slot_is_skipped() {
     let prepare = |name: &str| {
-        let (_, spec) = guest(name, "sleep 60\n");
-        host().prepare(&spec).expect("prepare").vm.boot().expect("boot")
+        let (image, spec) = guest(name, "sleep 60\n");
+        host()
+            .prepare(&spec, &image.open().expect("open the image"))
+            .expect("prepare")
+            .vm
+            .boot()
+            .expect("boot")
     };
     let first = prepare("broken");
     let broken = first.name();
@@ -592,8 +609,10 @@ fn session_that_gets_killed() {
     let Ok(role) = std::env::var("MOAT_TEST_SESSION") else {
         return;
     };
-    let (_, spec) = guest("killed", "echo DONE\nsleep 600\n");
-    let NewVm { vm, .. } = host().prepare(&spec).expect("prepare");
+    let (image, spec) = guest("killed", "echo DONE\nsleep 600\n");
+    let NewVm { vm, .. } = host()
+        .prepare(&spec, &image.open().expect("open the image"))
+        .expect("prepare");
     if role == "boot" {
         println!("BOOTING {}", vm.name());
     }

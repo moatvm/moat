@@ -1,8 +1,8 @@
 use std::collections::VecDeque;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::fs::{MetadataExt, PermissionsExt, lchown};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, lchown};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -20,15 +20,13 @@ use crate::error::Context;
 use crate::firewall::Counters;
 use crate::net::{self, Namespace};
 use crate::slot::{self, Slot};
-use crate::vsock;
+use crate::vsock::{self, CONNECT_TIMEOUT};
 use crate::{Error, NewVm, Result};
 
 pub use crate::net::Denials;
 
 /// How much of the console is kept.
 const CONSOLE: usize = 64 << 10;
-/// How long Firecracker and the guest have to accept a vsock connection.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long the end of a VM waits for its watchdog.
 const WATCHDOG_TIMEOUT: Duration = Duration::from_secs(2);
 /// How many slots with leftovers that cannot be removed a new VM skips.
@@ -74,7 +72,7 @@ impl Host {
         // Jails hold the disks of VMs, which are nobody's business.
         fs::set_permissions(host.config.dir.join("jail"), fs::Permissions::from_mode(0o700))
             .context(|| format!("restrict {}", jails.display()))?;
-        for slot in Slot::unused().context(|| "look for crashed sessions".to_owned())? {
+        for slot in Slot::unused(&jails).context(|| "look for crashed sessions".to_owned())? {
             if let Err(e) = Resources::of(&host, slot)?.clean() {
                 host.problems.push(e);
             }
@@ -93,9 +91,9 @@ impl Host {
         Ok(self.config.dir.join("jail").join(name))
     }
 
-    /// Makes everything a VM needs, without starting it. When something fails, nothing is left, except that the file
-    /// `spec.rootfs` may be gone.
-    pub fn prepare(&self, spec: &VmSpec) -> Result<NewVm> {
+    /// Makes everything a VM needs, without starting it. The VM boots from a copy of `rootfs`, an ext4 image. When
+    /// something fails, nothing is left.
+    pub fn prepare(&self, spec: &VmSpec, rootfs: &File) -> Result<NewVm> {
         spec.check()?;
         let resources = self.free_slot()?;
         let network = &resources.network;
@@ -109,7 +107,7 @@ impl Host {
         // First the subscription, then the sockets: no packet is stopped before somebody listens.
         let denials = network.denials().context(|| "read the firewall's log".to_owned())?;
         let sockets = network.sockets().context(|| "open the VM's sockets".to_owned())?;
-        let largest_disk = self.fill_jail(spec, &resources)?;
+        let largest_disk = self.fill_jail(spec, rootfs, &resources)?;
         Ok(NewVm {
             vm: Prepared {
                 firecracker: self.config.firecracker.clone(),
@@ -137,7 +135,7 @@ impl Host {
     }
 
     /// Puts the kernel, the disks and the configuration into the chroot. Returns the size of the largest disk.
-    fn fill_jail(&self, spec: &VmSpec, resources: &Resources) -> Result<u64> {
+    fn fill_jail(&self, spec: &VmSpec, image: &File, resources: &Resources) -> Result<u64> {
         let root = &resources.root;
         let uid = resources.slot.uid();
         fs::create_dir_all(root).context(|| format!("create {}", root.display()))?;
@@ -149,19 +147,18 @@ impl Host {
         readable(&kernel)?;
 
         let rootfs = root.join(config::ROOTFS);
-        let what = |path: &Path| {
-            format!(
-                "put {} into the jail (it has to be on the same file system)",
-                path.display()
-            )
-        };
-        fs::rename(&spec.rootfs, &rootfs).context(|| what(&spec.rootfs))?;
-        let mut largest = size(&rootfs)?;
+        copy_disk(image, &rootfs, spec.rootfs_size).context(|| "copy the image".to_owned())?;
+        let mut largest = spec.rootfs_size;
         give(&rootfs, uid)?;
         for (i, disk) in spec.disks.iter().enumerate() {
             let path = root.join(config::disk_name(i));
             // A link: the disk outlives the VM, and removing the jail removes only the link.
-            fs::hard_link(&disk.path, &path).context(|| what(&disk.path))?;
+            fs::hard_link(&disk.path, &path).context(|| {
+                format!(
+                    "put {} into the jail (it has to be on the same file system)",
+                    disk.path.display()
+                )
+            })?;
             largest = largest.max(size(&path)?);
             if disk.read_only {
                 // A disk that an earlier VM could write to belongs to that VM's user, and a later VM can have the same.
@@ -182,6 +179,43 @@ impl Host {
         readable(&path)?;
         Ok(largest)
     }
+}
+
+/// Makes the new file `to` with `size` bytes from the start of `from`: shared blocks where the file system can do that,
+/// otherwise only the parts that hold data. Only the owner may read it, from the start: a VM will write to it, and
+/// somebody who has opened it once can go on reading.
+///
+/// Whoever has opened `from` may change it meanwhile, or be the one who says where its data is (FUSE). That may spoil the
+/// copy, but the copy has its size, and this comes to an end if reading does.
+fn copy_disk(from: &File, to: &Path, size: u64) -> io::Result<()> {
+    let mut to = File::options().write(true).create_new(true).mode(0o600).open(to)?;
+    if rustix::fs::ioctl_ficlone(&to, from).is_ok() {
+        return to.set_len(size);
+    }
+    to.set_len(size)?;
+    let mut from = from;
+    let mut at = 0;
+    while at < size {
+        let start = match rustix::fs::seek(from, rustix::fs::SeekFrom::Data(at)) {
+            Ok(start) => start,
+            Err(rustix::io::Errno::NXIO) => break, // only a hole is left
+            Err(e) => return Err(e.into()),
+        };
+        if start >= size {
+            break;
+        }
+        let end = rustix::fs::seek(from, rustix::fs::SeekFrom::Hole(start))?.min(size);
+        if start < at || end <= start {
+            return Err(io::Error::other("the file does not say where its data is"));
+        }
+        from.seek(SeekFrom::Start(start))?;
+        to.seek(SeekFrom::Start(start))?;
+        if io::copy(&mut from.take(end - start), &mut to)? != end - start {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        at = end;
+    }
+    Ok(())
 }
 
 fn size(path: &Path) -> Result<u64> {
@@ -362,19 +396,18 @@ impl Vm {
     /// Connects to a vsock port in the guest. Fails at once with [`io::ErrorKind::ConnectionRefused`] when nobody
     /// listens there, which is normal while the guest boots, and after one or two seconds when there is no answer.
     pub fn connect(&self, port: u32) -> io::Result<UnixStream> {
+        vsock::connect(self.connect_device()?, port)
+    }
+
+    /// The first half of [`Vm::connect`]: a connection to Firecracker's vsock device, before anything was sent. For a
+    /// process that shall not read what comes from a guest; [`crate::connect_port`] is the other half.
+    pub fn connect_device(&self) -> io::Result<UnixStream> {
         let path = self.resources.root.join(config::VSOCK);
-        let mut stream = connect_owned(&path, self.resources.slot.uid()).map_err(|e| match e.kind() {
+        connect_owned(&path, self.resources.slot.uid()).map_err(|e| match e.kind() {
             // Firecracker has not made it yet.
             io::ErrorKind::NotFound => io::Error::new(io::ErrorKind::ConnectionRefused, "the VM is not up yet"),
             _ => e,
-        })?;
-        let limit = Some(CONNECT_TIMEOUT);
-        stream.set_read_timeout(limit)?;
-        stream.set_write_timeout(limit)?;
-        vsock::handshake(&mut stream, port, Instant::now() + CONNECT_TIMEOUT)?;
-        stream.set_read_timeout(None)?;
-        stream.set_write_timeout(None)?;
-        Ok(stream)
+        })
     }
 
     /// Waits until the VM has ended, because the guest rebooted or Firecracker died. Returns whether it has when
@@ -526,6 +559,7 @@ impl Console {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
     use std::os::unix::fs::symlink;
     use std::os::unix::net::UnixListener;
 
@@ -557,6 +591,34 @@ mod tests {
         );
         assert_eq!(kind(&file, uid), Err(io::ErrorKind::PermissionDenied), "a file");
         assert_eq!(kind(&dir.join("missing"), uid), Err(io::ErrorKind::NotFound));
+        fs::remove_dir_all(&dir).expect("remove");
+    }
+
+    #[test]
+    fn a_copied_disk_has_its_size_its_content_and_its_holes() {
+        let dir = std::env::temp_dir().join(format!("moat-copy-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create");
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        let mut file = File::create(&from).expect("create");
+        file.write_all(b"start").expect("write");
+        file.seek(SeekFrom::Start(50 << 20)).expect("seek");
+        file.write_all(b"end").expect("write");
+        let image = File::open(&from).expect("open");
+        let whole = (50 << 20) + 3;
+        // As it is; cut off, also in a hole; and with nothing after its end.
+        for size in [whole, (50 << 20) + 1, 20 << 20, 3, 60 << 20] {
+            copy_disk(&image, &to, size).expect("copy");
+            let mut want = fs::read(&from).expect("read");
+            want.resize(size as usize, 0);
+            assert!(fs::read(&to).expect("read") == want, "{size}: the copy differs");
+            let metadata = fs::metadata(&to).expect("metadata");
+            assert!(metadata.blocks() * 512 < 1 << 20, "{size}: the holes take space");
+            assert_eq!(metadata.mode() & 0o777, 0o600);
+            assert!(copy_disk(&image, &to, size).is_err(), "it overwrites a file");
+            fs::remove_file(&to).expect("remove");
+        }
+        let write_only = File::options().write(true).open(&from).expect("open");
+        assert!(copy_disk(&write_only, &to, whole).is_err());
         fs::remove_dir_all(&dir).expect("remove");
     }
 

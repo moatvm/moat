@@ -3,7 +3,6 @@
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -80,9 +79,9 @@ pub struct Running {
     socket: PathBuf,
 }
 
-/// The running sessions of `user`, sorted by name.
-pub fn sessions(state: &Path, user: &User) -> Vec<Running> {
-    let mut sessions: Vec<_> = owned(&state::sockets(state), user)
+/// The running sessions, sorted by name.
+pub fn sessions(state: &Path) -> Vec<Running> {
+    let mut sessions: Vec<_> = files(&state::sockets(state))
         .into_iter()
         .map(|(name, socket)| Running { name, socket })
         .filter(Running::is_alive)
@@ -93,9 +92,9 @@ pub fn sessions(state: &Path, user: &User) -> Vec<Running> {
 
 /// Finds a session by the start of its name, which may also be that of its branch. Without a name it is the only one that
 /// runs.
-pub fn find(state: &Path, user: &User, name: Option<&str>) -> Result<Found> {
+pub fn find(state: &Path, name: Option<&str>) -> Result<Found> {
     let wanted = name.map(|name| name.strip_prefix("moat/").unwrap_or(name));
-    let mut running = sessions(state, user);
+    let mut running = sessions(state);
     if let Some(wanted) = wanted {
         running.retain(|session| session.name.starts_with(wanted));
     }
@@ -107,7 +106,7 @@ pub fn find(state: &Path, user: &User, name: Option<&str>) -> Result<Found> {
         _ => return Err(several(running.into_iter().map(|session| session.name).collect())),
     }
     let wanted = wanted.unwrap_or_default();
-    let mut ended: Vec<_> = owned(&state.join("sessions"), user)
+    let mut ended: Vec<_> = files(&state.join("sessions"))
         .into_iter()
         .filter_map(|(file, path)| Some((file.strip_suffix(".txt")?.to_owned(), path)))
         .filter(|(name, _)| !wanted.is_empty() && name.starts_with(wanted))
@@ -127,11 +126,10 @@ pub fn find(state: &Path, user: &User, name: Option<&str>) -> Result<Found> {
     }
 }
 
-/// The files of `user` in a directory of Moat, and their names.
-fn owned(dir: &Path, user: &User) -> Vec<(String, PathBuf)> {
+/// The files in a directory of Moat, and their names.
+fn files(dir: &Path) -> Vec<(String, PathBuf)> {
     let entries = fs::read_dir(dir).into_iter().flatten().flatten();
     entries
-        .filter(|entry| entry.metadata().is_ok_and(|file| file.uid() == user.uid()))
         .filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.path())))
         .collect()
 }
@@ -287,7 +285,6 @@ fn pull<D: Dial>(
     let bundle = dir.join("result.bundle");
     let failed = |e| Error::io("prepare for the result", e);
     let mut file = File::create_new(&bundle).map_err(failed)?;
-    repository.user().give_file(&file).map_err(failed)?;
     let collected = repository.collect_so_far(guest, exec, &mut file)?;
     drop(file);
     let imported = if collected.any {
@@ -308,7 +305,6 @@ mod tests {
         let _ = fs::remove_dir_all(&home);
         let user = User::current().expect("user").with_home(&home);
         fs::create_dir(&home).expect("mkdir");
-        user.give(&home).expect("chown");
         let script = "cd ~ && mkdir -p .cache/moat/pull.old .cache/moat/pull.new && touch .cache/moat/pull.old/x && \
                       touch -t 202001010000 .cache/moat/pull.old";
         user::output(user.command("sh").args(["-c", script]), ANSWER).expect("prepare");

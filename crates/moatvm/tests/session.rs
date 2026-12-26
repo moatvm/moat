@@ -1,5 +1,6 @@
 //! Whole sessions: a real microVM, the image of `moat run claude`, and the real npm, GitHub and Anthropic API at the
-//! other end of the proxy. They need root, KVM, the internet and `make dist`: `make test-session` sees to that.
+//! other end of the proxy. They need KVM, the internet, `make dist` and the installed `moat-vmd`, and run as a user without
+//! root: `make test-session`.
 //!
 //! No test needs an API key. The Anthropic API refuses the made-up one, which shows that the request got there.
 
@@ -19,7 +20,7 @@ use moatvm_policy::{Mode, Preset};
 use moatvm_session::agent::{self, Access, Agent};
 use moatvm_session::{Outcome, Repository, Server, Session, Spec, User};
 
-use common::{Project, Terminal, assert_clean, assert_hidden, from_env, machine, moat};
+use common::{Project, Terminal, assert_clean, assert_hidden, command, from_env, machine, moat, vms};
 
 /// It looks like a key, but Anthropic does not know it.
 const KEY: &str = "sk-ant-api03-this-is-not-a-real-key";
@@ -49,6 +50,14 @@ impl Project {
     }
 }
 
+/// Runs a program as root, as the administrator would.
+fn as_root(program: &str, args: &[&str]) -> Output {
+    let sudo = std::env::var("MOAT_AS_ROOT").expect("MOAT_AS_ROOT is set by make test-session");
+    let mut words = sudo.split_whitespace().chain([program]);
+    let mut command = Command::new(words.next().expect("a program"));
+    command.args(words).args(args).output().expect("run it")
+}
+
 /// Sends SIGTERM to this process after a while and returns when that was.
 fn terminate_after(pause: Duration) -> JoinHandle<Instant> {
     std::thread::spawn(move || {
@@ -60,7 +69,7 @@ fn terminate_after(pause: Duration) -> JoinHandle<Instant> {
 }
 
 #[test]
-#[ignore = "needs root, KVM and make dist: make test-session"]
+#[ignore = "needs KVM, make dist and make install: make test-session"]
 fn an_agent_reaches_what_the_policy_allows_and_nothing_else() {
     let project = Project::new("network");
     // Every line of `results` is a name and what came out. A denial of the proxy has the header x-moat.
@@ -149,17 +158,14 @@ exit 7
         assert!(text.contains(part), "{part} is not in the log:\n{text}");
     }
     assert!(!text.contains(KEY) && !env.contains(KEY));
-    // The log is the user's, and only theirs.
+    // The log is only for the user.
     let metadata = fs::metadata(&outcome.log).expect("metadata");
-    let owner = fs::metadata(&project.0).expect("metadata").uid();
-    assert_eq!((metadata.uid(), metadata.mode() & 0o777), (owner, 0o600));
-    // So are the new objects in the repository.
-    assert_eq!(project.sh("find .git ! -user \"$(id -u)\""), "");
+    assert_eq!(metadata.mode() & 0o777, 0o600);
     assert_clean();
 }
 
 #[test]
-#[ignore = "needs root, KVM and make dist: make test-session"]
+#[ignore = "needs KVM, make dist and make install: make test-session"]
 fn work_comes_back_after_sigterm_and_what_runs_on_is_stopped() {
     let project = Project::new("sigterm");
     // A process that goes on changing the files, and an agent that has to be asked to stop.
@@ -177,12 +183,10 @@ fn work_comes_back_after_sigterm_and_what_runs_on_is_stopped() {
     assert_clean();
 }
 
-/// The end of the work needs some space on the disk, which the agent must not have been able to use up. And Git, which
-/// runs as the user, gets to the result, also if root's new files are only for root.
+/// The end of the work needs some space on the disk, which the agent must not have been able to use up.
 #[test]
-#[ignore = "needs root, KVM and make dist: make test-session"]
+#[ignore = "needs KVM, make dist and make install: make test-session"]
 fn work_comes_back_from_a_full_disk() {
-    let before = rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
     let project = Project::new("disk");
     // Without writing gigabytes: the space is only taken. What is left after that is small enough to be written.
     let mut session = project.session(
@@ -192,7 +196,6 @@ fn work_comes_back_from_a_full_disk() {
     );
     let exit = session.run().expect("run");
     let outcome = session.finish().expect("finish");
-    rustix::process::umask(before);
     assert_eq!(exit.code, 4, "the disk is full");
     assert_eq!(outcome.left_behind, [""; 0]);
     assert_eq!(project.show(&outcome, "work"), "two");
@@ -202,7 +205,7 @@ fn work_comes_back_from_a_full_disk() {
 
 /// The agent may run as long as it likes. But when it is told to end, it does, whatever it has done to the VM.
 #[test]
-#[ignore = "needs root, KVM and make dist: make test-session"]
+#[ignore = "needs KVM, make dist and make install: make test-session"]
 fn a_fork_bomb_and_full_memory_do_not_hold_up_the_end() {
     let project = Project::new("bomb");
     let mut session = project.session(
@@ -227,7 +230,7 @@ fn a_fork_bomb_and_full_memory_do_not_hold_up_the_end() {
 
 /// The real Claude Code starts, finds the API through the proxy, and says that the key is wrong.
 #[test]
-#[ignore = "needs root, KVM and make dist: make test-session"]
+#[ignore = "needs KVM, make dist and make install: make test-session"]
 fn claude_code_reaches_the_api() {
     let project = Project::new("claude");
     let output = Command::new(from_env("MOAT"))
@@ -256,15 +259,15 @@ fn claude_code_reaches_the_api() {
     assert_clean();
 }
 
-/// Claude Code goes on when the terminal it was started in is closed. After that everything goes without root.
+/// Claude Code goes on when the terminal it was started in is closed.
 #[test]
-#[ignore = "needs root, KVM and make dist: make test-session"]
+#[ignore = "needs KVM, make dist and make install: make test-session"]
 fn claude_code_is_left_and_shown_again() {
     let project = Project::new("detach");
-    let mut command = Command::new(from_env("MOAT"));
-    command.args(["run", "claude"]).current_dir(&project.0);
-    command.env("ANTHROPIC_API_KEY", KEY).env("TERM", "xterm-256color");
-    let mut first = Terminal::new(30, 100, command);
+    let mut run = Command::new(from_env("MOAT"));
+    run.args(["run", "claude"]).current_dir(&project.0);
+    run.env("ANTHROPIC_API_KEY", KEY).env("TERM", "xterm-256color");
+    let mut first = Terminal::new(30, 100, run);
     // The end of the line below its input.
     first.wait_for("for shortcuts");
     first.type_in(b"a draft");
@@ -294,8 +297,7 @@ fn claude_code_is_left_and_shown_again() {
     assert_eq!(project.sh(&format!("git show {branch}:new")), "hello");
     assert_eq!(moat(&["attach"]).status.code(), Some(125), "without a terminal");
     // With sudo it is still the user who does it.
-    let mut again = Command::new(from_env("MOAT"));
-    let again = again.arg("pull").output().expect("moat");
+    let again = as_root(&from_env("MOAT").display().to_string(), &["pull"]);
     assert!(
         again.status.success() && text(&again).contains("as before"),
         "{again:?}"
@@ -303,9 +305,9 @@ fn claude_code_is_left_and_shown_again() {
     let cache = "find ~/.cache/moat -maxdepth 1 -name 'pull.*'";
     assert_eq!(project.sh(cache), "", "nothing is left");
 
-    let mut command = User::current().expect("user").command(from_env("MOAT"));
-    command.arg("attach").env("MOAT_STATE_DIR", from_env("MOAT_STATE_DIR"));
-    let mut second = Terminal::new(40, 120, command);
+    let mut attach = command(from_env("MOAT"));
+    attach.arg("attach");
+    let mut second = Terminal::new(40, 120, attach);
     second.wait_for("a draft");
     let stopped = moat(&["stop", &branch]);
     assert!(stopped.status.success(), "{stopped:?}");
@@ -333,5 +335,56 @@ fn claude_code_is_left_and_shown_again() {
     );
     assert_eq!(project.sh("find .git ! -user \"$(id -u)\""), "");
     assert_eq!(text(&moat(&["ls"])).lines().count(), 1);
+    assert_clean();
+}
+
+/// The machine shuts down, or somebody stops the service: the agent's work is still fetched.
+#[test]
+#[ignore = "needs KVM, make dist and make install: make test-session"]
+fn work_comes_back_when_the_service_is_stopped() {
+    let project = Project::new("stopped");
+    let mut session = project.session(
+        "trap 'echo asked >asked; exit 5' TERM; echo one >work; git add work; git commit -qm one; echo two >work
+        (exec 3<>/dev/tcp/192.0.2.1/7777) 2>/dev/null; while :; do sleep 0.1; done",
+    );
+    let log = session.log().to_owned();
+    let stopped = std::thread::spawn(move || {
+        while !fs::read_to_string(&log).expect("the log").contains(r#""port":7777"#) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let start = Instant::now();
+        let stopped = as_root("systemctl", &["stop", "moat-vmd@*.service"]);
+        (stopped, start.elapsed())
+    });
+    let exit = session.run().expect("run");
+    let outcome = session.finish().expect("finish");
+    let (stopped, took) = stopped.join().expect("systemctl");
+    assert!(stopped.status.success(), "{stopped:?}");
+    assert!(took < Duration::from_secs(40), "{took:?}");
+    assert_eq!(exit.code, 5);
+    assert_eq!(project.show(&outcome, "work"), "two");
+    assert_eq!(project.show(&outcome, "asked"), "asked");
+    assert_clean();
+}
+
+/// Without the service the VM ends, and so does the session. The next one finds nothing in its way.
+#[test]
+#[ignore = "needs KVM, make dist and make install: make test-session"]
+fn a_killed_service_ends_the_session() {
+    let project = Project::new("killed");
+    let mut session = project.session("sleep 1000");
+    let before = vms();
+    assert_eq!(before.len(), 2, "a namespace and a cgroup: {before:?}");
+    let start = Instant::now();
+    let killed = as_root("systemctl", &["kill", "--signal=KILL", "moat-vmd@*.service"]);
+    assert!(killed.status.success(), "{killed:?}");
+    session.run().expect_err("the VM is gone");
+    session.finish().expect_err("and the work with it");
+    assert!(start.elapsed() < MINUTE, "{:?}", start.elapsed());
+
+    let mut session = project.session("echo again >again");
+    session.run().expect("run");
+    let outcome = session.finish().expect("finish");
+    assert_eq!(project.show(&outcome, "again"), "again");
     assert_clean();
 }

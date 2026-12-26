@@ -1,12 +1,11 @@
-//! The person at this machine, who owns the repository. Moat runs as root in phase 1; what it does with the user's
-//! files it does as the user.
+//! The person at this machine, who owns the repository. Everything here runs as that user, also behind `sudo`.
 
 #[cfg(target_os = "linux")]
 use std::ffi::CString;
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs::DirBuilder;
 use std::io::{self, Read};
-use std::os::unix::fs::{chown, fchown};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -32,35 +31,24 @@ const MAX_OUTPUT: u64 = 1 << 20;
 /// Who runs programs such as Git.
 #[derive(Clone, Debug)]
 pub struct User {
-    /// Set if this process is root on behalf of somebody else.
-    switch_to: Option<(u32, u32)>,
     home: PathBuf,
 }
 
 impl User {
-    /// The user who called `sudo`, or the one this process runs as.
+    /// The user this process runs as. Behind `sudo` that is the one who called it: this gives up root for good, because
+    /// nothing in this process needs it, and what it makes shall belong to the user.
     pub fn current() -> Result<Self, Error> {
         let id = |name| std::env::var(name).ok()?.parse::<u32>().ok();
-        let switch_to = match (id("SUDO_UID"), id("SUDO_GID")) {
-            (Some(uid), Some(gid)) if uid != 0 && Uid::effective().is_root() => Some((uid, gid)),
-            _ => None,
-        };
-        let uid = switch_to.map_or_else(Uid::effective, |(uid, _)| Uid::from_raw(uid));
-        let entry = nix::unistd::User::from_uid(uid).map_err(|e| Error::io("look up the user", e.into()))?;
-        Ok(Self {
-            switch_to,
-            home: entry.map_or_else(|| PathBuf::from("/"), |entry| entry.dir),
-        })
-    }
-
-    /// Gives up root for good if this process has it only on behalf of the user.
-    pub fn without_root(self) -> Result<Self, Error> {
-        if let Some((uid, gid)) = self.switch_to {
+        if let (Some(uid), Some(gid)) = (id("SUDO_UID"), id("SUDO_GID"))
+            && uid != 0
+            && Uid::effective().is_root()
+        {
             become_user(uid, gid).map_err(|e| Error::io("go on without root", e.into()))?;
         }
+        let entry =
+            nix::unistd::User::from_uid(Uid::effective()).map_err(|e| Error::io("look up the user", e.into()))?;
         Ok(Self {
-            switch_to: None,
-            ..self
+            home: entry.map_or_else(|| PathBuf::from("/"), |entry| entry.dir),
         })
     }
 
@@ -68,19 +56,12 @@ impl User {
         &self.home
     }
 
-    pub fn uid(&self) -> u32 {
-        self.switch_to.map_or_else(|| Uid::effective().as_raw(), |(uid, _)| uid)
-    }
-
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn with_home(self, home: &Path) -> Self {
-        Self {
-            home: home.to_owned(),
-            ..self
-        }
+        Self { home: home.to_owned() }
     }
 
-    /// A program that runs as the user. It gets a fresh environment: ours can hold credentials.
+    /// A program for the user. It gets a fresh environment: ours can hold credentials.
     pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
         let mut command = Command::new(program);
         command
@@ -92,35 +73,32 @@ impl User {
             .env("HOME", &self.home)
             .env("LC_ALL", "C")
             .stdin(Stdio::null());
-        if let Some((uid, gid)) = self.switch_to {
-            // The standard library also drops the supplementary groups of root.
-            command.uid(uid).gid(gid);
-        }
         command
     }
+}
 
-    /// Makes a file the user's. By its descriptor: a process of the user could put a link in its place, and we are root.
-    pub fn give_file(&self, file: &File) -> io::Result<()> {
-        match self.switch_to {
-            Some((uid, gid)) => fchown(file, Some(uid), Some(gid)),
-            None => Ok(()),
-        }
-    }
+/// Keeps other programs of the user from reading the memory of this process, which can hold an API key, and that memory
+/// from ending up in a core dump.
+#[cfg(target_os = "linux")]
+pub fn hide_memory() -> io::Result<()> {
+    use rustix::process::{DumpableBehavior, set_dumpable_behavior};
+    Ok(set_dumpable_behavior(DumpableBehavior::NotDumpable)?)
+}
 
-    /// Makes something the user's that is in a directory only root can change.
-    pub fn give(&self, path: &Path) -> io::Result<()> {
-        match self.switch_to {
-            Some((uid, gid)) => chown(path, Some(uid), Some(gid)),
-            None => Ok(()),
-        }
-    }
+/// There are no sessions on other systems so far.
+#[cfg(not(target_os = "linux"))]
+pub fn hide_memory() -> io::Result<()> {
+    Ok(())
+}
 
-    /// Makes a directory that only the user (and root) can look into.
-    pub fn private_dir(&self, path: &Path) -> io::Result<()> {
-        use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new().mode(0o700).create(path)?;
-        self.give(path)
+/// Makes a directory that only the user (and root) can look into, and those above it. Fails if it exists.
+pub fn private_dir(path: &Path) -> io::Result<()> {
+    let mut builder = DirBuilder::new();
+    builder.mode(0o700);
+    if let Some(parent) = path.parent() {
+        builder.recursive(true).create(parent)?;
     }
+    builder.recursive(false).create(path)
 }
 
 #[cfg(target_os = "linux")]
@@ -319,9 +297,9 @@ mod tests {
         if std::env::var_os("SUDO_UID").is_none() {
             return;
         }
-        let user = User::current().expect("user").without_root().expect("without root");
-        assert_eq!((user.uid(), user.switch_to), (65534, None));
-        assert!(File::open("/proc/1/environ").is_err());
+        let user = User::current().expect("user");
+        assert_eq!(Uid::current().as_raw(), 65534);
+        assert!(std::fs::File::open("/proc/1/environ").is_err());
         assert!(nix::unistd::setuid(Uid::from_raw(0)).is_err(), "there is no way back");
         let groups = output(user.command("id").arg("-G"), Duration::from_secs(20));
         println!("<{groups:?}>");
