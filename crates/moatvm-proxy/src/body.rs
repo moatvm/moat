@@ -114,7 +114,7 @@ impl Body for Sending {
             let length = data.len() as u64;
             if let Some(budget) = self.budget.as_ref().filter(|budget| !budget.take(length)) {
                 budget.use_up();
-                self.exchange.fail(budget.reason());
+                self.exchange.deny(budget.reason());
                 self.exchange.cut_off.store(true, Ordering::Relaxed);
                 return Poll::Ready(Some(Err("the upload limit is reached".into())));
             }
@@ -264,6 +264,8 @@ pub struct Exchange {
     received: AtomicU64,
     /// The first thing that went wrong.
     error: OnceLock<String>,
+    /// The proxy has stopped it, although the request was let through at first.
+    denied: AtomicBool,
     /// The body was longer than the upload limit.
     pub cut_off: AtomicBool,
 }
@@ -277,6 +279,7 @@ impl Exchange {
             sent: AtomicU64::new(0),
             received: AtomicU64::new(0),
             error: OnceLock::new(),
+            denied: AtomicBool::new(false),
             cut_off: AtomicBool::new(false),
         }
     }
@@ -287,6 +290,12 @@ impl Exchange {
 
     pub fn fail(&self, error: String) {
         let _ = self.error.set(error);
+    }
+
+    /// The same if it is the proxy that does not let it go on.
+    pub fn deny(&self, reason: String) {
+        self.denied.store(true, Ordering::Relaxed);
+        self.fail(reason);
     }
 }
 
@@ -299,6 +308,7 @@ impl Drop for Exchange {
             sent: self.sent.load(Ordering::Relaxed),
             received: self.received.load(Ordering::Relaxed),
             error: self.error.get().map(String::as_str),
+            denied: self.denied.load(Ordering::Relaxed),
         });
     }
 }

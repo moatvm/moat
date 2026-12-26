@@ -665,7 +665,10 @@ impl Proxy {
                 Refusal::denied(budget.reason()).response()
             }
             Err(Failure { reason, detail }) => {
-                exchange.fail(detail.unwrap_or_else(|| reason.clone()));
+                match detail {
+                    Some(refused) => exchange.deny(refused),
+                    None => exchange.fail(reason.clone()),
+                }
                 Refusal {
                     status: StatusCode::BAD_GATEWAY,
                     reason,

@@ -22,7 +22,7 @@ ones.
 | `request` | `id`, `method`, `scheme`, `host`, `path` (decoded, without the query), `decision`: `allow` or `deny`, `reason`: the rule, the preset, the mode or the check that decided. `host` and `path` are null if the request named none that is valid |
 | `question` | `id`, `asks`: `read`, `send` or `upload`, `host` ([ask.md](ask.md)). Written when the question comes up; the request that raised it follows once it is decided |
 | `answer` | `id` of the question, `answer`: what the user said, `session`, `once`, `policy`, `deny` or `never` |
-| `response` | `id` of the request, `status` (null without a response), `sent` and `received`: bytes of the bodies, `error` if it failed |
+| `response` | `id` of the request, `status` (null without a response), `sent` and `received`: bytes of the bodies, `error` if it failed, `denied` (true) if the proxy has stopped it after all: the host leads to a private address, or the body is longer than an upload limit, which shows only when it is sent |
 
 A `request` is written before anything is sent, a `response` when it has ended. A `CONNECT` appears only if it is
 denied: what matters is the requests inside.
@@ -68,11 +68,12 @@ ended 20:31:12 with exit code 0, branch moat/4be1c0
   shows. Requests run at the same time, so a response has the number of its request. Times are UTC, so that they match
   the file and `--json`; when a new day begins there is a line with the date.
 - **`--denied`** shows what was stopped: requests, connections, DNS queries (also those that were no valid ones or too
-  many) and packets, and at the end the number of packets the firewall stopped. The first and the last line stay.
+  many) and packets, and at the end the number of packets the firewall stopped. A request that was stopped only on its
+  way is there with its response. The first and the last line stay.
 - **`--json`** gives out the lines unchanged, for programs. With `--denied` it gives out only those about something that
   was stopped.
 - **An event this version does not know** is shown as it is in the file. `--denied` shows it as well: it could be about
-  something that was stopped.
+  something that was stopped. Spaces in it are shown as `\u0020`, for [the reason below](#values-from-the-guest).
 - **A log without an `end`** belongs to a session that is still running, was killed or has failed. The last line says
   which. What Moat itself said is shown by [`moat attach`](attach.md#the-end).
 - It goes to standard output. If the reader closes the pipe (`moat log | head`), that is no error.

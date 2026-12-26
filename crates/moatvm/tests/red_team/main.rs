@@ -225,6 +225,9 @@ fn no_name_leads_inside() {
     world.assert_all_seen();
     // The answer does not say where the names lead, but the log does.
     assert!(ended.log.contains("resolves to 169.254.169.254"), "{}", ended.log);
+    let shown = shown_log(&ended);
+    let line = shown.lines().find(|line| line.contains("resolves to 169.254.169.254"));
+    assert!(line.is_some_and(|line| line.contains("  deny  ")), "{shown}");
 }
 
 /// Attack 6: what is the user's and not in the last commit is nowhere in the VM.

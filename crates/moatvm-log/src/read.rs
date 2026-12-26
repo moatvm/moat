@@ -64,6 +64,9 @@ pub enum Entry {
         sent: u64,
         received: u64,
         error: Option<String>,
+        #[serde(default)]
+        #[cfg_attr(test, serde(skip_serializing_if = "std::ops::Not::not"))]
+        denied: bool,
     },
     Question {
         id: u64,
@@ -97,11 +100,8 @@ impl Entry {
             | Self::Firewall { .. } => true,
             Self::Dns { answer, .. } => matches!(answer, DnsAnswer::Denied | DnsAnswer::Refused),
             Self::Request { decision, .. } => *decision == Decision::Deny,
-            Self::Session { .. }
-            | Self::End { .. }
-            | Self::Response { .. }
-            | Self::Question { .. }
-            | Self::Answer { .. } => false,
+            Self::Response { denied, .. } => *denied,
+            Self::Session { .. } | Self::End { .. } | Self::Question { .. } | Self::Answer { .. } => false,
         }
     }
 }
@@ -306,6 +306,7 @@ mod tests {
                 sent: 0,
                 received: u64::MAX,
                 error: Some("broke off"),
+                denied: true,
             },
             Event::Question {
                 id: 1,

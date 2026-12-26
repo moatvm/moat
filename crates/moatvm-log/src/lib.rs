@@ -98,6 +98,10 @@ pub enum Event<'a> {
         received: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<&'a str>,
+        /// The proxy has stopped it after all: the host leads to a private address, or the body is longer than the
+        /// upload limit, which shows only when it is sent. The error says why.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        denied: bool,
     },
     /// The proxy asks the user about something the policy does not decide.
     Question {

@@ -132,7 +132,11 @@ impl<'a> View<'a> {
     fn text(&mut self, line: &Line, out: &mut dyn Write) -> io::Result<()> {
         let (time, text) = match &line.content {
             Content::Broken(why) => return writeln!(out, "line {} cannot be read: {why}", self.number),
-            Content::Unknown(time) => (time, columns("?", &printable(&line.text), "")),
+            Content::Unknown(time) => {
+                // Spaces are only in its texts, and a path can be one of them: see `url_path`.
+                let text = line.text.replace(' ', "\\u0020");
+                (time, columns("?", &printable(&text), ""))
+            }
             Content::Event(time, entry) => {
                 self.ended |= matches!(entry, Entry::End { .. });
                 // The first and the last line say what this is, whatever else is shown.
@@ -285,13 +289,14 @@ fn describe(time: &Time, entry: &Entry) -> String {
             sent,
             received,
             error,
+            denied,
         } => {
             let status = status.map_or("no response".to_owned(), |status| status.to_string());
             let mut about = format!("#{id} {status}, {} sent, {} received", size(*sent), size(*received));
             if let Some(error) = error {
                 let _ = write!(about, ", {}", printable(error));
             }
-            columns("", &about, "")
+            columns(if *denied { "deny" } else { "" }, &about, "")
         }
         Entry::Question { id, asks, host } => {
             let host = host.as_deref().map(printable);
@@ -397,7 +402,7 @@ mod tests {
         cut_off: false,
     };
 
-    const LINES: [&str; 22] = [
+    const LINES: [&str; 23] = [
         r#""event":"session","name":"4be1c0","image":"sha256:3f0c1d9a77b2ff","base":"0e5cbc8aaaaa","mode":"deny","presets":["anthropic","npm"],"rules":1,"agent":"claude","repository":"/home/jane/app""#,
         r#""event":"dns","name":"registry.npmjs.org","type":"A","answer":"proxy""#,
         r#""event":"request","id":1,"method":"GET","scheme":"https","host":"registry.npmjs.org","path":"/left pad","decision":"allow","reason":"npm""#,
@@ -419,6 +424,7 @@ mod tests {
         r#""event":"packet","reason":"spoofed","protocol":47,"destination":"192.168.1.10""#,
         r#""event":"teleport","to":"the moon""#,
         r#""event":"firewall","denied":3,"spoofed":1"#,
+        r#""event":"response","id":5,"status":null,"sent":2000,"received":0,"error":"a.example resolves to 10.0.0.1","denied":true"#,
         r#""event":"end","exit":0,"branch":"moat/4be1c0","commit":"00""#,
     ];
 
@@ -444,9 +450,10 @@ session 4be1c0, 2026-12-26 20:00:03 UTC, claude in /home/jane/app, from commit 0
 20:16:03  ask     question 2: send more than the limit
 20:17:03  packet  tcp 192.168.1.10:22                                 denied
 20:18:03  packet  protocol 47 192.168.1.10                            forged source address
-20:19:03  ?       {\"time\":\"2026-12-26T20:19:03.456Z\",\"event\":\"teleport\",\"to\":\"the moon\"}
+20:19:03  ?       {\"time\":\"2026-12-26T20:19:03.456Z\",\"event\":\"teleport\",\"to\":\"the\\u0020moon\"}
 20:20:03  packet  in the whole session 3 denied, 1 with a forged source address
-ended 20:21:03 with exit code 0, branch moat/4be1c0
+20:21:03  deny    #5 no response, 2.0 KiB sent, 0 B received, a.example resolves to 10.0.0.1
+ended 20:22:03 with exit code 0, branch moat/4be1c0
 ";
         assert_eq!(shown(&LogArgs::default(), &LINES, &OVER), want);
 
@@ -459,7 +466,7 @@ ended 20:21:03 with exit code 0, branch moat/4be1c0
             !allowed.iter().any(|part| line.contains(part))
         };
         let want: Vec<_> = want.lines().filter(stopped).collect();
-        assert_eq!(want.len(), 14, "{want:#?}");
+        assert_eq!(want.len(), 15, "{want:#?}");
         assert_eq!(shown(&denied, &LINES, &OVER).lines().collect::<Vec<_>>(), want);
     }
 
@@ -476,7 +483,7 @@ ended 20:21:03 with exit code 0, branch moat/4be1c0
         assert_eq!(shown_as_it_is(&args, &log, &DEAD), format!("{hostile}{denial}"));
         args.denied = true;
         assert_eq!(shown_as_it_is(&args, &log, &DEAD), denial);
-        assert_eq!(shown(&args, &LINES, &OVER).lines().count(), 12);
+        assert_eq!(shown(&args, &LINES, &OVER).lines().count(), 13);
     }
 
     #[test]
@@ -548,7 +555,7 @@ broken
             let text = shown(&LogArgs::default(), &[&changed], &RUNS);
             assert!(!text.contains("cannot be read"), "{changed}: {text}");
             // Without a first line that has the date, there is one for it. The last one is about the session.
-            let lines = if line == LINES[0] || line == LINES[21] { 2 } else { 3 };
+            let lines = if line == LINES[0] || line == LINES[22] { 2 } else { 3 };
             assert!(text.lines().count() <= lines, "{text}");
             let bad = |c: char| c != '\n' && (c.is_control() || ('\u{2028}'..='\u{2069}').contains(&c));
             assert!(!text.contains(bad), "{text:?}");
