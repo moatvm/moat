@@ -6,6 +6,8 @@ Documentation=https://github.com/moatvm/moat/blob/main/docs/vmd.md
 ListenSequentialPacket=/run/moat-vmd.sock
 SocketGroup=moat
 SocketMode=0660
+# Without the service, moat then says how to install it, and not that nobody listens.
+RemoveOnStop=yes
 # One moat-vmd for each connection, which is one VM.
 Accept=yes
 MaxConnections=256
