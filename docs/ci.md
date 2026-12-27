@@ -86,16 +86,38 @@ These steps need `gh` with admin rights on the repository. **The first comes bef
 
 2. Make the repository public. A pull request whose checks still wait for our runner gets new ones with the next push,
    or when it is closed and opened again.
-3. Make the sign-off check required on `main`. GitHub refuses rulesets for a private repository of an organization on
+3. Protect `main` ([below](#what-main-accepts)). GitHub refuses rulesets for a private repository of an organization on
    the free plan, so this cannot be done earlier.
 
    ```bash
    gh api -X POST repos/moatvm/moat/rulesets --input .github/rulesets/main.json
    ```
 
-   From then on a commit reaches `main` only when the check "All commits are signed off" passed for it. That also holds
-   for a direct push. The file is only the source: a change to it takes effect with
-   `gh api -X PUT repos/moatvm/moat/rulesets/ID --input .github/rulesets/main.json`.
+## What main accepts
+
+The ruleset [`main.json`](../.github/rulesets/main.json) holds for everyone, maintainers included:
+
+- Changes come only through a pull request; nobody pushes to `main` directly.
+- The checks "All commits are signed off" and "make check (Linux)" have to pass. "Known vulnerabilities in
+  dependencies" is not required, because a new advisory would block pull requests that have nothing to do with it.
+- `main` cannot be deleted, and its history cannot be rewritten with a force-push.
+- No approval is required: there is one maintainer, and nobody can approve their own pull request. With a second one,
+  set `required_approving_review_count` to 1 and `dismiss_stale_reviews_on_push` to `true`, so that an approval does
+  not count for what is pushed after it.
+
+The file is only the source. After a change to it is merged, an admin of the repository applies it:
+
+```bash
+gh api repos/moatvm/moat/rulesets --jq '.[] | select(.name == "main").id' |
+  xargs -I{} gh api -X PUT repos/moatvm/moat/rulesets/{} --input .github/rulesets/main.json
+```
+
+A pull request that renames one of the two jobs changes the file, too, and cannot be merged by itself, because `main`
+still waits for the old name. An admin applies its version of the file right before the merge. Other open pull requests
+then need `main` merged into them to get the check with the new name.
+
+Nobody can go around the rules, but an admin can turn them off for a moment in Settings > Rules, for example when a
+server that `make check` downloads from is down.
 
 A required check says that it is green, not that it is honest: a pull request can change the workflow and the script
 that make it. Read changes to `.github/` before merging.
