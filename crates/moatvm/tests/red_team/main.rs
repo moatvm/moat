@@ -399,7 +399,9 @@ fn a_kept_sign_in_brings_nothing_else() {
     // With an API key there is nothing to sign in to.
     attack(&world, &project, &key, &[]).assert_results(without);
 
-    let forgotten = moat(&["sign-ins", "forget"]);
+    // As sessions are started: with the groups of the user.
+    let mut moat = world.command(&from_env("MOAT"));
+    let forgotten = moat.args(["sign-ins", "forget"]).output().expect("moat");
     assert!(forgotten.status.success(), "{forgotten:?}");
     attack(&world, &project, &key, &options).assert_results(without);
 }
