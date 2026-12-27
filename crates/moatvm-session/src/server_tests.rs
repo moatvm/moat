@@ -428,7 +428,14 @@ fn written(child: Child) -> (String, String) {
     (out, err)
 }
 
-const SHOW_TERMINAL: &str = r#"echo "$TERM"; stty size; echo up; read -r word; exit 4"#;
+const SHOW_TERMINAL: &str = r#"echo "$TERM"; stty size; echo up; touch shown; read -r word; exit 4"#;
+
+/// Until [`SHOW_TERMINAL`] is through: whoever attaches before that changes the size.
+fn wait_until_shown(setup: &Setup) {
+    setup.wait_for("the agent has looked at its terminal", || {
+        setup.state.join("shown").exists()
+    });
+}
 
 #[test]
 fn a_session_starts_without_anybody_who_looks() {
@@ -447,6 +454,7 @@ fn a_session_starts_without_anybody_who_looks() {
     let hint = format!("Show it with: moat attach {}\n", session.name);
     assert!(err.contains(&hint) && !err.contains("up\n"), "{err}");
     assert_eq!(session.info().expect("info").state, State::Detached, "from the start");
+    wait_until_shown(&setup);
 
     let mut pty = Pty::new(30, 100);
     let mut attach = setup.on(&pty, ATTACH, "");
@@ -471,6 +479,7 @@ fn a_detached_session_takes_the_size_of_the_terminal_and_leaves_it_alone() {
     assert!(run.wait().expect("wait").success());
     assert!(first.canonical() && !first.seen.contains("33 111"), "{:?}", first.seen);
     setup.wait_for_state(State::Detached);
+    wait_until_shown(&setup);
     let mut second = Pty::new(24, 80);
     let mut attach = setup.on(&second, ATTACH, "");
     second.wait_for("33 111");

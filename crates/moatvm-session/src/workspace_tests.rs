@@ -27,7 +27,8 @@ static GUEST: LazyLock<PathBuf> = LazyLock::new(|| {
         .expect("start the guest");
     // Its standard input stays open as long as this process lives.
     std::mem::forget(child);
-    while !socket.exists() {
+    // That the file is there is not enough: it is made a moment before anybody listens.
+    while UnixStream::connect(&socket).is_err() {
         std::thread::sleep(Duration::from_millis(5));
     }
     socket
