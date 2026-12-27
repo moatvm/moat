@@ -37,10 +37,6 @@ install)
 	for file in bin/moat lib/moat/moat-vmd lib/moat/firecracker lib/moat/jailer lib/moat/vmlinux lib/moat/mke2fs; do
 		[ -f "$dist/$file" ] || fail "$dist/$file does not exist: run make dist first, without root"
 	done
-	for image in base claude codex; do
-		[ -f "$dist/lib/moat/images/$image/oci-layout" ] ||
-			fail "there is no image $image: run deploy/build-images.sh first, without root"
-	done
 	umask 022
 	lib=$prefix/lib/moat
 	mkdir -p "$prefix/bin" "$lib"
@@ -57,12 +53,8 @@ install)
 	done
 	install -m 755 "$dist/bin/moat" "$prefix/bin/moat.new"
 	mv -f "$prefix/bin/moat.new" "$prefix/bin/moat"
-	rm -rf "$lib/images.new"
-	cp -R "$dist/lib/moat/images" "$lib/images.new"
-	chown -R 0:0 "$lib/images.new"
-	chmod -R u=rwX,go=rX "$lib/images.new"
+	# Moat 0.1.0 had its images here. Now they come from a registry.
 	rm -rf "$lib/images"
-	mv "$lib/images.new" "$lib/images"
 
 	echo 'd /run/netns 0755 root root -' >"$tmpfiles"
 	systemd-tmpfiles --create "$tmpfiles"

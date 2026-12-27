@@ -45,7 +45,7 @@ pub use keys::Key;
 pub use moatvm_proto::printable;
 pub use moatvm_vm::{NETWORK_PROCESS, network_process};
 pub use server::Server;
-pub use session::{Machine, Outcome, Session, Spec};
+pub use session::{BASE_IMAGE, Machine, Outcome, Session, Spec};
 pub use terminal::interactive;
 pub use user::{User, dir_from_env, hide_memory};
 pub use view::Viewed;

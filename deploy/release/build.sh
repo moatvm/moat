@@ -55,7 +55,7 @@ if [ "$(uname -s)" = Darwin ]; then
   export MACOSX_DEPLOYMENT_TARGET=26.0
   # The messages of a panic have the path of the source, which is nobody's business.
   export RUSTFLAGS="--remap-path-prefix=$HOME=/home --remap-path-prefix=$work=/moat"
-  make -C "$work/src" parts web ARTIFACTS="$work/artifacts" DIST="$work/dist"
+  make -C "$work/src" dist web ARTIFACTS="$work/artifacts" DIST="$work/dist"
   "$work/src/deploy/release/bundle.sh" "$work/dist" "$artifacts/sources" "$work/out"
 else
   docker=${DOCKER:-$(command -v docker >/dev/null && echo docker || echo podman)}

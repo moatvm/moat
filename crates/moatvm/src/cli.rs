@@ -67,21 +67,21 @@ Options:
       --trust-policy      Use moat.toml without asking, for scripts and CI. Whoever can change the file decides then
                           what the agent may reach
       --subscription      Sign in to Claude or ChatGPT inside the VM instead of using an API key
-      --image <IMAGE>     Use another image: a name in a registry, or a directory such as ./my-image
+      --image <IMAGE>     Use another image than Moat's own: a name in a registry, or a directory such as ./my-image
       --setup <FILE>      Run a script of yours in the VM before the agent starts, after the one in moat.toml
       --setup-user <USER>
                           Who runs it there, such as root. Default: the user of the image
   -h, --help              Print this help
 
-If the image does not have claude or codex, Moat installs it in the VM with npm, in every session, and the session may
-read packages from npm then: https://github.com/moatvm/moat/blob/main/docs/agents.md#images
+If the image does not have claude or codex, as Moat's own, Moat installs it in the VM with npm, in every session, and the
+session may read packages from npm then: https://github.com/moatvm/moat/blob/main/docs/agents.md#images
 
 Environment:
   ANTHROPIC_API_KEY  The key for claude. The VM gets a placeholder; the proxy puts in the key.
   OPENAI_API_KEY     The same for codex
   MOAT_STATE_DIR     Images and session logs, default ~/.local/state/moat, and on macOS
                      ~/Library/Application Support/moat
-  MOAT_LIB_DIR       The images and what makes a disk of them, default ../lib/moat next to the program
+  MOAT_LIB_DIR       What makes the disk of a VM and runs in it, default ../lib/moat next to the program
   MOAT_KEY           The key that opens Moat's menu, such as ctrl-], or none; default ctrl-q
 
 A moat.toml in the repository can open more than you want. Moat shows what it opens and asks before it uses a new or

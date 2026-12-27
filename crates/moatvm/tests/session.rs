@@ -8,10 +8,11 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 mod common;
+#[path = "common/image.rs"]
+mod image;
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -19,9 +20,10 @@ use std::time::{Duration, Instant};
 
 use moatvm_policy::{Mode, Preset};
 use moatvm_session::agent::{self, Access, Agent, Provider};
-use moatvm_session::{Outcome, Repository, Server, Session, Spec, User};
+use moatvm_session::{BASE_IMAGE, Outcome, Repository, Server, Session, Spec, User};
 
-use common::{Project, Terminal, assert_clean, assert_hidden, command, from_env, machine, moat};
+use common::{Project, Terminal, assert_clean, assert_hidden, command, from_env, get_image, machine, moat};
+use image::with_programs;
 
 /// It looks like a key, but Anthropic does not know it.
 const KEY: &str = "sk-ant-api03-this-is-not-a-real-key";
@@ -33,10 +35,11 @@ impl Project {
         let access = Access::ApiKey(KEY.to_owned());
         let mut agent = Agent::claude([], &access).expect("agent");
         agent.command = ["bash", "-c", script].map(str::to_owned).to_vec();
+        // It never runs, so nobody has to install it.
+        agent.install = None;
         let machine = machine();
-        let image = format!("oci:{}/images/claude", machine.parts.display());
         let spec = Spec {
-            image: image.parse().expect("image"),
+            image: BASE_IMAGE.parse().expect("image"),
             agent,
             policy: agent::policy(
                 None,
@@ -252,37 +255,6 @@ fn a_fork_bomb_and_full_memory_do_not_hold_up_the_end() {
     assert_clean();
 }
 
-/// The real Claude Code starts, finds the API through the proxy, and says that the key is wrong.
-#[test]
-#[ignore = "needs more than cargo test: make test-session"]
-fn claude_code_reaches_the_api() {
-    let project = Project::new("claude");
-    let output = Command::new(from_env("MOAT"))
-        .args(["run", "claude", "--policy", "npm", "--", "-p", "Say hello"])
-        .current_dir(&project.0)
-        .env("ANTHROPIC_API_KEY", KEY)
-        .stdin(Stdio::null())
-        .output()
-        .expect("moat");
-    let (out, err) = (
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    );
-    assert_eq!(output.status.code(), Some(1), "{out}\n{err}");
-    assert!(out.to_lowercase().contains("api key"), "{out}\n{err}");
-    assert!(err.contains("has not changed anything"), "{err}");
-    let log = err
-        .split("log in ")
-        .nth(1)
-        .and_then(|rest| rest.lines().next())
-        .expect("the log's path");
-    let log = fs::read_to_string(Path::new(log)).expect("the log");
-    assert!(log.contains(r#""path":"/v1/messages","decision":"allow""#), "{log}");
-    assert!(log.contains(r#""status":401"#), "{log}");
-    assert!(!log.contains(KEY) && !out.contains(KEY) && !err.contains(KEY));
-    assert_clean();
-}
-
 /// Runs `moat run` in the project, and returns the exit code, the output, what Moat said, and the log.
 fn moat_run(project: &Project, args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, String, String) {
     let output = command(from_env("MOAT"))
@@ -299,15 +271,12 @@ fn moat_run(project: &Project, args: &[&str], env: &[(&str, &str)]) -> (Option<i
     (output.status.code(), out, err, log)
 }
 
-/// Moat's image without an agent.
-fn base() -> String {
-    from_env("MOAT_LIB_DIR").join("images/base").display().to_string()
-}
-
-/// An image without the agent: Moat installs it in the VM. What reads the output of the agent does not see that.
+/// The real agents. Moat's image has none, so Moat installs them in the VM, and what reads the output of the agent does not
+/// see that. They find their API through the proxy, which says that the key is wrong. They ask for nothing that the policy
+/// denies, so their settings are right.
 #[test]
 #[ignore = "needs more than cargo test: make test-session"]
-fn agents_that_are_not_in_the_image_are_installed() {
+fn agents_are_installed_and_reach_their_apis() {
     for (agent, variable, key, args, package, says) in [
         (
             "claude",
@@ -326,11 +295,15 @@ fn agents_that_are_not_in_the_image_are_installed() {
             r#""path":"/v1/responses","decision":"allow""#,
         ),
     ] {
-        let project = Project::new(&format!("install-{agent}"));
-        let image = base();
-        let args = [&["--image", &image, agent, "--"][..], args].concat();
+        let project = Project::new(agent);
+        let args = [&[agent, "--"][..], args].concat();
         let (code, out, err, log) = moat_run(&project, &args, &[(variable, key)]);
         assert_eq!(code, Some(1), "{out}\n{err}\n{log}");
+        let answer = format!("{out}{err}").to_lowercase();
+        assert!(
+            answer.contains("api key") && err.contains("has not changed anything"),
+            "{out}\n{err}"
+        );
         let told = format!("moat: This image has no {agent}. Installing {package} in the VM, for this session only.");
         assert!(
             err.contains(&told) && err.contains("may read packages from registry.npmjs.org"),
@@ -348,8 +321,58 @@ fn agents_that_are_not_in_the_image_are_installed() {
         for denial in [r#""decision":"deny""#, r#""answer":"denied""#, "connection_denied"] {
             assert!(!log.contains(denial), "{log}");
         }
+        assert!(!log.contains(key) && !out.contains(key) && !err.contains(key));
         assert_clean();
     }
+}
+
+/// Then nothing is installed, and npm stays closed.
+#[test]
+#[ignore = "needs more than cargo test: make test-session"]
+fn an_agent_that_is_in_the_image_is_used() {
+    let project = Project::new("in-image");
+    let script = r#"echo "$0 $1"; curl -sS https://registry.npmjs.org/is-number"#;
+    let image = with_programs("session-image", &[("claude", script), ("codex", script)], "agent");
+    let image = image.display().to_string();
+    for (agent, variable) in [("claude", "ANTHROPIC_API_KEY"), ("codex", "OPENAI_API_KEY")] {
+        let args = [agent, "--image", &image, "--", "hello"];
+        let (code, out, err, log) = moat_run(&project, &args, &[(variable, "sk-not-real")]);
+        assert_eq!(out, format!("/usr/local/bin/{agent} hello\n"), "{err}");
+        assert!(code != Some(0) && err.contains("curl: "), "npm is open: {err}");
+        assert!(
+            !err.contains("Installing") && !log.contains(r#""event":"setup""#),
+            "{err}\n{log}"
+        );
+        let closed = r#""host":"registry.npmjs.org","path":null,"decision":"deny""#;
+        assert!(log.contains(closed), "{log}");
+        assert_clean();
+    }
+}
+
+/// On a machine that has nothing of Moat yet but the program: the image comes from the registry.
+#[test]
+#[ignore = "needs more than cargo test: make test-session"]
+fn the_first_start_downloads_the_image() {
+    let project = Project::new("first");
+    let state = project.0.join("state").display().to_string();
+    let args = [
+        "shell",
+        "--",
+        "-c",
+        "id -un; command -v claude codex || echo none; git log --format=%s",
+    ];
+    let (code, out, err, log) = moat_run(&project, &args, &[("MOAT_STATE_DIR", &state)]);
+    assert_eq!((code, out.as_str()), (Some(0), "agent\nnone\nstart\n"), "{err}");
+    let digest = BASE_IMAGE.split_once('@').expect("a digest").1;
+    assert!(log.contains(&format!(r#""image":"{digest}""#)), "{log}");
+    let mut images = command(from_env("MOAT"));
+    let output = images
+        .arg("images")
+        .env("MOAT_STATE_DIR", &state)
+        .output()
+        .expect("moat");
+    let list = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(list.contains("ghcr.io/moatvm/base@sha256:"), "{list}");
 }
 
 /// Before there is a VM.
@@ -357,7 +380,7 @@ fn agents_that_are_not_in_the_image_are_installed() {
 #[ignore = "needs more than cargo test: make test-session"]
 fn an_agent_that_cannot_be_installed_ends_the_session() {
     let project = Project::new("no-agent");
-    let (key, image) = ([("ANTHROPIC_API_KEY", KEY)], base());
+    let key = [("ANTHROPIC_API_KEY", KEY)];
     let (code, out, err, _) = moat_run(&project, &["claude", "--image", "debian:13"], &key);
     assert_eq!((code, out.as_str()), (Some(125), ""), "{err}");
     assert!(
@@ -366,7 +389,7 @@ fn an_agent_that_cannot_be_installed_ends_the_session() {
     );
     let rule = "[[network.rule]]\nhost = \"registry.npmjs.org\"\naction = \"deny\"\n";
     fs::write(project.0.join("moat.toml"), rule).expect("write");
-    let (code, out, err, _) = moat_run(&project, &["claude", "--image", &image], &key);
+    let (code, out, err, _) = moat_run(&project, &["claude"], &key);
     assert_eq!((code, out.as_str()), (Some(125), ""), "{err}");
     assert!(
         err.contains("rule 1 of the policy denies @anthropic-ai/claude-code"),
@@ -462,24 +485,25 @@ fn the_agent_can_commit_after_scripts_of_root() {
     assert_clean();
 }
 
-/// The same for the real Codex. It asks for nothing that the policy denies, so its settings are right. It is in the image,
-/// so nothing is installed and npm stays closed.
+/// Whether an agent that was just installed starts is found out on the terminal, so the user can end that if it hangs.
 #[test]
 #[ignore = "needs more than cargo test: make test-session"]
-fn codex_reaches_the_api() {
-    let project = Project::new("codex");
-    let key = "sk-proj-this-is-not-a-real-key";
-    let args = ["codex", "--", "exec", "Say hello"];
-    let (code, out, err, log) = moat_run(&project, &args, &[("OPENAI_API_KEY", key)]);
-    assert_eq!(code, Some(1), "{out}\n{err}\n{log}");
-    assert!(err.contains("401"), "{out}\n{err}\n{log}");
-    assert!(log.contains(r#""path":"/v1/responses","decision":"allow""#), "{log}");
-    assert!(log.contains(r#""status":401"#), "{log}");
-    assert!(!err.contains("Installing") && !log.contains("npm"), "{err}\n{log}");
-    for denial in [r#""decision":"deny""#, r#""answer":"denied""#, "connection_denied"] {
-        assert!(!log.contains(denial), "{log}");
-    }
-    assert!(!log.contains(key) && !out.contains(key) && !err.contains(key));
+fn an_installed_agent_that_hangs_can_be_interrupted() {
+    let project = Project::new("hangs");
+    let npm = r##"printf '%s\n' '#!/bin/sh' 'echo it hangs; sleep 1000' >/usr/local/bin/claude; chmod 755 /usr/local/bin/claude"##;
+    let image = with_programs("session-image-hangs", &[("npm", npm)], "agent");
+    let mut run = command(from_env("MOAT"));
+    run.args(["run", "claude", "--image"])
+        .arg(image)
+        .current_dir(&project.0);
+    run.env("ANTHROPIC_API_KEY", KEY).env("TERM", "xterm-256color");
+    let mut terminal = Terminal::new(30, 200, run);
+    terminal.wait_for("it hangs");
+    let start = Instant::now();
+    terminal.type_in(b"\x03");
+    terminal.wait_for("was interrupted, so the session ends");
+    assert_eq!(terminal.finish(MINUTE).code(), Some(125));
+    assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
     assert_clean();
 }
 
@@ -684,6 +708,7 @@ fn images_go_when_nobody_uses_them() {
 #[ignore = "needs more than cargo test: make test-session"]
 fn claude_code_is_left_and_shown_again() {
     let project = Project::new("detach");
+    get_image(&project);
     let mut run = Command::new(from_env("MOAT"));
     run.args(["run", "claude"]).current_dir(&project.0);
     run.env("ANTHROPIC_API_KEY", KEY).env("TERM", "xterm-256color");
@@ -776,6 +801,8 @@ fn claude_code_is_left_and_shown_again() {
 /// What `moat-vmd` does to a session, which there is only on Linux.
 #[cfg(target_os = "linux")]
 mod service {
+    use std::path::Path;
+
     use super::*;
     use common::vms;
 

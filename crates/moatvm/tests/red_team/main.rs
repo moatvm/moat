@@ -11,6 +11,8 @@
 mod attack;
 #[path = "../common/mod.rs"]
 mod common;
+#[path = "../common/image.rs"]
+mod image;
 mod world;
 
 use std::fs;

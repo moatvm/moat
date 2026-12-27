@@ -8,8 +8,10 @@ new minor version may break things, and says so here.
 - `moat web` shows the running sessions in a browser on the same machine: the agent's terminal, open questions and the
   log ([docs/web.md](docs/web.md)). It is optional and needs the program `moat-web`, which is not in the bundle: there
   is an archive of its own, or `cargo install moatvm-web`.
-- `moat run claude` and `moat run codex` work with images that do not have the agent: Moat installs it in the VM with
-  npm, in every session. The session may read packages from npm then, and `moat run` says so.
+- **No images to build any more.** `moat run` downloads `ghcr.io/moatvm/base`, whose digest is part of the program. The
+  images `claude` and `codex` are gone, and Docker or Podman is only needed for an image of your own.
+- If the image does not have Claude Code or Codex, Moat installs it in the VM with npm, in every session. The session
+  may read packages from npm then, and `moat run` says so.
 - A script can prepare the VM before the agent starts: `[setup]` in `moat.toml` for the project, `--setup` and
   `--setup-user` for one of your own ([docs/setup.md](docs/setup.md)).
 - The images are converted once more, because Moat now has to know whether the agent is in them.

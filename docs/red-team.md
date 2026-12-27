@@ -12,10 +12,10 @@ make test-red-team      # Linux with KVM and moat-vmd (vmd.md), sudo for the net
 
 ## The attacker
 
-It is **root in the VM**, as the threat model says, although an agent normally is not. The image is that of `moat run
-claude` with one more layer: `claude` and `codex` run the script they are given, and the image's user is root. For the
-installation of an agent there is another one without agents, in which `npm` puts the attacker in their place.
-Everything else is the real thing: the program `moat` as a user without root, with its arguments, the installed
+It is **root in the VM**, as the threat model says, although an agent normally is not. The image is Moat's, built from
+the same Dockerfile, with one more layer: `claude` and `codex` run the script they are given, and the image's user is
+root. For the installation of an agent there is another one without agents, in which `npm` puts the attacker in their
+place. Everything else is the real thing: the program `moat` as a user without root, with its arguments, the installed
 `moat-vmd` on Linux, the VM and what it is locked in, the proxy, the resolver, the log. The attack comes with the
 repository, like the one that a user has cloned from somebody else.
 

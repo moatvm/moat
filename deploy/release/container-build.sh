@@ -20,7 +20,7 @@ chmod +x /tmp/rustup-init
 export PATH=$HOME/.cargo/bin:$PATH
 
 cd /moat/src
-make parts web ARTIFACTS=/moat/artifacts DIST=/moat/dist
+make dist web ARTIFACTS=/moat/artifacts DIST=/moat/dist
 mkdir /moat/out
 deploy/release/bundle.sh /moat/dist /moat/sources /moat/out
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)

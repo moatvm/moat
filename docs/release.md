@@ -6,17 +6,20 @@ A release is a version `vMAJOR.MINOR.PATCH`: a tag on `main`, files on GitHub, a
 
 | File | |
 |---|---|
-| `moat-VERSION-linux-x86_64.tar.gz` | `moat`, the service `moat-vmd`, Firecracker, the jailer, the guest kernel, `mke2fs`, `moat-init`, and the scripts that build the images and install all of it |
+| `moat-VERSION-linux-x86_64.tar.gz` | `moat`, the service `moat-vmd`, Firecracker, the jailer, the guest kernel, `mke2fs`, `moat-init`, and the script that installs all of it |
 | `moat-VERSION-macos-aarch64.tar.gz` | the same for macOS on Apple silicon, without what only Linux needs |
 | `moat-web-VERSION-linux-x86_64.tar.gz`, `moat-web-VERSION-macos-aarch64.tar.gz` | `moat-web`, the optional program behind [`moat web`](web.md) |
 | `moat-VERSION-sources.tar` | the source of the guest kernel and of `mke2fs`, with our configuration, patch and build scripts: both are under the GPL |
 | `SHA256SUMS`, `SHA256SUMS.sig` | checksums of the files above, and our signature of them |
 
-**The images are not in it.** The image `claude` has Claude Code in it, which is not open source: its license keeps all
-rights with Anthropic, under [these terms](https://code.claude.com/docs/en/legal-and-compliance), and none of it says
-that others may pass it on. So `deploy/build-images.sh` in the bundle builds the images on your machine, from the same
-pinned versions as ours, and Claude Code comes from Anthropic's package on npm. That needs Docker or Podman, once per
-version of Moat.
+**The image is not in it.** `moat` has the digest of [`ghcr.io/moatvm/base`](#the-image-base) compiled in and downloads
+it when the first session starts. So nothing has to be built on the user's machine, and no Docker or Podman is needed.
+
+**We do not pass Claude Code on**, neither in a release nor in an image. The VM gets it unmodified from Anthropic's
+package on npm ([setup.md](setup.md#installing-the-agent)). It is not open source. Anthropic's
+[conditions](https://code.claude.com/docs/en/legal-and-compliance) say under which terms products may come with it or
+run it: among other things the program must not be modified, no way to sign in may be taken away, and every user signs
+in with an account or a key of their own.
 
 `licenses/` in each archive has the license of every program and crate that is compiled in.
 
@@ -38,8 +41,10 @@ Only if that says `Good "moat-release" signature` and `OK`, go on:
 
 ```bash
 tar -xzf moat-$version-$system.tar.gz && cd moat-$version-$system
-deploy/build-images.sh                      # as you, some minutes
 ```
+
+Version 0.1.0 does not download its images yet. It needs Docker or Podman and `deploy/build-images.sh` in this directory
+before the next step, as its `README` says.
 
 **Linux** on x86_64 with systemd, KVM, nftables, iproute2, Git and a C library of version 2.36 or newer (Debian 12,
 Ubuntu 24.04, Fedora 37). [vmd.md](vmd.md#installing-it) says what is installed where:
@@ -109,6 +114,41 @@ What cannot be taken back is in **bold**. The rest can be repeated.
    once and then one every ten minutes, so the first release takes more than an hour. The script waits, and goes on
    where it was when it is started again.
 
+### The image `base`
+
+`base` in [`images/Dockerfile`](../images/Dockerfile) is an ordinary image for x86_64 and arm64, without an agent. It is
+published on GitHub's registry as `ghcr.io/moatvm/base`, so that nobody has to build it. It has a version of its own, a
+date, and changes only when somebody publishes a new one, not with every release.
+
+**The Debian packages in it are as Debian has made them**, and many are under the GPL. Their licenses are in the image,
+in `/usr/share/doc/<package>/copyright`, and `/usr/share/doc/moat-base/sources` says where their source is: a line for
+each source package with its exact version and its page on [snapshot.debian.org](https://snapshot.debian.org), which
+keeps every version that Debian ever had. That includes what a program was built with and has parts of, such as the
+crates in ripgrep. Node and npm are not Debian's; their licenses are in the image as well.
+
+```bash
+docker run --rm ghcr.io/moatvm/base:20261227-2 cat /usr/share/doc/moat-base/sources
+```
+
+The maintainer publishes it, on a machine with Docker and its containerd image store. CI does not: its `GITHUB_TOKEN`
+stays read-only.
+
+```bash
+deploy/images/push-base.sh 20261227-2           # builds it and pushes nothing
+docker login ghcr.io                            # a token with write:packages, for this only
+deploy/images/push-base.sh 20261227-2 --push
+```
+
+1. **Test it before `--push`:** `deploy/build-image.sh my-base` gives the image for this machine's processor, for
+   `moat run --image ./my-base`.
+2. The script says the digest of `base`. It goes into `BASE_IMAGE` in
+   [`session.rs`](../crates/moatvm-session/src/session.rs) and the tag into the example in
+   [agents.md](agents.md#an-image-of-your-own), with a pull request. Only then `moat` uses the image.
+
+**What was published is never replaced**, and an image whose digest is in a release is never deleted: that version of
+Moat stops working without it. The script takes no tag that is there already, and an image with a new one gets the
+packages that Debian has at that time.
+
 ### The key
 
 Releases are signed with an SSH key that is used for nothing else and is only on the maintainer's machine, never where
@@ -125,18 +165,19 @@ A new key is one more line there. The old line stays, so that old releases can s
 
 ### Testing a bundle
 
-The suites take the programs from `MOAT_LIB_DIR` and `MOAT`. On Linux, after installing the bundle, and with the source
-of the same commit:
+The suites take the programs from `MOAT_LIB_DIR` and `MOAT`, and make images of their own from the one in
+`MOAT_TEST_IMAGE`. On Linux, after installing the bundle, and with the source of the same commit:
 
 ```bash
+make image                                  # target/test-image, needs Docker or Podman
 MOAT_LIB_DIR=/usr/local/lib/moat MOAT=/usr/local/bin/moat MOAT_STATE_DIR=$HOME/.cache/moat/release-test \
-  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E" \
+  MOAT_TEST_IMAGE=$PWD/target/test-image CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E" \
   cargo test -p moatvm --test red_team --locked -- --ignored --test-threads=1
 ```
 
-`--test session` runs without the runner, as a user in the group `moat`, and needs `MOAT_AS_ROOT="sudo -E"` for the
-tests that stop the service: without `-E` root does not know `MOAT_STATE_DIR`. On macOS the paths are those of the
-unpacked bundle, and neither suite needs root.
+`--test session` needs the same, but runs without the runner, as a user in the group `moat`, and with
+`MOAT_AS_ROOT="sudo -E"` for the tests that stop the service: without `-E` root does not know `MOAT_STATE_DIR`. On macOS
+the paths are those of the unpacked bundle, and neither suite needs root.
 
 ## The crates
 
