@@ -54,6 +54,22 @@ pub enum Event<'a> {
         /// Its exit code, as the guest says. `None` if nobody knows it.
         exit: Option<u8>,
     },
+    /// Files that came back besides the commits, or did not.
+    Output {
+        /// The paths that were asked for and have arrived.
+        paths: &'a [&'a str],
+        /// Those of which nothing has.
+        missing: &'a [&'a str],
+        /// Where they are. `None` if there is nothing.
+        directory: Option<&'a str>,
+        files: u64,
+        bytes: u64,
+        /// How many entries were left out, such as links.
+        left_out: u64,
+        /// It could not be fetched or unpacked, or not all of it.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        failed: bool,
+    },
     /// The session has ended.
     End {
         /// The exit code of the agent, as the guest says. `None` if it did not get that far.

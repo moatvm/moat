@@ -94,7 +94,7 @@ version of the protocol and what the connection is for:
 A session keeps the version it was started with. A newer `moat` is told so instead of guessing.
 
 **The session process does nothing for its clients that the user could not do anyway.** It holds the API key, which a client
-never gets, and no operation takes a path, a command or an environment. `exec` and `pull` do their work in the client, as the user, over
+never gets, and no operation takes a path, a command or an environment. `exec`, `pull` and `get` do their work in the client, as the user, over
 the connection from `dial`: the session process only opens it. The size of messages, the time to send the first
 one and the number of connections (64) are limited.
 
@@ -121,6 +121,12 @@ The result is on its way in `~/.cache/moat`. A pull that is interrupted removes 
 left goes with the first pull a day later. If Git is interrupted while it writes into the repository, it leaves a file
 `tmp_pack_*` in `.git/objects/pack`, as it does without Moat; `git gc` removes old ones.
 
+## `get`
+
+`moat get <session> <path>...` takes files of the workspace that are not in Git, such as a report, and leaves the agent
+alone. They go to a new directory each time ([output.md](output.md#how-the-files-get-to-the-host)). As `pull`, it does its
+work in the client, as the user.
+
 ## The end
 
 If somebody is attached, they see how the work is fetched, as always. If nobody is, everything Moat says is also in
@@ -129,7 +135,7 @@ Output of the agent is not in there.
 
 `moat run` and `moat attach` exit with the code of the agent if they are there at the end, with 0 after `d`, and with
 128 plus the number of the signal if one ended them. No signal to a view ends the agent; `moat stop` does. It exits with
-0 if the work is back, and with 125 if that failed. `exec` and `pull` exit with 125 for a session that has ended,
+0 if the work is back, and with 125 if that failed. `exec`, `pull` and `get` exit with 125 for a session that has ended,
 because they have not done anything.
 
 ## Limits

@@ -3,10 +3,11 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, PipeReader};
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,7 @@ use tokio::net::unix::pipe;
 use tokio::runtime::Runtime;
 
 use crate::agent::Agent;
+use crate::output::{self, Fetched, Target, Unpacked, Wanted};
 #[cfg(target_os = "macos")]
 use crate::pulse::{self, Pulse};
 use crate::server::{About, Server};
@@ -115,6 +117,8 @@ pub struct Spec {
     pub scripts: Vec<Script>,
     /// Where the agent finds that the user has signed in, and leaves it for the next session.
     pub sign_in: Option<SignIn>,
+    /// Files of the workspace that come back besides the commits.
+    pub outputs: Option<Wanted>,
 }
 
 /// How a session went.
@@ -124,6 +128,8 @@ pub struct Outcome {
     pub result: Option<Imported>,
     /// What of the agent's work did not come back, in words for the user.
     pub left_behind: Vec<String>,
+    /// The files that were wanted, if any were.
+    pub outputs: Option<Result<Unpacked>>,
     pub log: PathBuf,
 }
 
@@ -170,6 +176,9 @@ pub struct Session {
     keeper: Option<Keeper>,
     /// Whether the agent has got it. Otherwise what is on the disk stays as it is.
     handed_over: bool,
+    outputs: Option<Wanted>,
+    /// Where Moat keeps everything.
+    state: PathBuf,
     exit: Option<Exit>,
 }
 
@@ -193,6 +202,7 @@ impl Session {
             repository,
             scripts,
             sign_in,
+            outputs,
         } = spec;
         // Before anything that takes time.
         state::prepare(&machine.state)?;
@@ -353,6 +363,8 @@ impl Session {
             setup,
             keeper: sign_in.filter(|_| kept.is_some()).map(|(_, keeper)| keeper),
             handed_over: false,
+            outputs,
+            state: machine.state.clone(),
             guest,
             vm,
             _kept: kept,
@@ -413,7 +425,7 @@ impl Session {
         workspace::make_dir(&session.guest, &session.exec)?;
         session
             .repository
-            .send(&*session.guest, &session.exec, &session.branch())?;
+            .send(&*session.guest, &session.exec, &session.branch(), &session.dir.work)?;
         if let Some((script, args)) = &agent.settings {
             let args: Vec<_> = args.iter().map(String::as_str).collect();
             workspace::prepare(&session.guest, &session.exec, script, &args)?;
@@ -536,6 +548,8 @@ impl Session {
             setup: _,
             keeper,
             handed_over,
+            outputs,
+            state,
             exit,
         } = self;
         signals.unwatch();
@@ -551,7 +565,12 @@ impl Session {
         let mut file = File::create_new(&bundle).map_err(failed)?;
         // If something survives this, it can only spoil the agent's own work.
         let _ = workspace::stop(&guest);
-        let collected = repository.collect(&guest, &exec, &mut file);
+        let collected = repository.collect(
+            &guest,
+            &exec,
+            outputs.as_ref().map_or(&[], |outputs| outputs.paths()),
+            &mut file,
+        );
         drop(file);
         let mut left_behind = Vec::new();
         if let Some(keeper) = keeper.filter(|_| handed_over)
@@ -559,6 +578,11 @@ impl Session {
         {
             left_behind.push(format!("the sign-in is not kept: {e}"));
         }
+
+        let archive = dir.work.join("output.tar");
+        let fetched = outputs
+            .as_ref()
+            .map(|wanted| fetch_outputs(&vm, &signals, &exec, wanted, &archive));
 
         // The guest is not needed any more, so it is gone before anybody looks at what it sent.
         let (counters, ended) = end_vm(guest, vm, denials);
@@ -578,6 +602,14 @@ impl Session {
             })
         });
 
+        let outputs = outputs.zip(fetched).map(|(wanted, fetched)| {
+            let fetched = fetched?;
+            let (target, moved) = Target::for_end(&state, &dir.name, &wanted)?;
+            signals.also_remove(target.unfinished().to_owned());
+            left_behind.extend(moved);
+            output::unpack(&fetched, &wanted, target)
+        });
+
         drop(signals);
         runtime.shutdown_timeout(Duration::from_secs(1));
 
@@ -585,6 +617,9 @@ impl Session {
         // What the session did is done; a full log changes nothing about it.
         if let Ok(counters) = counters {
             let _ = log.record(&counters.event());
+        }
+        if let Some(outputs) = &outputs {
+            record_outputs(&log, outputs.as_ref().ok());
         }
         let _ = log.record(&Event::End {
             exit: exit.map(|exit| exit.code),
@@ -595,11 +630,54 @@ impl Session {
         let outcome = Outcome {
             result: imported?,
             left_behind,
+            outputs,
             log: dir.log.clone(),
         };
         ended?;
         Ok(outcome)
     }
+}
+
+/// Fetches the files that are wanted. The guest can take its time with them, and the agent's work is not in the user's
+/// repository yet. So a signal gives up these files only: it closes the connection.
+fn fetch_outputs(vm: &Arc<Vm>, signals: &Signals, exec: &Exec, wanted: &Wanted, archive: &Path) -> Result<Fetched> {
+    // `None` once they are given up.
+    let connections = Arc::new(Mutex::new(Some(Vec::<UnixStream>::new())));
+    let guest = Guest::new({
+        let (vm, connections) = (Arc::clone(vm), Arc::clone(&connections));
+        move |port| {
+            let stream = vm.connect(port)?;
+            let mut connections = connections.lock().unwrap_or_else(PoisonError::into_inner);
+            let connections = connections.as_mut().ok_or(io::ErrorKind::ConnectionAborted)?;
+            connections.push(stream.try_clone()?);
+            Ok(stream)
+        }
+    });
+    signals.optional(move || {
+        let connections = connections.lock().unwrap_or_else(PoisonError::into_inner).take();
+        for connection in connections.into_iter().flatten() {
+            let _ = connection.shutdown(Shutdown::Both);
+        }
+    });
+    let fetched = output::fetch(&guest, exec, GUEST_DIR, wanted, archive);
+    signals.unwatch();
+    fetched
+}
+
+/// `None` if nothing could be fetched or unpacked.
+fn record_outputs(log: &Log, outputs: Option<&Unpacked>) {
+    let nothing = Unpacked::default();
+    let of = outputs.unwrap_or(&nothing);
+    let [paths, missing] = [&of.paths, &of.missing].map(|paths| paths.iter().map(String::as_str).collect::<Vec<_>>());
+    let _ = log.record(&Event::Output {
+        paths: &paths,
+        missing: &missing,
+        directory: of.dir.as_ref().map(|dir| dir.to_string_lossy()).as_deref(),
+        files: of.files,
+        bytes: of.bytes,
+        left_out: of.left_out,
+        failed: outputs.is_none_or(|outputs| outputs.incomplete.is_some()),
+    });
 }
 
 /// Ends the VM, and returns what its firewall has stopped and whether the VM could be ended.

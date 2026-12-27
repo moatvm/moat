@@ -220,6 +220,9 @@ anybody has looked at it: a Git hook, a `Makefile` or an editor's task that the 
 serves such a mount is one more thing on the host for the guest to attack. Docker Sandboxes had an escape there
 on macOS (CVE-2026-77179), and Matchlock removed its mounts in 0.3.0. Firecracker has no virtiofs either.
 
+What Git does not know, such as a program that was built or a report, comes back only if somebody has named it, and
+to a directory outside of the repository ([output.md](output.md)).
+
 Cached dependencies (`node_modules`, `~/.cargo`, `~/.cache/pip`) are on a cache disk of their own per project, so
 that not every session installs them again.
 
@@ -280,6 +283,7 @@ moat run claude                       # Claude Code in the current repository, p
 moat run codex --policy npm,github-read -- exec "Fix the failing tests"
 moat run --image ./my-image -- python agent.py    # your own agent
 moat ls | attach <id> | log <id> | stop <id> | images [prune]
+moat run --out dist/ -- make dist     # files that are not in Git (output.md); moat get <id> dist/, moat outputs [prune]
 moat web                              # optional: the sessions in a browser on the same machine
 moat diff <id> && moat apply <id>     # take over the result (copy mode)
 moat policy learn <id>                # derive a policy from the log of a session

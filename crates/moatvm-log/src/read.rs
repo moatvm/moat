@@ -32,6 +32,17 @@ pub enum Entry {
         step: String,
         exit: Option<u8>,
     },
+    Output {
+        paths: Vec<String>,
+        missing: Vec<String>,
+        directory: Option<String>,
+        files: u64,
+        bytes: u64,
+        left_out: u64,
+        #[serde(default)]
+        #[cfg_attr(test, serde(skip_serializing_if = "std::ops::Not::not"))]
+        failed: bool,
+    },
     End {
         exit: Option<u8>,
         branch: Option<String>,
@@ -110,6 +121,7 @@ impl Entry {
             Self::Response { denied, .. } => *denied,
             Self::Session { .. }
             | Self::Setup { .. }
+            | Self::Output { .. }
             | Self::End { .. }
             | Self::Question { .. }
             | Self::Answer { .. } => false,
@@ -339,6 +351,15 @@ mod tests {
                 step: "scripts/\u{e4}.sh",
                 exit: Some(3),
             },
+            Event::Output {
+                paths: &["dist"],
+                missing: &["a b"],
+                directory: Some("/state/outputs/4be1c0"),
+                files: 3,
+                bytes: 2150,
+                left_out: 1,
+                failed: true,
+            },
             Event::End {
                 exit: Some(0),
                 branch: Some("moat/4be1c0"),
@@ -359,9 +380,10 @@ mod tests {
             Event::Packet { .. } => 9,
             Event::Firewall { .. } => 10,
             Event::Setup { .. } => 11,
-            Event::End { .. } => 12,
+            Event::Output { .. } => 12,
+            Event::End { .. } => 13,
         };
-        assert!(events.iter().map(kind).eq(0..13), "one of each kind");
+        assert!(events.iter().map(kind).eq(0..14), "one of each kind");
         events
     }
 

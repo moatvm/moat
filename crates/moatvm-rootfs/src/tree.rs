@@ -138,7 +138,7 @@ impl Tree {
     pub fn apply(&mut self, layer: usize, archive: impl Read) -> Result<()> {
         let bad = |e: &dyn std::fmt::Display| Error::Image(format!("layer {layer}: {e}"));
         let mut archive = Archive::new(archive);
-        while let Some(entry) = archive.next().map_err(|e| bad(&e))? {
+        while let Some(entry) = archive.next_entry().map_err(|e| bad(&e))? {
             self.apply_entry(layer, &entry)
                 .map_err(|e| bad(&format!("{}: {e}", entry.path.escape_ascii())))?;
             if self.nodes.len() > MAX_ENTRIES || self.inodes.len() > MAX_ENTRIES {

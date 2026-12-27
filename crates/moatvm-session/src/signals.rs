@@ -59,6 +59,9 @@ enum Phase {
     Agent(Box<dyn Fn(Action) + Send>),
     /// The result is on its way. The first signal is a question, the second an answer.
     Finishing { asked: bool },
+    /// The agent's work is here, but not yet in the user's repository, and something less important is on its way. The
+    /// first signal gives that up.
+    Optional(Box<dyn Fn() + Send>),
 }
 
 #[derive(Clone, Copy)]
@@ -116,10 +119,6 @@ impl Signals {
     }
 
     /// Something else has to be removed if a signal ends this process at once. Does not return if one does that already.
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(dead_code, reason = "on Linux moat-vmd removes the VM's files")
-    )]
     pub fn also_remove(&self, path: PathBuf) {
         let mut cleanup = self.shared.cleanup.lock().unwrap_or_else(PoisonError::into_inner);
         cleanup.push(path);
@@ -161,6 +160,11 @@ impl Signals {
     /// The program has ended.
     pub fn unwatch(&self) {
         self.shared.set(Phase::Finishing { asked: false });
+    }
+
+    /// What comes now can be given up without the agent's work: `give_up` does that. It ends with [`Signals::unwatch`].
+    pub fn optional(&self, give_up: impl Fn() + Send + 'static) {
+        self.shared.set(Phase::Optional(Box::new(give_up)));
     }
 }
 
@@ -267,6 +271,15 @@ impl Shared {
                 return send(action);
             }
             (_, Action::Resize | Action::Close) => return,
+            (Phase::Optional(give_up), _) => {
+                give_up();
+                *phase = Phase::Finishing { asked: false };
+                let _ = writeln!(
+                    io::stderr(),
+                    "moat: giving up the files that are not in Git. The agent's work still comes back."
+                );
+                return;
+            }
             (Phase::Finishing { asked: asked @ false }, _) => {
                 *asked = true;
                 // Not eprintln!, which panics when the terminal is gone.
@@ -321,6 +334,8 @@ mod tests {
         let signals = Signals::start(runtime.handle(), &[], Some(goodbye)).expect("signals");
         if phase == "finishing" {
             signals.unwatch();
+        } else if phase == "optional" {
+            signals.optional(|| println!("<given up>"));
         }
         // As the directory of a VM that is just being made.
         let dir = directory(std::process::id());
@@ -341,10 +356,17 @@ mod tests {
     fn what_a_signal_means_depends_on_the_phase() {
         // The phase, the signals, the exit code and what others get to know.
         for (phase, signals, code, told) in [
-            ("starting", [None, Some(Signal::TERM)], 143, "<143>"),
-            ("finishing", [Some(Signal::INT), Some(Signal::INT)], 130, "<125>"),
+            ("starting", &[Signal::TERM][..], 143, "<143>"),
+            ("finishing", &[Signal::INT, Signal::INT], 130, "<125>"),
+            // Only the files at first, and then as above.
+            (
+                "optional",
+                &[Signal::INT, Signal::INT, Signal::INT],
+                130,
+                "<given up>\n<125>",
+            ),
             // Ignored, as with nohup.
-            ("starting", [Some(Signal::HUP), Some(Signal::TERM)], 143, "<143>"),
+            ("starting", &[Signal::HUP, Signal::TERM], 143, "<143>"),
         ] {
             let mut process = Command::new("sh")
                 .args(["-c", r#"trap "" HUP; exec "$@""#, "sh"])
@@ -361,8 +383,8 @@ mod tests {
                 line.clear();
                 assert!(said.read_line(&mut line).expect("read") > 0, "{phase}: it has ended");
             }
-            for signal in signals.into_iter().flatten() {
-                kill_process(Pid::from_child(&process), signal).expect("kill");
+            for signal in signals {
+                kill_process(Pid::from_child(&process), *signal).expect("kill");
                 // Two at once would be one.
                 std::thread::sleep(Duration::from_millis(300));
             }

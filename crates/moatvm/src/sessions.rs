@@ -170,7 +170,7 @@ pub fn pull(name: Option<&str>) -> Result<u8, Error> {
 
 /// Does something with a session that runs. Of one that has ended it shows what it said last: that is what has become of
 /// the work. `ended` is the exit code then.
-fn with_session(
+pub fn with_session(
     name: Option<&str>,
     ended: u8,
     run: impl FnOnce(Running, &User) -> Result<u8, Error>,

@@ -8,7 +8,7 @@
 //! The content of an image is not trusted on the host: nothing of it is run or mounted, sizes are bounded, and its
 //! files never exist as files of the host.
 
-mod archive;
+pub mod archive;
 mod digest;
 mod disk;
 mod error;

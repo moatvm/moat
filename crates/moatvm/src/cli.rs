@@ -6,11 +6,12 @@
 use std::ffi::OsString;
 use std::io::Write;
 
-use moatvm_policy::{HostName, is_agent_version, is_user};
+use moatvm_policy::{HostName, is_agent_version, is_user, output_path};
 use moatvm_session::NETWORK_PROCESS;
 
 use crate::images;
 use crate::log::{self, LogArgs};
+use crate::outputs::{self, GetArgs};
 use crate::run::{self, Program, RunArgs, SESSION_PROCESS, SecretArg};
 use crate::sessions::{self, say};
 use crate::{sign_ins, web};
@@ -35,9 +36,12 @@ Commands:
   attach [SESSION]  Show a running agent on this terminal
   exec [SESSION]    Run a program in the VM of a session, or a shell
   pull [SESSION]    Fetch the commits an agent has made so far
+  get <SESSION> <PATH>...
+                    Fetch files of the workspace that are not in Git
   stop [SESSION]    End an agent and fetch its work
   log [SESSION]     Show what a session did on the network
   log prune         Remove the logs of old sessions
+  outputs [prune]   List the files that sessions have brought besides commits, or remove old ones
   images [prune]    List the converted images, or remove those that no session uses
   sign-ins [forget] List the repositories for which a sign-in is kept, or forget them all
   web               Show the sessions in a browser. Optional: needs moat-web, which comes by itself
@@ -76,7 +80,17 @@ Options:
       --setup <FILE>      Run a script of yours in the VM before the agent starts, after the one in moat.toml
       --setup-user <USER>
                           Who runs it there, such as root. Default: the user of the image
+      --out <PATH>        Bring back a file or a directory of the workspace that is not in Git, such as dist/, also if the
+                          program fails. If it is missing after a success, moat exits with 125. Can be repeated
+      --out-dir <DIR>     Where that goes: an empty directory, or one that does not exist yet. Default: a new one that
+                          moat outputs shows
+      --out-max <SIZE>    How much that may be, such as 5 GB. Default 1 GiB
+      --rev <COMMIT>      Start from this commit or branch instead of HEAD. moat.toml is still that of your checkout
   -h, --help              Print this help
+
+A clean build of a branch that you have reviewed, without an agent:
+  moat run --rev moat/<SESSION> --out dist/ -- make dist
+Files that come back were made in the VM. Check them before you run or open them.
 
 If the image does not have claude or codex, as Moat's own, Moat installs it in the VM with npm, in every session, and the
 session may read packages from npm then: https://github.com/moatvm/moat/blob/main/docs/agents.md#images
@@ -137,6 +151,44 @@ Arguments:
   [SESSION]  The name from moat ls, or the start of it. Not needed if only one is running
 ";
 
+const USAGE_GET: &str = "\
+Fetch files of the workspace that are not in Git, such as a report, while the agent goes on. They go to a new directory,
+which moat outputs shows.
+
+Usage: moat get [OPTIONS] <SESSION> <PATH>...
+
+Arguments:
+  <SESSION>  The name from moat ls, or the start of it
+  <PATH>...  Files or directories, relative to the workspace
+
+Options:
+      --out-dir <DIR>   Another place: an empty directory, or one that does not exist yet
+      --out-max <SIZE>  How much it may be, such as 5 GB. Default 1 GiB
+  -h, --help            Print this help
+
+The files were made in the VM. Check them before you run or open them.
+";
+
+const USAGE_OUTPUTS: &str = "\
+List the files that sessions have brought besides commits: with --out, [output] in moat.toml or moat get.
+
+Usage: moat outputs
+       moat outputs prune [--older-than <DAYS>]
+
+moat outputs prune removes old ones: see moat outputs prune --help.
+";
+
+const USAGE_PRUNE_OUTPUTS: &str = "\
+Remove the files that old sessions have brought besides commits. Those of sessions that are running stay, and so does
+what went to a directory of --out-dir.
+
+Usage: moat outputs prune [OPTIONS]
+
+Options:
+      --older-than <DAYS>  Only those that are older than this, default 30. With 0 it is all of them
+  -h, --help               Print this help
+";
+
 const USAGE_STOP: &str = "\
 End an agent, fetch its work and end its VM.
 
@@ -174,7 +226,7 @@ Options:
   -h, --help               Print this help
 ";
 
-/// How old a log is that `moat log prune` removes, in days.
+/// How old a log or an output is that `prune` removes, in days.
 const OLD: u32 = 30;
 
 const USAGE_IMAGES: &str = "\
@@ -220,10 +272,14 @@ enum Command {
     Attach(Option<String>),
     Exec(Option<String>, Vec<String>),
     Pull(Option<String>),
+    Get(GetArgs),
     Stop(Option<String>),
     Log(LogArgs),
     /// How many days old the logs are at least.
     PruneLogs(u32),
+    Outputs,
+    /// The same for outputs.
+    PruneOutputs(u32),
     Images,
     PruneImages,
     SignIns,
@@ -260,9 +316,12 @@ where
                 Command::Attach(session) => sessions::attach(session.as_deref()),
                 Command::Exec(session, args) => sessions::exec(session.as_deref(), args),
                 Command::Pull(session) => sessions::pull(session.as_deref()),
+                Command::Get(args) => outputs::get(args),
                 Command::Stop(session) => sessions::stop(session.as_deref()),
                 Command::Log(args) => log::show(&args, out),
                 Command::PruneLogs(days) => log::prune(days),
+                Command::Outputs => outputs::list(out),
+                Command::PruneOutputs(days) => outputs::prune(days),
                 Command::Images => images::list(out),
                 Command::PruneImages => images::prune(),
                 Command::SignIns => sign_ins::list(out),
@@ -293,6 +352,8 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
         Some(NETWORK_PROCESS) => Ok(Command::NetworkProcess),
         Some("ls") => parse_list(args),
         Some("log") => parse_log(args),
+        Some("get") => parse_get(args),
+        Some("outputs") => parse_outputs(args),
         Some("images") => {
             let more = ("prune", Command::PruneImages);
             parse_list_or(args, "moat images", USAGE_IMAGES, Command::Images, more)
@@ -346,7 +407,7 @@ fn parse_log(args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
     let mut args = args.peekable();
     // No session has this name: they consist of hexadecimal digits.
     if args.next_if(|arg| arg == "prune").is_some() {
-        return parse_prune(args);
+        return parse_prune(args, "moat log prune", USAGE_PRUNE, Command::PruneLogs);
     }
     let mut log = LogArgs::default();
     let mut rest = Vec::new();
@@ -364,15 +425,89 @@ fn parse_log(args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
     })
 }
 
-fn parse_prune(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
-    let misuse = |what: String| Misuse {
-        what,
-        help: "moat log prune",
+fn parse_outputs(args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
+    let mut args = args.peekable();
+    if args.next_if(|arg| arg == "prune").is_some() {
+        return parse_prune(args, "moat outputs prune", USAGE_PRUNE_OUTPUTS, Command::PruneOutputs);
+    }
+    match args.next() {
+        None => Ok(Command::Outputs),
+        Some(arg) if arg == "-h" || arg == "--help" => Ok(Command::Help(USAGE_OUTPUTS)),
+        Some(arg) => Err(Misuse {
+            what: format!("unknown argument '{}'", arg.display()),
+            help: "moat outputs",
+        }),
+    }
+}
+
+fn parse_get(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
+    let misuse = |what: String| Misuse { what, help: "moat get" };
+    let text = |arg: OsString| {
+        arg.into_string()
+            .map_err(|arg| misuse(format!("'{}' is not UTF-8", arg.display())))
     };
+    let (mut get, mut words, mut only_words) = (GetArgs::default(), Vec::new(), false);
+    while let Some(arg) = args.next() {
+        let arg = text(arg)?;
+        if only_words || !arg.starts_with('-') {
+            words.push(arg);
+            continue;
+        }
+        let (name, value) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value.to_owned())),
+            None => (arg.as_str(), None),
+        };
+        match name {
+            "-h" | "--help" => return Ok(Command::Help(USAGE_GET)),
+            // Behind it a path can start with a dash.
+            "--" => only_words = true,
+            "--out-dir" | "--out-max" => {
+                let value = match value {
+                    Some(value) => value,
+                    None => text(args.next().ok_or_else(|| misuse(format!("{name} needs a value")))?)?,
+                };
+                if name == "--out-dir" {
+                    get.dir = Some(value);
+                } else {
+                    get.max_bytes = Some(out_max(&value).map_err(misuse)?);
+                }
+            }
+            _ => return Err(misuse(format!("unknown option '{name}'"))),
+        }
+    }
+    let mut words = words.into_iter();
+    get.session = words.next().unwrap_or_default();
+    get.paths = words
+        .map(|path| out_path("moat get", &path).map_err(misuse))
+        .collect::<Result<_, _>>()?;
+    if get.session.is_empty() || get.paths.is_empty() {
+        return Err(misuse("it takes a session and the paths to fetch from it".to_owned()));
+    }
+    Ok(Command::Get(get))
+}
+
+/// A path of the workspace. `what` is what it is for.
+fn out_path(what: &str, path: &str) -> Result<String, String> {
+    output_path(path).ok_or_else(|| {
+        format!("{what} {path:?}: not the path of a file or a directory in the workspace, such as dist/")
+    })
+}
+
+fn out_max(size: &str) -> Result<u64, String> {
+    outputs::max_bytes(size).ok_or_else(|| format!("--out-max {size:?}: not a size such as 500 MB or 5 GB"))
+}
+
+fn parse_prune(
+    mut args: impl Iterator<Item = OsString>,
+    help: &'static str,
+    usage: &'static str,
+    prune: fn(u32) -> Command,
+) -> Result<Command, Misuse> {
+    let misuse = |what: String| Misuse { what, help };
     let mut days = OLD;
     while let Some(arg) = args.next() {
         let value = match arg.to_str() {
-            Some("-h" | "--help") => return Ok(Command::Help(USAGE_PRUNE)),
+            Some("-h" | "--help") => return Ok(Command::Help(usage)),
             Some("--older-than") => args
                 .next()
                 .ok_or_else(|| misuse("--older-than needs a value".to_owned()))?,
@@ -387,7 +522,7 @@ fn parse_prune(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misu
             ))
         })?;
     }
-    Ok(Command::PruneLogs(days))
+    Ok(prune(days))
 }
 
 /// The arguments of a command that shows a list, or with one word does something with it.
@@ -497,6 +632,10 @@ fn parse_run(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misuse
                 }
                 run.agent_version = Some(version);
             }
+            "--out" => run.out.push(out_path("--out", &take()?).map_err(misuse)?),
+            "--out-dir" => run.out_dir = Some(take()?),
+            "--out-max" => run.out_max = Some(out_max(&take()?).map_err(misuse)?),
+            "--rev" => run.rev = Some(take()?),
             "--subscription" => run.subscription = true,
             "--trust-policy" => run.trust_policy = true,
             _ if name.starts_with('-') => return Err(misuse(format!("unknown option '{name}'"))),
@@ -638,15 +777,20 @@ mod tests {
             setup: Some("./a=b.sh".to_owned()),
             setup_user: Some("0:adm".to_owned()),
             agent_version: Some("0.180.0".to_owned()),
+            out: strings(&["dist", "a/b"]),
+            out_dir: Some("../x".to_owned()),
+            out_max: Some(5_000_000_000),
+            rev: Some("moat/4be1c0".to_owned()),
             args: strings(&["-p", "--image=x", "--"]),
         };
         for args in [
             "run --policy npm,github-read --allow a.example.com --allow *.example.net --secret A_KEY=a.example.com \
              --secret B=b.example.net:X-Key --image oci:/a=b --subscription --trust-policy --setup ./a=b.sh --setup-user 0:adm \
-             --agent-version 0.180.0 codex -- -p --image=x --",
+             --agent-version 0.180.0 --out dist/ --out ./a/b --out-dir ../x --out-max 5GB --rev moat/4be1c0 codex -- -p --image=x --",
             "run codex --policy=npm --policy=github-read --allow=a.example.com --allow=*.example.net \
              --secret=A_KEY=A.example.com --secret=B=b.example.net:X-Key --image=oci:/a=b --subscription --trust-policy \
-             --setup=./a=b.sh --setup-user=0:adm --agent-version=0.180.0 -- -p --image=x --",
+             --setup=./a=b.sh --setup-user=0:adm --agent-version=0.180.0 --out=dist --out=a/b/ --out-dir=../x --out-max=5GB \
+             --rev=moat/4be1c0 -- -p --image=x --",
         ] {
             let args: Vec<_> = args.split_whitespace().collect();
             assert_eq!(parse(&args), Ok(Command::Run(want.clone())), "{args:?}");
@@ -678,6 +822,12 @@ mod tests {
             ("run claude --agent-version npm:evil@1", "neither a whole version"),
             ("run shell --agent-version latest", "for claude and codex"),
             ("run --agent-version latest -- claude", "for claude and codex"),
+            ("run claude --out ../x", "not the path"),
+            ("run claude --out .", "not the path"),
+            ("run claude --out /etc", "not the path"),
+            ("run claude --out-max much", "not a size"),
+            ("run claude --out-max none", "not a size"),
+            ("run claude --rev", "needs a value"),
             ("run claude --setup", "needs a value"),
             ("run claude --setup-user root", "is for the script of --setup"),
             ("run claude --setup a --setup-user a/b", "not a user"),
@@ -710,6 +860,29 @@ mod tests {
             ("exec -- sh -c --", Command::Exec(None, shell())),
             ("exec 3f9a2c -- sh -c --", Command::Exec(session(), shell())),
             ("pull 3f9a2c", Command::Pull(session())),
+            (
+                "get 3f9a2c dist/ ./a",
+                Command::Get(GetArgs {
+                    session: "3f9a2c".to_owned(),
+                    paths: vec!["dist".to_owned(), "a".to_owned()],
+                    ..GetArgs::default()
+                }),
+            ),
+            (
+                "get --out-dir=x 3f9a2c --out-max 1kB -- -a",
+                Command::Get(GetArgs {
+                    session: "3f9a2c".to_owned(),
+                    paths: vec!["-a".to_owned()],
+                    dir: Some("x".to_owned()),
+                    max_bytes: Some(1000),
+                }),
+            ),
+            ("get -h", Command::Help(USAGE_GET)),
+            ("outputs", Command::Outputs),
+            ("outputs -h", Command::Help(USAGE_OUTPUTS)),
+            ("outputs prune", Command::PruneOutputs(30)),
+            ("outputs prune --older-than 0", Command::PruneOutputs(0)),
+            ("outputs prune -h", Command::Help(USAGE_PRUNE_OUTPUTS)),
             ("stop", Command::Stop(None)),
             ("log", Command::Log(LogArgs::default())),
             (
@@ -742,6 +915,13 @@ mod tests {
             ("ls 3f9a2c", "unknown argument"),
             ("attach -f", "unknown option '-f'"),
             ("attach a b", "only one session"),
+            ("get", "takes a session"),
+            ("get 3f9a2c", "takes a session"),
+            ("get 3f9a2c ..", "not the path"),
+            ("get 3f9a2c a --out-dir", "needs a value"),
+            ("get 3f9a2c a --all", "unknown option '--all'"),
+            ("outputs 3f9a2c", "unknown argument"),
+            ("outputs prune 3f9a2c", "unknown argument"),
             ("stop -- a", "unknown option '--'"),
             ("log a prune", "only one session"),
             ("log --older-than 7", "unknown option '--older-than'"),

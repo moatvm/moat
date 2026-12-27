@@ -11,7 +11,7 @@ mod request;
 mod terms;
 mod upload;
 
-pub use file::{AgentVersions, Error, Setup, is_agent_version, is_user};
+pub use file::{AgentVersions, Error, MAX_OUTPUTS, Outputs, Setup, is_agent_version, is_user, output_path};
 pub use host::{HostName, HostPattern};
 pub use path::PathPattern;
 pub use preset::Preset;

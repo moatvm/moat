@@ -20,6 +20,7 @@ use serde::de::DeserializeOwned;
 
 use crate::agent::SHELL;
 use crate::keys::Key;
+use crate::output::{self, Target, Unpacked, Wanted};
 use crate::remote::Remote;
 use crate::screen::clamp;
 use crate::signals::Signals;
@@ -28,7 +29,7 @@ use crate::terminal::Streams;
 use crate::user::{self, User};
 use crate::view::{self, Viewed};
 use crate::wire::{self, Event, Info, Op, Open, Start, State, VERSION};
-use crate::workspace::{self, Imported, Repository};
+use crate::workspace::{self, GUEST_DIR, Imported, Repository};
 use crate::{Error, Result, state, terminal};
 
 /// How long a session may take to answer. To connect with its VM it may need a while.
@@ -321,6 +322,28 @@ impl Running {
         let result = pull(&Guest::new(self.clone()), &info.exec, &repository, &dir, &self.name);
         workspace::remove(&dir);
         drop(signals);
+        result
+    }
+
+    /// Takes files out of the workspace while the agent goes on. As with [`Running::pull`], this process does all of it.
+    pub fn get(&self, user: &User, state: &Path, wanted: &Wanted) -> Result<Unpacked> {
+        let info = self.started()?;
+        let dir = pull_dir(user);
+        let runtime = runtime()?;
+        // The connection ends with this process, and with it what packs the files.
+        let signals = Signals::start(runtime.handle(), &[&dir], None)?;
+        user::output(user.command("sh").args(["-c", MAKE_DIR, "moat"]).arg(&dir), ANSWER)
+            .map_err(|e| Error::Workspace(format!("make a directory for the files: {e}")))?;
+        let get = || {
+            let guest = Guest::new(self.clone());
+            let fetched = output::fetch(&guest, &info.exec, GUEST_DIR, wanted, &dir.join("output.tar"))?;
+            state::prepare(state)?;
+            let target = Target::for_now(state, &self.name, wanted)?;
+            signals.also_remove(target.unfinished().to_owned());
+            output::unpack(&fetched, wanted, target)
+        };
+        let result = get();
+        workspace::remove(&dir);
         result
     }
 }

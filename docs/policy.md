@@ -208,6 +208,9 @@ Moat refuses to run.
 
 It does not help against a yes without reading, and other programs of the user can write there as the user can.
 
+`[output]` in the same file names [files that come back](output.md) besides the commits. It opens nothing, so nobody is
+asked about it either.
+
 ## How it is tested
 
 | Test | Needs | Command |

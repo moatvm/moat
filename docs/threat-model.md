@@ -45,6 +45,7 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | Session process to `moat-vmd` | [numbers and an open image](vmd.md#messages), from a process of the user to one with root |
 | Session process to the internet | only connections the proxy opens itself, after the policy allowed them |
 | Result to the developer's repository | commits on a branch, as a Git bundle |
+| Result to the developer's machine, only if somebody names paths | [files](output.md) in a new directory, as a tar archive |
 
 ## Attacks and countermeasures
 
@@ -56,9 +57,9 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | 4 | Get around the host list | domain fronting, shared CDN addresses, forged DNS answers | the proxy resolves names itself and compares SNI, the `Host` header and the policy after terminating TLS |
 | 5 | Reach internal systems | router, NAS, metadata endpoint, tailnet, Docker networks, the host's `localhost` | no routing out of the VM: its network namespace has no link to the host, and a firewall denies the rest; the proxy refuses private, link-local and Tailscale ranges, Azure's `168.63.129.16` and the networks of the host's own interfaces after resolving |
 | 6 | Steal credentials | API keys, Git tokens, SSH keys from `~` | no secrets in the VM, only placeholders; the home directory is not mounted |
-| 7 | Change the host | files outside the project, Git hooks, `.envrc`, a crafted Git object | the workspace is a copy; the result comes back as a branch, goes through a [quarantine and Git's checks](run.md#workspace), and nothing from it runs on the host |
+| 7 | Change the host | files outside the project, Git hooks, `.envrc`, a crafted Git object | the workspace is a copy; the result comes back as a branch, goes through a [quarantine and Git's checks](run.md#workspace), and nothing from it runs on the host. [Files that are not in Git](output.md#security) go to a new directory outside of the repository: relative names below the paths that were asked for, no links, nothing executable, no `.git` and nothing else that Git would take for a repository |
 | 8 | Break out of the VM | a bug in the kernel or the VMM | hardware virtualization, the Firecracker jailer or the hypervisor's sandbox, a user of its own, seccomp |
-| 9 | Use up resources | mining, a fork bomb, filling the disk | cgroup limits, a disk image of fixed size, a limit on bandwidth, an optional [upload limit](ask.md#upload-limits) for each rule and preset |
+| 9 | Use up resources | mining, a fork bomb, filling the disk | cgroup limits, a disk image of fixed size, a limit on bandwidth, an optional [upload limit](ask.md#upload-limits) for each rule and preset; [files that come back](output.md#security) take at most 1 GiB, unless the user says otherwise on the command line |
 | 10 | Attack the session process over vsock | oversized or malformed messages, replies that never come, escape sequences in an error message | the host opens every connection and offers the guest none; frames, waiting times and collected output are bounded ([proto.md](proto.md#what-the-host-may-rely-on)) |
 | 11 | Drive the user's terminal | escape sequences in the agent's output that set the clipboard, type into the shell, print or leave the terminal in a state of their own; a guest that never ends | output to a terminal goes through a [filter](run.md#terminal) that lets only drawing through, and modes only if the reset at the end undoes them; after SIGTERM the host waits a limited time; what a terminal is shown [when the user comes back](attach.md#the-screen) has passed the same filter; what [`moat log`](log.md#values-from-the-guest) shows of the guest's names and paths is escaped, and cannot make up a line of the log |
 | 12 | Get at the session of another user | a program of another user on the host connects to the socket of a session, or puts one in its place | the socket is in a directory that only the user can enter, and the kernel says who connects; the session process takes [no path, command or environment](attach.md#the-socket) from there |
@@ -104,7 +105,11 @@ What Moat does not protect against:
   run only there, under the same rules as the agent, which is hostile in this model anyway. A package cache with a
   minimum age for new versions is a later extension (phase 4).
 - **The result needs review.** The branch that comes back was written by the adversary. Moat does not run anything from it on
-  the host, but a person has to read it before merging, building or running it.
+  the host, but a person has to read it before merging, building or running it. A program that was built in the session of an agent
+  cannot be reviewed that way: [build it again](output.md#a-clean-build) from the branch, without the agent.
+- **HTML that comes back can run scripts.** A report from `--out`, or a page on the branch, can send what is in it to the
+  internet as soon as the user opens it in a browser, past the policy. Moat says so if there is HTML, SVG or XML among
+  the [files](output.md#what-stays-open).
 - **The agent has the user's terminal.** It can draw something that looks like the user's shell, or like Moat, and ask
   for a password ([run.md](run.md#terminal)).
 - **Programs of the user can use the user's sessions.** Whatever runs on the host with the user's rights can attach to a

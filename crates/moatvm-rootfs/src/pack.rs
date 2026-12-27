@@ -84,7 +84,7 @@ pub fn write(tree: &Tree, layers: &[PathBuf], out: &mut dyn Write) -> Result<()>
     for (number, blob) in layers.iter().enumerate() {
         let unpack = || format!("unpack layer {number}");
         let mut archive = Archive::new(layer::open(blob).context(unpack)?);
-        while let Some(entry) = archive.next().context(unpack)? {
+        while let Some(entry) = archive.next_entry().context(unpack)? {
             let Some(id) = wanted.remove(&(number, entry.number)) else {
                 continue;
             };
@@ -276,7 +276,7 @@ mod tests {
     fn listing(tree: &Tree, archive: &[u8]) -> Vec<String> {
         let mut contents = HashMap::new();
         let mut reader = Archive::new(archive);
-        while let Some(entry) = reader.next().expect("a valid archive") {
+        while let Some(entry) = reader.next_entry().expect("a valid archive") {
             let mut content = Vec::new();
             reader.copy_content(&mut content).expect("read");
             contents.insert(entry.number, content);
