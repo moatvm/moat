@@ -4,9 +4,9 @@ Moat runs coding agents (Claude Code, Codex, custom agents) in a microVM with eg
 The design and its ten decisions are in [docs/concept.md](docs/concept.md), the attacks it is built against in
 [docs/threat-model.md](docs/threat-model.md). Read both before designing anything new.
 
-**Status:** phase 1. The parts are library crates (table below), and `moat run` joins them.
-The work follows the [phases](docs/concept.md#phases) of the concept. Concept first: agree the design of a part with
-the maintainer before implementing it.
+**Status:** `moat run` works on Linux and macOS. The parts are library crates (table below), and it joins them. Phase 1
+is done, and what is missing of the others is in the concept. The work follows the [phases](docs/concept.md#phases) of
+the concept. Concept first: agree the design of a part with the maintainer before implementing it.
 
 ## Languages
 
@@ -47,16 +47,16 @@ the maintainer before implementing it.
 
 ## Platforms
 
-Linux first (Firecracker with the jailer, nftables), macOS later (Virtualization.framework through
-`objc2-virtualization`, a userspace network on smoltcp). Development works on both from the start.
+Linux (Firecracker with the jailer, nftables) and macOS (Virtualization.framework through `objc2-virtualization`, a
+userspace network on smoltcp). Development works on both.
 
 - Linux-only code goes behind `#[cfg(target_os = "linux")]`, macOS-only code behind `"macos"`, each with a
   counterpart that returns a clear error on other systems. Neither build may break because of the other.
 - `make lint` runs clippy for a Linux and a macOS target on either system, so both sides of every `cfg` are compiled.
 - Firecracker, the jailer, the guest kernel and mke2fs are pinned with checksums in
   [deploy/versions.env](deploy/versions.env).
-- Firecracker needs Linux with `/dev/kvm`. Code that is not tied to the VM (policy, proxy rules, resolver, protocol)
-  must be testable without it.
+- Firecracker needs Linux with `/dev/kvm`, the macOS backend a Mac with Apple silicon. Code that is not tied to the VM
+  (policy, proxy rules, resolver, protocol) must be testable without it.
 
 ## Development on macOS and Linux
 

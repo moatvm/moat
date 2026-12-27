@@ -6,7 +6,7 @@
 | | Where connections and messages come from |
 |---|---|
 | Linux | sockets in the network namespace of the VM ([vm.md](vm.md#network)) |
-| macOS | a network stack in a process of its own, which hands connections over as descriptors ([stack.md](stack.md)). Not implemented yet |
+| macOS | a network stack in a process of its own, which hands connections over as descriptors ([stack.md](stack.md)) |
 
 The crate has two traits, and implements them for the sockets of tokio:
 

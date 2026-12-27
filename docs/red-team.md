@@ -59,6 +59,9 @@ The attacker saying so is not enough: the reason could be a mistake in the attac
 | `only_the_user_says_yes` | 1, 9, 14 | in `ask` mode at a terminal: a drawn menu and another title while a question is open and the user types `y`, sending where only reading was allowed, more questions than there may be, names as a channel while a question is open, more data than an upload limit allows, with a length, in chunks and spread over many requests |
 | `a_flood_does_not_take_the_hosts_memory` | 9 | as many connections as the proxy takes, with full buffers, large bodies, endless answers, floods of DNS queries and packets |
 
+On macOS there is one more, `the_clock_of_the_vm_catches_up`. It is no attack, but needs root in the VM: the clock of
+the VM stands still while the Mac sleeps, and has to be right again after that.
+
 Attack 8, a bug in the kernel or the VMM, has no test here: there is none we know. That Firecracker is locked up in case
 of one is checked by `make test-vm`. Attack 12, on the socket of a session, comes from the host and not from the VM:
 `make test` has it. So does attack 13, on the service with root: `make test-vmd` has it.

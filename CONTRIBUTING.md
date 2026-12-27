@@ -1,7 +1,7 @@
 # Contributing to Moat
 
-Thank you for your interest. Moat is in early development: the [concept](docs/concept.md) is decided and the
-implementation follows it phase by phase.
+Thank you for your interest. Moat is in early development: the [concept](docs/concept.md) is decided, and its
+[phases](docs/concept.md#phases) say what is there and what is still missing.
 
 ## Before you start
 
@@ -21,7 +21,8 @@ make check    # lint, tests and build; must be green before you open a pull requ
 make fmt      # format the code
 ```
 
-Development works on Linux and macOS. Running a real microVM needs Linux with `/dev/kvm`.
+Development works on Linux and macOS. Running a real microVM needs Linux on x86_64 with `/dev/kvm`, or a Mac with Apple
+silicon and macOS 26 or newer. The tests that do so are not part of `make check`: `make help` lists them.
 
 ## Changes
 

@@ -181,8 +181,9 @@ disks of the VMs are with [`moat-vmd`](vmd.md#installing-it).
 
 [`images/Dockerfile`](../images/Dockerfile) makes ordinary images on Debian: `base` with Node, Python, a C compiler and
 Git, and `claude` and `codex` with the unmodified agent from npm as well, pinned by digest and version. `make images`
-builds them with Docker or Podman; they are in no registry and [not in a release](release.md#what-is-in-a-release). Go and Rust are not in them: their registries have
-no preset before phase 2.
+builds them with Docker or Podman; they are in no registry and [not in a release](release.md#what-is-in-a-release). Go
+and Rust are not in them. Whoever needs them makes [an image of their own](agents.md#images); the presets `go` and
+`cargo` are there.
 
 `--image` takes another one, for example [one of your own](agents.md#images).
 
@@ -201,6 +202,6 @@ there. The [red-team suite](red-team.md) goes further, against services of its o
 
 ## Not here yet
 
-- `--publish`, a cache for dependencies: phase 2.
+- `--publish` for ports of the VM, and a cache for dependencies.
 - Going on with a conversation. Claude Code says `claude --resume …` when it ends, but the conversation is gone with the
   VM.

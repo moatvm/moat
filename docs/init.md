@@ -129,6 +129,7 @@ it yet.
 ## Not here yet
 
 - **Disks** such as a cache per project: a `mount` operation, when there is something to mount.
-- **Snapshots** (phase 2): after a restore the guest's clock is wrong. `set_clock` is there for that.
+- **Snapshots**, a [later option](concept.md#images): after a restore the guest's clock is wrong. `set_clock` is there
+  for that.
 - **A Linux host that sleeps:** the host asks and sends its time on macOS only. A laptop with Linux needs it as well, and
   nobody has tried what else happens there.

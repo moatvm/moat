@@ -3,7 +3,7 @@
 Moat runs coding agents (Claude Code, Codex or your own) in a microVM with egress and ingress you control.
 
 > **Status: early development.** `moat run` runs Claude Code, Codex, a shell or a program of yours in a microVM, on
-> Linux and on macOS. The first release, 0.1.0, is being prepared. The rest follows in the
+> Linux and on macOS. The first release, 0.1.0, is being prepared. What is still missing is in the
 > [phases](docs/concept.md#phases) of the concept.
 
 ## The idea
@@ -13,12 +13,13 @@ machine. Moat gives the agent its own microVM that has no route out. Every conne
 which allows only what a policy permits. The result comes back as a Git branch that you review.
 
 - **Protocol-aware policies instead of host lists.** "npm allowed" means reading packages, not `npm publish`.
-  "GitHub allowed" means `git clone`, and `git push` only into a repository you approved.
+  "GitHub allowed" means `git clone`, not `git push` and not a new gist. There are [presets](docs/policy.md#presets) for
+  npm, PyPI, Cargo, Go, Maven, apt, GitHub and the APIs of Anthropic and OpenAI, and you can write rules of your own.
 - **Local first, one binary, open.** For your laptop, your own servers and CI runners, without a cloud account.
-- **Visibility.** Every connection, DNS lookup and denial is in a log; in `ask` mode the proxy holds an unknown
-  connection and asks you.
+- **Visibility.** Requests, DNS lookups and denials are in a [log](docs/log.md); in `ask` mode the proxy holds an
+  unknown request and [asks you](docs/ask.md). A policy can also limit how much may be uploaded.
 
-How it is meant to work:
+How it works:
 
 - The VM reaches only the proxy and a DNS resolver on the host. The host forwards nothing.
 - The proxy terminates TLS, applies rules per method and path, and opens its own verified connection to the
@@ -29,7 +30,11 @@ How it is meant to work:
   machine.
 
 The details are in [docs/concept.md](docs/concept.md), the attacks this is built against in
-[docs/threat-model.md](docs/threat-model.md).
+[docs/threat-model.md](docs/threat-model.md). Read its [limits](docs/threat-model.md#limits) before you rely on Moat.
+
+**The policy is a file in the repository.** `moat run` takes `moat.toml` from the current checkout. If the repository is
+not yours, look at that file first: it can allow more than you want
+([docs/policy.md](docs/policy.md#whose-policy-it-is)).
 
 ## Installing
 
@@ -72,8 +77,11 @@ runs whatever you like. How to give it credentials that it never sees, and how t
 
 ## Platforms
 
-Linux first (Firecracker with the jailer, nftables), then macOS (Virtualization.framework). Everything that runs on
-your machine is written in Rust.
+- **Linux** on x86_64: Firecracker with the jailer, and nftables.
+- **macOS** 26 or newer on Apple silicon: Virtualization.framework, and a network stack in a process without rights.
+  Some countermeasures are [weaker there](docs/threat-model.md#attacks-and-countermeasures).
+
+Moat itself is written in Rust, on your machine and in the VM.
 
 ## Development
 
