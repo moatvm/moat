@@ -48,8 +48,9 @@ kernel=vmlinux-$KERNEL_VERSION-$KERNEL_BUILD
 cp "$artifacts/$kernel" "$work/artifacts/"
 
 if [ "$(uname -s)" = Darwin ]; then
-  # mise does not know this directory, and its mise.toml is that of the commit.
-  export MISE_TRUSTED_CONFIG_PATHS=$work/src
+  # mise reads the mise.toml of the source, which is that of the commit, and the ones above it, and wants to know that
+  # they are trusted.
+  export MISE_TRUSTED_CONFIG_PATHS=$root:$work/src
   # The oldest macOS that docs/vm-macos.md names.
   export MACOSX_DEPLOYMENT_TARGET=26.0
   # The messages of a panic have the path of the source, which is nobody's business.
