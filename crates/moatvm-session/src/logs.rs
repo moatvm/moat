@@ -446,6 +446,18 @@ mod tests {
         let (longer, ..) = &run("fix-login-2");
         let (again, ..) = &run("web");
         ended("00000f", "web");
+        // Not even if only one runs.
+        let alone = State::new("label-alone");
+        let (dir, _log) = alone.session();
+        let _listener = state::with_address(&dir.socket, |path| UnixListener::bind(path)).expect("bind");
+        assert_eq!(open(&alone.0, None, false).expect("the only one").name, dir.name);
+        for typed in ["", "moat/"] {
+            let error = open(&alone.0, Some(typed), false)
+                .map(drop)
+                .expect_err(typed)
+                .to_string();
+            assert!(error.contains("an empty name"), "{error}");
+        }
 
         let find = |typed: &str| open(&state.0, Some(typed), false).map(|log| log.name);
         let both = Names::new(&longer.name, longer.label.as_ref());

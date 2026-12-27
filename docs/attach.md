@@ -112,7 +112,8 @@ Every session has six hexadecimal digits. Files, sockets, the host name in the V
 2. the start of its digits or its name.
 
 Each time those that run come before those that have ended. So `moat stop fix-login` does not end a running
-`fix-login-2` because `fix-login` has ended. If several fit, Moat lists them. The name of a session that has ended is
+`fix-login-2` because `fix-login` has ended. If several fit, Moat lists them. An empty name fits none, because a script has one when
+`$(moat run -d …)` has failed. The name of a session that has ended is
 in its [log](log.md#the-events).
 
 ## The screen

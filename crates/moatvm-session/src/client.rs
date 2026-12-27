@@ -168,17 +168,20 @@ pub(crate) fn choose(state: &Path, name: Option<&str>, extension: &str) -> Resul
         });
     };
     let wanted = name.strip_prefix("moat/").unwrap_or(name);
+    // Nothing is the start of everything. A script has it when `moat run --detach` has failed.
+    if wanted.is_empty() {
+        return Err(Error::Session(
+            "there is no session with an empty name. moat ls --all shows those there are".to_owned(),
+        ));
+    }
     let mut ended = Vec::new();
-    // Nothing is the start of everything.
-    if !wanted.is_empty() {
-        for (file, path) in files(state, &state::logs(state)) {
-            let Some(name) = file.strip_suffix(extension).filter(|name| state::is_name(name)) else {
-                continue;
-            };
-            if !running.iter().any(|session| session.name == name) {
-                let (name, label) = (name.to_owned(), logs::label(state, name));
-                ended.push(Choice::Ended { name, label, path });
-            }
+    for (file, path) in files(state, &state::logs(state)) {
+        let Some(name) = file.strip_suffix(extension).filter(|name| state::is_name(name)) else {
+            continue;
+        };
+        if !running.iter().any(|session| session.name == name) {
+            let (name, label) = (name.to_owned(), logs::label(state, name));
+            ended.push(Choice::Ended { name, label, path });
         }
     }
     // In the order in which they count.
