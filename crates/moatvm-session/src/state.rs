@@ -30,25 +30,47 @@ pub(crate) struct SessionDir {
 
 /// Makes the directories below `state` that every session uses. This comes before anything else makes some there.
 pub(crate) fn prepare(state: &Path) -> Result<()> {
+    let images = state.join("images");
     let dirs = [state.join("work"), sockets(state), logs(state)];
     let failed = |dir: &Path, e| Error::io(&format!("create {}", dir.display()), e);
     let make = |dir: &Path| DirBuilder::new().recursive(true).mode(0o700).create(dir);
     make(state).map_err(|e| failed(state, e))?;
-    for dir in &dirs {
+    for dir in dirs.iter().chain([&images]) {
         make(dir).map_err(|e| failed(dir, e))?;
     }
     for dir in [state].into_iter().chain(dirs.iter().map(PathBuf::as_path)) {
-        if !is_ours(dir) {
-            return Err(Error::Invalid(format!(
-                "others can change {}. Moat needs a directory that belongs to you and that only you can write to",
-                dir.display()
-            )));
-        }
+        check(dir)?;
     }
+    self::images(state)?;
     for dir in &dirs {
         fs::set_permissions(dir, Permissions::from_mode(0o700)).map_err(|e| failed(dir, e))?;
     }
     Ok(())
+}
+
+/// Where the converted images are, if there are any yet. It fails if others could have put some there.
+pub(crate) fn images(state: &Path) -> Result<PathBuf> {
+    let dir = state.join("images");
+    if state.exists() {
+        check(state)?;
+    }
+    if dir.exists() {
+        // An older version of Moat has made it with the rights that all files of the user get.
+        fs::set_permissions(&dir, Permissions::from_mode(0o700))
+            .map_err(|e| Error::io(&format!("keep others out of {}", dir.display()), e))?;
+        check(&dir)?;
+    }
+    Ok(dir)
+}
+
+fn check(dir: &Path) -> Result<()> {
+    if is_ours(dir) {
+        return Ok(());
+    }
+    Err(Error::Invalid(format!(
+        "others can change {}. Moat needs a directory that belongs to you and that only you can write to",
+        dir.display()
+    )))
 }
 
 /// Whether this directory is the user's and nobody else can write to it. In any other one, what looks like a session can
@@ -366,14 +388,25 @@ mod tests {
         prepare(&state).expect("others can only read there");
         assert_eq!(fs::metadata(sockets(&state)).expect("metadata").mode() & 0o777, 0o700);
 
+        // Older versions made this one so where the umask is 002, which says nothing about who was there.
+        let images = state.join("images");
+        fs::set_permissions(&images, Permissions::from_mode(0o775)).expect("chmod");
+        prepare(&state).expect("it is the user's");
+        assert_eq!(fs::metadata(&images).expect("metadata").mode() & 0o777, 0o700);
+        assert_eq!(super::images(&state).expect("the same"), images);
+
         // The user has them on another disk.
         let link = state.with_extension("link");
         std::os::unix::fs::symlink(&state, &link).expect("link");
         prepare(&link).expect("the user's own link");
         fs::set_permissions(&state, Permissions::from_mode(0o777)).expect("chmod");
         assert!(!is_ours(&link));
+        let error = super::images(&state).expect_err("others can write there").to_string();
+        assert!(error.contains("others can change"), "{error}");
         fs::remove_file(&link).expect("clean up");
         fs::remove_dir_all(&state).expect("clean up");
         assert!(!is_ours(Path::new("/tmp")) && !is_ours(&state));
+        super::images(&state).expect("there are none");
+        assert!(!state.exists());
     }
 }

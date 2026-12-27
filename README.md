@@ -59,6 +59,9 @@ Ctrl-Q and then `d` leaves Claude Code running, as does closing the window; `moa
 runs whatever you like. How to give it credentials that it never sees, and how to make an image, is in
 [docs/agents.md](docs/agents.md).
 
+`moat ls` shows what each session takes of the CPUs and the memory, `moat images` which images Moat has converted, and
+`moat images prune` removes those that no session uses ([docs/housekeeping.md](docs/housekeeping.md)).
+
 ## Platforms
 
 Linux first (Firecracker with the jailer, nftables), then macOS (Virtualization.framework). Everything that runs on

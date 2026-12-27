@@ -426,6 +426,93 @@ fn a_shell_in_an_image_from_a_registry() {
     assert_clean();
 }
 
+/// With a state directory of its own, because the other tests need their images again.
+#[test]
+#[ignore = "needs more than cargo test: make test-session"]
+fn images_go_when_nobody_uses_them() {
+    let project = Project::new("images");
+    let state = project.0.join("state");
+    let moat = |args: &[&str]| {
+        let mut moat = command(from_env("MOAT"));
+        moat.args(args).current_dir(&project.0).env("MOAT_STATE_DIR", &state);
+        moat.stdin(Stdio::null());
+        moat
+    };
+    let said = |args: &[&str]| {
+        let output = moat(args).output().expect("moat");
+        let text = [output.stdout.as_slice(), output.stderr.as_slice()].concat();
+        (output.status.code(), String::from_utf8_lossy(&text).into_owned())
+    };
+    let (code, list) = said(&["images"]);
+    assert_eq!((code, list.lines().count()), (Some(0), 1), "{list}");
+    assert!(!state.exists(), "looking makes nothing");
+
+    // Nothing can work in this one, but it was converted.
+    let (code, err) = said(&["run", "shell", "--image", "alpine:3.22", "--", "-c", "true"]);
+    assert_eq!(code, Some(125), "{err}");
+    let args = ["run", "shell", "--image", "alpine/git:v2.49.1", "--", "-c"];
+    let busy = "while :; do :; done";
+    let mut run = moat(&[&args[..], &[busy]].concat()).spawn().expect("moat");
+    let start = Instant::now();
+    let ls = loop {
+        let (_, ls) = said(&["ls"]);
+        if ls.contains("no terminal") {
+            // It has begun just now.
+            std::thread::sleep(Duration::from_secs(1));
+            break said(&["ls"]).1;
+        }
+        assert!(start.elapsed() < MINUTE, "{ls}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let words: Vec<_> = ls.lines().nth(1).expect("a session").split_whitespace().collect();
+    // After the name, the agent, the two words of the state and the time.
+    #[cfg(target_os = "linux")]
+    {
+        let cpu: u32 = words[5].trim_end_matches('%').parse().expect("a number");
+        let memory: f64 = words[6].parse().expect("a number");
+        assert!((60..=210).contains(&cpu) && memory > 0.0 && memory < 4.0, "{ls}");
+        assert!(ls.contains(" of 4.0 GiB  "), "{ls}");
+    }
+    #[cfg(target_os = "macos")]
+    assert_eq!(words[5..7], ["-", "-"], "{ls}");
+
+    let (_, list) = said(&["images"]);
+    let lines: Vec<_> = list.lines().collect();
+    assert_eq!(lines.len(), 3, "{list}");
+    assert!(
+        lines[1].contains("alpine/git:v2.49.1") && lines[1].ends_with("in use"),
+        "{list}"
+    );
+    assert!(
+        lines[2].contains("library/alpine:3.22") && lines[2].ends_with("s ago"),
+        "{list}"
+    );
+
+    let (code, pruned) = said(&["images", "prune"]);
+    assert_eq!(code, Some(0), "{pruned}");
+    assert!(
+        pruned.contains("1 image removed") && pruned.contains("1 is in use"),
+        "{pruned}"
+    );
+    #[cfg(target_os = "linux")]
+    assert!(
+        pruned.contains("removed from moat-vmd") && pruned.contains("free when they have ended"),
+        "{pruned}"
+    );
+    // The VM has lost nothing. This reads files from the image's disk.
+    let (code, log) = said(&["exec", "--", "git", "log", "--format=%s"]);
+    assert_eq!((code, log.trim()), (Some(0), "start"));
+    let (code, stopped) = said(&["stop"]);
+    assert_eq!(code, Some(0), "{stopped}");
+    run.wait().expect("wait");
+
+    let (code, pruned) = said(&["images", "prune"]);
+    assert!(code == Some(0) && pruned.contains("1 image removed"), "{pruned}");
+    assert_eq!(said(&["images"]).1.lines().count(), 1);
+    let left = "find state/images -name '*.ext4'; ls state/images/tmp";
+    assert_eq!(project.sh(left), "", "it is still on the disk");
+}
+
 /// Claude Code goes on when the terminal it was started in is closed.
 #[test]
 #[ignore = "needs more than cargo test: make test-session"]

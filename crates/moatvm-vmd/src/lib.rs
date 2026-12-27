@@ -14,6 +14,7 @@ mod server;
 #[cfg(target_os = "linux")]
 mod wire;
 
+pub use moatvm_vm::Forgotten;
 #[cfg(target_os = "linux")]
 pub use server::{Config, serve};
 

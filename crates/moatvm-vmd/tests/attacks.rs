@@ -8,17 +8,18 @@
 #![cfg(target_os = "linux")]
 
 use std::fs::{self, File};
-use std::io::{self, IoSlice, Read};
+use std::io::{self, IoSlice, Read, Write};
 use std::mem::MaybeUninit;
 use std::net::UdpSocket;
-use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use moatvm_vmd::client::{self, NewVm, Size};
-use moatvm_vmd::{MAX_VMS, SOCKET};
+use moatvm_vmd::{Forgotten, MAX_VMS, SOCKET};
 use rustix::net::{
     AddressFamily, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags, SocketAddrUnix, SocketFlags,
     SocketType, connect, recv, sendmsg, socket_with,
@@ -28,7 +29,7 @@ const SMALL: Size = Size {
     vcpus: 1,
     memory_mib: 128,
 };
-const PREPARE: [u64; 5] = [2, 1, 1, 128, 0];
+const PREPARE: [u64; 5] = [3, 1, 1, 128, 0];
 
 /// Enough for a VM that is never booted.
 fn image() -> File {
@@ -155,7 +156,7 @@ fn noise_does_no_harm() {
         let Ok(socket) = dial() else { continue };
         connections += 1;
         for _ in 0..1 + byte() % 5 {
-            let mut words = [2, byte() as u64 % 7, byte() as u64 % 10, 128, 0];
+            let mut words = [3, byte() as u64 % 8, byte() as u64 % 10, 128, 0];
             words[byte() % 5] ^= if byte() % 4 == 0 { 1 << (byte() % 64) } else { 0 };
             let mut message = bytes(&words);
             message.resize([40, 40, 40, 0, 1, 39, 41, 5000][byte() % 8], 0xff);
@@ -178,7 +179,8 @@ fn a_connection_is_one_vm() {
     let image = image();
     for (what, then) in [
         ("another VM", PREPARE),
-        ("a connection before it runs", [2, 3, 0, 0, 0]),
+        ("a connection before it runs", [3, 3, 0, 0, 0]),
+        ("its copies away", [3, 6, 0, 0, 0]),
         ("another version", [1, 2, 0, 0, 0]),
     ] {
         let socket = dial().expect("connect");
@@ -266,6 +268,89 @@ fn the_sockets_lead_nowhere() {
     // The trap works.
     own.send_to(b"in", (address.as_str(), port)).expect("send");
     trap.recv_from(&mut buf).expect("a packet");
+}
+
+/// Whoever has the files in which the kernel counts can read them and nothing else, and only as long as the VM is there.
+#[test]
+#[ignore = "needs KVM, make dist and make install: make test-vmd"]
+fn the_counters_are_only_for_reading() {
+    let new = vm().expect("a VM");
+    new.usage.read().expect("a VM that has not started");
+    let vm = new.vm.boot().expect("boot");
+    let first = new.usage.read().expect("read");
+    for file in [&new.usage.cpu, &new.usage.memory] {
+        let again = format!("/proc/self/fd/{}", file.as_raw_fd());
+        (&mut &*file).write_all(b"0").expect_err("a file for reading");
+        file.set_permissions(fs::Permissions::from_mode(0o666))
+            .expect_err("it is root's");
+        let error = File::options().write(true).open(again).expect_err("open it once more");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+    // The way from the file to the directory it is in, and to other VMs.
+    let up = rustix::fs::openat(
+        &new.usage.cpu,
+        "..",
+        rustix::fs::OFlags::PATH,
+        rustix::fs::Mode::empty(),
+    );
+    assert_eq!(up.expect_err("not a directory"), rustix::io::Errno::NOTDIR);
+    assert!(new.usage.read().expect("read").cpu >= first.cpu);
+    vm.kill().expect("end the VM");
+    new.usage.read().expect_err("the VM is gone");
+    // The next one has the same name on this machine.
+    let _next = self::vm().expect("a VM");
+    new.usage.read().expect_err("these are not its files");
+}
+
+/// Copies go while VMs start and run, and none of them notices.
+#[test]
+#[ignore = "needs KVM, make dist and make install: make test-vmd"]
+fn copies_go_while_vms_start_and_run() {
+    let forget = || client::forget(Path::new(SOCKET)).expect("forget");
+    forget();
+    assert_eq!(forget(), Forgotten::default());
+    // With something in it, so that the copy takes space.
+    let path = std::env::temp_dir().join(format!("moat-vmd-full-{}", std::process::id()));
+    fs::write(&path, vec![b'x'; 2 << 20]).expect("write");
+    let image = File::open(&path).expect("open");
+    fs::remove_file(&path).expect("remove");
+    let vm = || client::prepare(Path::new(SOCKET), SMALL, 0, &image).expect("a VM");
+
+    let runs = vm().vm.boot().expect("boot");
+    let gone = forget();
+    // The VM still has it.
+    assert_eq!((gone.copies, gone.freed), (1, 0));
+    runs.counters().expect("it does not notice");
+    runs.kill().expect("end the VM");
+    drop(vm());
+    wait_until("VMs without a connection", 10, || vms().is_empty());
+    let gone = forget();
+    assert!(gone.copies == 1 && gone.freed >= 2 << 20, "{gone:?}");
+
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let forgets = s.spawn(|| {
+            let mut copies = 0;
+            while !done.load(Ordering::Relaxed) {
+                copies += forget().copies;
+            }
+            copies
+        });
+        for _ in 0..20 {
+            vm().vm.boot().expect("boot").kill().expect("end the VM");
+        }
+        done.store(true, Ordering::Relaxed);
+        assert!(forgets.join().expect("no panic") > 0);
+    });
+    wait_until("VMs without a connection", 10, || vms().is_empty());
+
+    // Nobody can ask for anything with it, and not for somebody else.
+    for (what, request, files) in [("another user", [3, 6, 1, 0, 0], 0), ("a file", [3, 6, 0, 0, 0], 1)] {
+        let socket = dial().expect("connect");
+        send(&socket, &bytes(&request), &image, files).expect("send");
+        assert_eq!(answer(&socket).expect("an answer").0, 1, "{what}");
+        assert_eq!(answer(&socket), None, "{what}: it goes on");
+    }
 }
 
 /// Neither a VM that is told to end nor one whose user is killed leaves anything, booted or not.

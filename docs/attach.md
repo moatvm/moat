@@ -5,7 +5,7 @@ shows it again, in the same terminal or in another one. Meanwhile the user can l
 the agent.
 
 ```bash
-moat ls                          # the user's sessions, with --all also those that have ended
+moat ls                          # the user's sessions and what they take, with --all also those that have ended
 moat attach [<session>]          # show the agent again
 moat exec [<session>] [-- <cmd>] # run a program next to the agent, or a shell
 moat pull [<session>]            # take over what the agent has committed so far
@@ -83,7 +83,7 @@ version of the protocol and what the connection is for:
 
 | Operation | |
 |---|---|
-| `info` | name, agent, state, age and repository of the session, how many questions are open, and how programs run in its VM |
+| `info` | name, agent, state, age and repository of the session, how many questions are open, how programs run in its VM, and [what the VM takes](housekeeping.md#cpu-and-memory-in-moat-ls) |
 | `attach` | keys, sizes and answers to [questions](ask.md) in one direction, output and the open questions in the other |
 | `dial` | hands over an open connection to `moat-init` in the VM. The other side confirms it with one byte, and until then the session process keeps the connection open, too: macOS closes one that is on its way otherwise |
 | `stop` | ends the agent as SIGTERM does, and says how the session goes on until it is over |

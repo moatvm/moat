@@ -82,9 +82,9 @@ ended 20:31:12 with exit code 0, branch moat/4be1c0
 their logs are:
 
 ```
-SESSION  AGENT   STATE     SINCE  STARTED (UTC)        LOG       REPOSITORY
-4be1c0   claude  attached  1h12m  2026-12-26 20:14:03  12.3 KiB  /home/jane/app
-a07f3e   codex   ended     -      2026-12-25 08:01:02  2.1 MiB   /home/jane/lib
+SESSION  AGENT   STATE     SINCE  CPU   MEMORY          STARTED (UTC)        LOG       REPOSITORY
+4be1c0   claude  attached  1h12m  135%  2.6 of 4.0 GiB  2026-12-26 20:14:03  12.3 KiB  /home/jane/app
+a07f3e   codex   ended     -      -     -               2026-12-25 08:01:02  2.1 MiB   /home/jane/lib
 ```
 
 ### Values from the guest

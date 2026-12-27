@@ -29,7 +29,7 @@ use serde::de::DeserializeOwned;
 use crate::outbox::Outbox;
 use crate::screen::{Screen, clamp};
 use crate::signals::{Goodbye, Signals};
-use crate::wire::{self, AnyOpen, Control, Event, Info, Op, Open, Start, State, VERSION};
+use crate::wire::{self, AnyOpen, Control, Event, Info, Op, Open, Start, State, Usage, VERSION};
 use crate::{Error, Result, state};
 
 /// How long a terminal may take nothing before the agent goes on without it.
@@ -81,6 +81,8 @@ struct Inner {
     connect: Option<Connect>,
     /// The agent's terminal while the agent runs, if it has one.
     terminal: Option<Terminal>,
+    /// What the VM takes, and how much memory it has.
+    usage: Option<Arc<(moatvm_vm::Usage, u64)>>,
     /// What the proxy wants to know from the user, and what to do with the rules that come out of it.
     questions: Option<(Arc<Questions>, Remember)>,
     /// What the user gets to know when the agent does not have the terminal any more.
@@ -206,6 +208,7 @@ impl Server {
                     session: About::default(),
                     connect: None,
                     terminal: None,
+                    usage: None,
                     questions: None,
                     remarks: Vec::new(),
                     size: clamp(size),
@@ -264,6 +267,11 @@ impl Server {
             ..exec.clone()
         };
         inner.connect = Some(connect);
+    }
+
+    /// The VM runs, and this says what it takes of its memory of so many bytes and of the CPUs.
+    pub(crate) fn measure(&self, usage: moatvm_vm::Usage, memory_size: u64) {
+        self.shared.lock().usage = Some(Arc::new((usage, memory_size)));
     }
 
     /// From now on whoever sees the agent is asked these questions.
@@ -600,19 +608,32 @@ impl Shared {
             (Phase::Running, Some(_)) => State::Detached,
             (Phase::Ending | Phase::Over, _) => State::Ending,
         };
+        let questions = inner.questions.as_ref();
+        let questions = questions.map_or(0, |(questions, _)| questions.open().len());
+        let usage = inner.usage.clone();
+        // The kernel may take a while to count, and the agent goes on meanwhile.
+        drop(inner);
+        let usage = usage.and_then(|usage| {
+            let (usage, memory_size) = &*usage;
+            let reading = usage.read().ok()?;
+            Some(Usage {
+                cpu: reading.cpu,
+                at: self.started.elapsed(),
+                memory: reading.memory,
+                memory_size: *memory_size,
+            })
+        });
         Info {
             name,
             agent,
             state,
-            questions: inner
-                .questions
-                .as_ref()
-                .map_or(0, |(questions, _)| questions.open().len()),
+            questions,
             seconds: self.started.elapsed().as_secs(),
             repository,
             base,
             object_format,
             exec,
+            usage,
         }
     }
 

@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
+use crate::Usage;
+
 const ROOT: &str = "/sys/fs/cgroup";
 /// The group all VMs are in.
 const PARENT: &str = "moat";
@@ -56,6 +58,14 @@ impl Cgroup {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()), // a kernel without swap
             other => other,
         }
+    }
+
+    /// The files that say what the group takes.
+    pub fn usage(&self) -> io::Result<Usage> {
+        Ok(Usage {
+            cpu: File::open(self.dir.join("cpu.stat"))?,
+            memory: File::open(self.dir.join("memory.stat"))?,
+        })
     }
 
     /// Waits until no process is left in the group. Returns whether that is so when `timeout` is over; without one it

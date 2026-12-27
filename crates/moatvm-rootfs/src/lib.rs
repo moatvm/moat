@@ -12,6 +12,7 @@ mod archive;
 mod digest;
 mod disk;
 mod error;
+mod images;
 mod layer;
 mod manifest;
 mod pack;
@@ -22,6 +23,7 @@ mod tree;
 
 pub use digest::Digest;
 pub use error::Error;
+pub use images::{Images, Removed, Stored};
 pub use manifest::RunConfig;
 pub use reference::Reference;
 pub use store::{Image, Store, StoreConfig};

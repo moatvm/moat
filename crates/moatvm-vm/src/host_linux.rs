@@ -23,7 +23,7 @@ use crate::error::Context;
 use crate::net::Namespace;
 use crate::slot::{self, Slot};
 use crate::vsock::{self, CONNECT_TIMEOUT};
-use crate::{Error, NewVm, Result};
+use crate::{Error, Forgotten, NewVm, Result};
 use moatvm_net::Counters;
 
 pub use crate::base::Base;
@@ -100,7 +100,14 @@ impl Host {
     }
 
     fn bases(&self) -> PathBuf {
-        self.config.dir.join("bases")
+        bases(&self.config.dir)
+    }
+
+    /// Removes the copies of images that there are for the VMs of `user`, in the directory `dir` of a [`HostConfig`]. VMs
+    /// that run or are just starting keep theirs, and one that somebody makes right now stays. This needs nothing of what
+    /// VMs need. It may have to wait for a moment, and asks `go_on` meanwhile, as [`Host::base`] does.
+    pub fn forget(dir: &Path, user: u32, go_on: &dyn Fn() -> io::Result<()>) -> Result<Forgotten> {
+        base::forget(&bases(dir), user, go_on).context(|| "remove the copies of images".to_owned())
     }
 
     /// The copy of `image`, an ext4 file system with an init process, that the VMs of `user` start from. The first time
@@ -122,6 +129,10 @@ impl Host {
             .cgroup
             .create(&spec.cpu_max(), spec.memory_max())
             .context(|| "create the VM's cgroup".to_owned())?;
+        let usage = resources
+            .cgroup
+            .usage()
+            .context(|| "open what the kernel counts for the VM".to_owned())?;
         network
             .create(resources.slot.uid())
             .context(|| "create the VM's network".to_owned())?;
@@ -140,6 +151,7 @@ impl Host {
             },
             sockets,
             denials,
+            usage,
         })
     }
 
@@ -208,6 +220,10 @@ impl Host {
         readable(&path)?;
         Ok(largest)
     }
+}
+
+fn bases(dir: &Path) -> PathBuf {
+    dir.join("bases")
 }
 
 fn size(path: &Path) -> Result<u64> {

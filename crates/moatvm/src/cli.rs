@@ -9,6 +9,7 @@ use std::io::Write;
 use moatvm_policy::HostName;
 use moatvm_session::NETWORK_PROCESS;
 
+use crate::images;
 use crate::log::{self, LogArgs};
 use crate::run::{self, Program, RunArgs, SESSION_PROCESS, SecretArg};
 use crate::sessions::{self, say};
@@ -36,6 +37,7 @@ Commands:
   stop [SESSION]    End an agent and fetch its work
   log [SESSION]     Show what a session did on the network
   log prune         Remove the logs of old sessions
+  images [prune]    List the converted images, or remove those that no session uses
 
 Options:
   -h, --help        Print this help
@@ -157,6 +159,19 @@ Options:
 /// How old a log is that `moat log prune` removes, in days.
 const OLD: u32 = 30;
 
+const USAGE_IMAGES: &str = "\
+List the images that Moat has converted, or remove those that no session uses.
+
+Usage: moat images [prune]
+
+Commands:
+  prune  Remove them, and on Linux the copies that moat-vmd has made for VMs. The next session that needs an image makes
+         it again, which takes some minutes
+
+Images go by themselves when they were not used for 30 days, and the ones not used for the longest time when there are
+more than 8.
+";
+
 /// What the arguments ask for.
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
@@ -177,6 +192,8 @@ enum Command {
     Log(LogArgs),
     /// How many days old the logs are at least.
     PruneLogs(u32),
+    Images,
+    PruneImages,
 }
 
 /// Arguments that make no sense, and which help explains them.
@@ -210,6 +227,8 @@ where
                 Command::Stop(session) => sessions::stop(session.as_deref()),
                 Command::Log(args) => log::show(&args, out),
                 Command::PruneLogs(days) => log::prune(days),
+                Command::Images => images::list(out),
+                Command::PruneImages => images::prune(),
             };
             return result.unwrap_or_else(|err| {
                 say(&err.to_string());
@@ -235,6 +254,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
         Some(NETWORK_PROCESS) => Ok(Command::NetworkProcess),
         Some("ls") => parse_list(args),
         Some("log") => parse_log(args),
+        Some("images") => parse_images(args),
         Some("attach") => Ok(match parse_session(args, "moat attach", false)? {
             Some((session, _)) => Command::Attach(session),
             None => Command::Help(USAGE_ATTACH),
@@ -321,6 +341,23 @@ fn parse_prune(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misu
         })?;
     }
     Ok(Command::PruneLogs(days))
+}
+
+fn parse_images(args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
+    let mut command = Command::Images;
+    for arg in args {
+        command = match arg.to_str() {
+            Some("-h" | "--help") => return Ok(Command::Help(USAGE_IMAGES)),
+            Some("prune") if command == Command::Images => Command::PruneImages,
+            _ => {
+                return Err(Misuse {
+                    what: format!("unknown argument '{}'", arg.display()),
+                    help: "moat images",
+                });
+            }
+        };
+    }
+    Ok(command)
 }
 
 /// The name of a session and a program for it.
@@ -593,6 +630,10 @@ mod tests {
             ("log prune --older-than 7", Command::PruneLogs(7)),
             ("log prune --older-than=0", Command::PruneLogs(0)),
             ("log prune --help", Command::Help(USAGE_PRUNE)),
+            ("images", Command::Images),
+            ("images prune", Command::PruneImages),
+            ("images -h", Command::Help(USAGE_IMAGES)),
+            ("images prune --help", Command::Help(USAGE_IMAGES)),
         ] {
             assert_eq!(parse(args), Ok(want), "{args:?}");
         }
@@ -608,6 +649,9 @@ mod tests {
             ("log prune --older-than -1", "not a number of days"),
             ("log prune --older-than 7d", "not a number of days"),
             ("exec 3f9a2c sh", "comes after --"),
+            ("images claude", "unknown argument 'claude'"),
+            ("images prune claude", "unknown argument 'claude'"),
+            ("images --all", "unknown argument '--all'"),
         ] {
             let misuse = parse(args).expect_err("misuse");
             assert!(misuse.what.contains(what), "{args:?}: {}", misuse.what);

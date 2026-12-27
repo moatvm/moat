@@ -5,7 +5,7 @@ use std::io::{self, PipeReader};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
-use moatvm_vm::{Counters, Denials, Error, Result, Sockets};
+use moatvm_vm::{Counters, Denials, Error, Forgotten, Result, Sockets, Usage};
 
 /// See the Linux version.
 #[derive(Clone, Copy, Debug)]
@@ -20,6 +20,7 @@ pub struct NewVm {
     pub vm: Prepared,
     pub sockets: Sockets,
     pub denials: Denials,
+    pub usage: Usage,
     pub notice: PipeReader,
 }
 
@@ -31,6 +32,11 @@ pub fn check(_: &Path) -> Result<()> {
 /// Returns an error: there is no `moat-vmd` for this system.
 pub fn prepare(socket: &Path, _: Size, _: u32, _: &File) -> Result<NewVm> {
     Err(check(socket).err().unwrap_or_else(|| Error::Unsupported(String::new())))
+}
+
+/// Returns an error: there is no `moat-vmd` for this system.
+pub fn forget(socket: &Path) -> Result<Forgotten> {
+    check(socket).map(|()| Forgotten::default())
 }
 
 /// See the Linux version.

@@ -104,6 +104,19 @@ fn from_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
+/// Files as the kernel has them for a VM.
+fn counters(state: &Path) -> moatvm_vm::Usage {
+    let file = |name: &str, content: &str| {
+        let path = state.join(name);
+        fs::write(&path, content).expect("write");
+        File::open(path).expect("open")
+    };
+    moatvm_vm::Usage {
+        cpu: file("cpu.stat", "usage_usec 1000000\n"),
+        memory: file("memory.stat", "anon 2000\nfile 1\n"),
+    }
+}
+
 /// What `moat run` does, without a VM and without a repository.
 #[test]
 #[ignore = "not a test, but a process for one"]
@@ -130,6 +143,7 @@ fn session_process() {
     if script == "never ready" {
         thread::sleep(Duration::from_secs(60));
     }
+    server.measure(counters(&state), 4 << 30);
     let guest = Arc::new(guest());
     let exec = Exec {
         args: ["sh", "-c", &script].map(str::to_owned).to_vec(),
@@ -399,7 +413,17 @@ fn programs_run_next_to_the_agent() {
     let command = |script: &str| ["sh", "-c", script].map(str::to_owned).to_vec();
     assert_eq!(session.exec(command("exit 7")).expect("exec").code, 7);
     // The agent has not noticed.
-    assert_eq!(session.info().expect("info").state, State::Attached);
+    let info = session.info().expect("info");
+    assert_eq!(info.state, State::Attached);
+
+    let before = info.usage.expect("the VM runs");
+    assert_eq!((before.memory, before.memory_size), (2000, 4 << 30));
+    fs::write(setup.state.join("cpu.stat"), "usage_usec 1200000\n").expect("write");
+    let after = session.info().expect("info").usage.expect("the VM runs");
+    assert!(after.cpu - before.cpu == Duration::from_millis(200) && after.at > before.at);
+    // The files of a VM that has ended say nothing, and the session still says the rest.
+    fs::write(setup.state.join("memory.stat"), "").expect("write");
+    assert_eq!(session.info().expect("info").usage, None);
     pty.type_in(b"\x11");
     pty.wait_for("leave");
     pty.type_in(b"s");
@@ -434,11 +458,11 @@ fn only_the_user_gets_in_and_nonsense_does_no_harm() {
         frame::write(&mut out, Kind::Request, json.as_bytes()).expect("write");
         out
     };
-    let info = raw(r#"{"version":3,"op":"info"}"#);
+    let info = raw(r#"{"version":4,"op":"info"}"#);
     assert!(ask(&info).contains(r#""state":"attached""#));
-    assert!(ask(&raw(r#"{"version":4,"op":"fly"}"#)).contains("another version"));
+    assert!(ask(&raw(r#"{"version":5,"op":"fly"}"#)).contains("another version"));
     for nonsense in [
-        raw(r#"{"version":3,"op":"fly"}"#),
+        raw(r#"{"version":4,"op":"fly"}"#),
         raw("{"),
         vec![0xff; 100],
         vec![1, 0xff, 0xff, 0xff, 0xff],
@@ -447,7 +471,7 @@ fn only_the_user_gets_in_and_nonsense_does_no_harm() {
         assert_eq!(ask(&nonsense), "");
     }
     // Attached, but then something that is no control message.
-    let attach = raw(r#"{"version":3,"op":"attach","size":{"rows":0,"cols":65535}}"#);
+    let attach = raw(r#"{"version":4,"op":"attach","size":{"rows":0,"cols":65535}}"#);
     let mut stream = UnixStream::connect(&path).expect("connect");
     stream.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
     stream.write_all(&attach).expect("write");
