@@ -37,7 +37,10 @@ install)
 	for file in bin/moat lib/moat/moat-vmd lib/moat/firecracker lib/moat/jailer lib/moat/vmlinux lib/moat/mke2fs; do
 		[ -f "$dist/$file" ] || fail "$dist/$file does not exist: run make dist first, without root"
 	done
-	[ -d "$dist/lib/moat/images" ] || fail "there are no images: run deploy/build-images.sh first, without root"
+	for image in base claude codex; do
+		[ -f "$dist/lib/moat/images/$image/oci-layout" ] ||
+			fail "there is no image $image: run deploy/build-images.sh first, without root"
+	done
 	umask 022
 	lib=$prefix/lib/moat
 	mkdir -p "$prefix/bin" "$lib"

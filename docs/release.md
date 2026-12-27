@@ -21,18 +21,22 @@ version of Moat.
 
 ## Installing a release
 
-Check what you have downloaded first. The key is [`allowed_signers`](../deploy/release/allowed_signers) in this
-repository, and `ssh-keygen` is part of OpenSSH:
+Download it, and check that it is what we have released. The key is
+[`allowed_signers`](../deploy/release/allowed_signers) in this repository, and `ssh-keygen` is part of OpenSSH:
 
 ```bash
 version=0.1.0 system=linux-x86_64          # or macos-aarch64
 url=https://github.com/moatvm/moat/releases/download/v$version
 for file in moat-$version-$system.tar.gz SHA256SUMS SHA256SUMS.sig; do curl -fLO "$url/$file"; done
 curl -fLO https://raw.githubusercontent.com/moatvm/moat/main/deploy/release/allowed_signers
-ssh-keygen -Y verify -f allowed_signers -I releases@moatvm.dev -n moat-release -s SHA256SUMS.sig < SHA256SUMS
-grep "$system" SHA256SUMS | shasum -a 256 -c      # or sha256sum -c
-tar -xzf moat-$version-$system.tar.gz
-cd moat-$version-$system
+ssh-keygen -Y verify -f allowed_signers -I releases@moatvm.dev -n moat-release -s SHA256SUMS.sig < SHA256SUMS &&
+  grep "$system" SHA256SUMS | shasum -a 256 -c      # or sha256sum -c
+```
+
+Only if that says `Good "moat-release" signature` and `OK`, go on:
+
+```bash
+tar -xzf moat-$version-$system.tar.gz && cd moat-$version-$system
 deploy/build-images.sh                      # as you, some minutes
 ```
 
@@ -83,7 +87,8 @@ What cannot be taken back is in **bold**. The rest can be repeated.
 
    ```bash
    git tag -a v0.1.0 -m "Moat 0.1.0" && git push origin v0.1.0
-   gh release create v0.1.0 --draft --verify-tag --title "Moat 0.1.0" --notes-file NOTES.md target/release-files/*
+   gh release create v0.1.0 --draft --verify-tag --title "Moat 0.1.0" --notes-file NOTES.md \
+     target/release-files/moat-0.1.0-* target/release-files/SHA256SUMS*
    ```
 
    Look at the draft, then **publish it**.

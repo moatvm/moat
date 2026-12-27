@@ -38,20 +38,26 @@ export SOURCE_DATE_EPOCH
 "$work/src/deploy/kernel/build.sh" "$artifacts"
 "$work/src/deploy/release/sources.sh" "$artifacts/sources"
 
+# shellcheck source=../versions.env
+. "$root/deploy/versions.env"
+# Only the kernel comes from the cache, because its checksum says what it is. What else is in there may have been built
+# for this machine alone.
+mkdir "$work/artifacts"
+kernel=vmlinux-$KERNEL_VERSION-$KERNEL_BUILD
+[ "$(uname -s)" = Linux ] || kernel=$kernel-aarch64
+cp "$artifacts/$kernel" "$work/artifacts/"
+
 if [ "$(uname -s)" = Darwin ]; then
   # The oldest macOS that docs/vm-macos.md names.
   export MACOSX_DEPLOYMENT_TARGET=26.0
-  make -C "$work/src" parts ARTIFACTS="$artifacts" DIST="$work/dist"
+  # The messages of a panic have the path of the source, which is nobody's business.
+  export RUSTFLAGS="--remap-path-prefix=$HOME=/home --remap-path-prefix=$work=/moat"
+  make -C "$work/src" parts ARTIFACTS="$work/artifacts" DIST="$work/dist"
   "$work/src/deploy/release/bundle.sh" "$work/dist" "$artifacts/sources" "$work/out"
 else
-  # shellcheck source=../versions.env
-  . "$root/deploy/versions.env"
   docker=${DOCKER:-$(command -v docker >/dev/null && echo docker || echo podman)}
-  # The kernel is in its place already, so no container has to be started from inside of this one.
-  mkdir "$work/artifacts"
-  kernel=vmlinux-$KERNEL_VERSION-$KERNEL_BUILD
-  cp "$artifacts/$kernel" "$work/artifacts/"
-  # The source goes in as an archive and the bundle comes out as one, so there are no files of another user here.
+  # The kernel is in its place already, so no container has to be started from inside of this one. The source goes in as
+  # an archive and the bundle comes out as one, so there are no files of another user here.
   # shellcheck disable=SC2086 # DOCKER_RUN_ARGS is a list
   tar -cf - -C "$work" src artifacts -C "$artifacts" sources |
     "$docker" run --rm -i --platform linux/amd64 ${DOCKER_RUN_ARGS:-} -e SOURCE_DATE_EPOCH \

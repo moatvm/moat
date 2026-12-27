@@ -51,17 +51,23 @@ crates() {
   done
   cargo tree --locked -p moatvm-init -e normal --target "$init" --prefix none -f '{p}|{l}'
 }
-registry=$(echo "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/)
 (cd "$root" && crates) | sed 's/ (\*)$//' | sort -u > "$work/crates"
 while IFS='|' read -r package license; do
   # Our own have a path, and lines between the trees are empty.
   case $package in '' | *"($root"*) continue ;; esac
   crate=${package%% *} rest=${package#* v}
-  from=$(cd "$registry" && cd "$crate-${rest%% *}" && pwd)
+  # One directory per registry, and `cargo package` makes one of its own.
+  from=
+  for dir in "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/"$crate-${rest%% *}"; do
+    [ ! -d "$dir" ] || from=$dir
+  done
+  [ -n "$from" ] || { echo "bundle: the source of $crate ${rest%% *} is not there" >&2; exit 1; }
   to=$licenses/crates/$crate-${rest%% *}
   mkdir -p "$to"
   find "$from" -maxdepth 1 -type f \( -iname 'licen[cs]e*' -o -iname 'copying*' -o -iname 'copyright*' -o -iname 'notice*' \
     -o -iname 'unlicense*' \) -exec cp {} "$to/" \;
+  # These crates name the MIT license, but the file is only in their repository, https://github.com/madsmtm/objc2.
+  case $crate in objc2 | objc2-* | block2 | dispatch2) cp "$root/deploy/release/licenses/objc2-MIT.txt" "$to/LICENSE-MIT.txt" ;; esac
   [ -n "$(ls "$to")" ] || { echo "bundle: $crate has no license file" >&2; exit 1; }
   echo "$crate ${rest%% *}: $license" >> "$licenses/crates/LIST"
 done < "$work/crates"
