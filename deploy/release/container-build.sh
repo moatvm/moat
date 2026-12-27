@@ -26,6 +26,8 @@ deploy/release/bundle.sh /moat/dist /moat/sources /moat/out
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
 # What the GPL asks for: the source of the kernel and of mke2fs, and how they were built.
 cp -R deploy /moat/sources/
+# As bundle.sh does it: the files have the permissions that the umask outside of the container gave them.
+chmod -R u=rwX,go=rX /moat/sources
 tar -cf "/moat/out/moat-$version-sources.tar" --sort=name --owner=0 --group=0 --numeric-owner \
   --mtime="@$SOURCE_DATE_EPOCH" --transform "s|^\./|moat-$version-sources/|;s|^\.\$|moat-$version-sources|" -C /moat/sources .
 tar -cf - -C /moat/out . >&3

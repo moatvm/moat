@@ -1,0 +1,138 @@
+# Builds the files of a release and attests where they come from (docs/release.md, "Making one"). Publishes nothing: the
+# maintainer tests the files, signs their checksums and makes the release.
+#
+# The rules of the moatvm organization at the top of ci.yml hold here, too, with one exception (docs/ci.md, "Building
+# releases"): the job that attests may write attestations. No job may write to the repository.
+#
+# No caches: another workflow could have written them.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  # The same files for a test before there is a tag. They are not attested.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: The tag is right
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check that the tag is on main and names the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        run: .github/scripts/check-release-tag.sh "$GITHUB_REF_NAME"
+
+  # The Mac has no Docker to build it with. deploy/versions.env has its checksum, and the build on the Mac compares it.
+  kernel:
+    name: Guest kernel for macOS
+    needs: check
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the kernel
+        run: deploy/kernel/build.sh "$RUNNER_TEMP/kernel"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kernel-aarch64
+          path: ${{ runner.temp }}/kernel/vmlinux-*-aarch64
+          if-no-files-found: error
+          retention-days: 1
+
+  linux:
+    name: Files for Linux
+    needs: check
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: make release
+        run: make release ARTIFACTS="$RUNNER_TEMP/artifacts" RELEASE_FILES="$RUNNER_TEMP/release-files"
+
+      - name: Checksums
+        run: cd "$RUNNER_TEMP/release-files" && sha256sum -- * | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux-x86_64
+          path: ${{ runner.temp }}/release-files/*
+          if-no-files-found: error
+          compression-level: 0
+
+  macos:
+    name: Files for macOS
+    needs: kernel
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kernel-aarch64
+          path: ${{ runner.temp }}/artifacts
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: make release
+        run: make release ARTIFACTS="$RUNNER_TEMP/artifacts" RELEASE_FILES="$RUNNER_TEMP/release-files"
+
+      - name: Checksums
+        run: cd "$RUNNER_TEMP/release-files" && shasum -a 256 -- * | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-macos-aarch64
+          path: ${{ runner.temp }}/release-files/*
+          if-no-files-found: error
+          compression-level: 0
+
+  # Waits for the maintainer: the environment `release` needs an approval and takes only tags v*. Nothing from the build or
+  # the repository runs here, because whatever runs here can sign in the name of this workflow.
+  attest:
+    name: Attest the files
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [linux, macos]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: files
+          merge-multiple: true
+
+      - name: Check that these are the files of the release, and no others
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          printf '%s\n' "moat-$version-linux-x86_64.tar.gz" "moat-$version-macos-aarch64.tar.gz" \
+            "moat-$version-sources.tar" "moat-web-$version-linux-x86_64.tar.gz" \
+            "moat-web-$version-macos-aarch64.tar.gz" | LC_ALL=C sort > expected
+          find files -mindepth 1 -printf '%P\n' | LC_ALL=C sort | diff expected -
+
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: files/*

@@ -37,7 +37,16 @@ ssh-keygen -Y verify -f allowed_signers -I releases@moatvm.dev -n moat-release -
   grep "moat-$version-$system" SHA256SUMS | shasum -a 256 -c      # or sha256sum -c
 ```
 
-Only if that says `Good "moat-release" signature` and `OK`, go on:
+Only if that says `Good "moat-release" signature` and `OK`, go on. If you have the
+[GitHub CLI](https://cli.github.com), you can also check [where the files come from](#what-proves-what), from the
+first version after 0.2.0 on:
+
+```bash
+gh attestation verify moat-$version-$system.tar.gz --repo moatvm/moat \
+  --signer-workflow moatvm/moat/.github/workflows/release.yml --source-ref refs/tags/v$version
+```
+
+Unpack it:
 
 ```bash
 tar -xzf moat-$version-$system.tar.gz && cd moat-$version-$system
@@ -65,6 +74,20 @@ anywhere in the `PATH`. `cargo install moatvm-web` does the same.
 
 `cargo install moatvm` gives you only the program `moat`, without the kernel and everything else a session needs.
 
+### What proves what
+
+| Check | What it proves | What it needs |
+|---|---|---|
+| `SHA256SUMS.sig` | the maintainer has released these files. Somebody who takes over the GitHub account cannot make it, because the [key](#the-key) is not there. But they could replace `allowed_signers`, so this protects only who has that file from before: keep it | `ssh-keygen` |
+| `gh attestation verify` | GitHub Actions has built these files, with the workflow [`release.yml`](../.github/workflows/release.yml), from the commit of the tag | `gh`, signed in |
+| `gh release verify v0.2.0 --repo moatvm/moat` | these are the files that were published under the tag, and nobody has replaced them. Not how they were built | `gh`, signed in |
+
+The second is an [attestation](https://docs.github.com/en/actions/concepts/security/artifact-attestations): the workflow
+signs with an identity that GitHub gives it for a few minutes, so there is no key that could be stolen. The signature
+names the repository, the workflow, the tag and the commit, and is in a public log. **The options matter:** without
+`--signer-workflow` and `--source-ref` the check also accepts what another workflow or another branch of this repository
+has attested. Neither this nor the signature says that the code is good.
+
 ## Making one
 
 What cannot be taken back is in **bold**. The rest can be repeated.
@@ -72,44 +95,74 @@ What cannot be taken back is in **bold**. The rest can be repeated.
 1. **A pull request** sets the version in `Cargo.toml` (once in `[workspace.package]`, once per crate of ours in
    `[workspace.dependencies]`) and the date in [`CHANGELOG.md`](../CHANGELOG.md). `make release-crates` checks what
    crates.io would get.
-2. **Build** on the commit on `main`, on Linux on x86_64 and on a Mac with Apple silicon, each with Docker or Podman:
+2. **Try the build** on `main`, before there is a tag. [`release.yml`](../.github/workflows/release.yml) builds the
+   files on GitHub's machines ([ci.md](ci.md#building-releases)), and does not attest them when it is started by hand:
 
    ```bash
-   make release        # target/release-files/
+   gh workflow run release.yml --repo moatvm/moat --ref main
+   gh run list --repo moatvm/moat --workflow release.yml      # its number
+   gh run download RUN --repo moatvm/moat --pattern 'release-*' --dir target/trial
    ```
 
-   It builds the commit, not the directory, and refuses to run with changes that are not committed. On Linux everything
-   is compiled in a pinned container, so the same commit gives the same bytes on every machine. On macOS it does not.
-3. **Test the files, not a build of your own:** install the bundle on a Linux machine with KVM and unpack it on a Mac,
+   **Test these files, not a build of your own:** install the bundle on a Linux machine with KVM and unpack it on a Mac,
    and run the test suites there with the programs from the bundle ([below](#testing-a-bundle)).
-4. **Sign**, on the maintainer's machine, with the files of both systems in `target/release-files`:
+3. **Tag the same commit.** The workflow starts again, and waits before it attests the files until the maintainer
+   approves it on the page of the run:
+
+   ```bash
+   git tag -a v0.3.0 -m "Moat 0.3.0" && git push origin v0.3.0
+   ```
+
+   A tag is never moved, because what was attested under it stays valid. If something is wrong from here on, the next
+   try is a new version.
+4. **Get the files.** Those for Linux have the same checksums as in step 2. Those for macOS do not, so run the suites
+   with them once more.
+
+   ```bash
+   rm -rf target/release-files
+   for system in linux-x86_64 macos-aarch64; do
+     gh run download RUN --repo moatvm/moat --name release-$system --dir target/release-files
+   done
+   ```
+5. **Sign**, on the maintainer's machine, on the commit of the tag. It signs nothing that the workflow has not attested
+   for this version:
 
    ```bash
    make release-sign   # SHA256SUMS and SHA256SUMS.sig
    ```
-5. **Tag and publish.** For the first release the repository has to become public before this, and our own runner goes
-   away before that: [ci.md](ci.md#when-the-repository-becomes-public). With [immutable
+6. **Publish.** With [immutable
    releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) turned on in
    the settings of the repository, GitHub locks the tag and the files once the release is published. So it is a draft
    until all files are there:
 
    ```bash
-   git tag -a v0.2.0 -m "Moat 0.2.0" && git push origin v0.2.0
-   gh release create v0.2.0 --draft --verify-tag --title "Moat 0.2.0" --notes-file NOTES.md \
-     target/release-files/moat-0.2.0-* target/release-files/moat-web-0.2.0-* target/release-files/SHA256SUMS*
+   gh release create v0.3.0 --draft --verify-tag --title "Moat 0.3.0" --notes-file NOTES.md \
+     target/release-files/moat-0.3.0-* target/release-files/moat-web-0.3.0-* target/release-files/SHA256SUMS*
    ```
 
    Look at the draft, then **publish it**.
-6. **crates.io**, last, because its pages link to the repository:
+7. **crates.io**, last, because its pages link to the repository:
 
    ```bash
    cargo login
-   deploy/release/publish-crates.sh 0.2.0
+   deploy/release/publish-crates.sh 0.3.0
    ```
 
    **A published version is never deleted**, only yanked, and the name stays ours. crates.io takes five new names at
    once and then one every ten minutes, so the first release takes more than an hour. The script waits, and goes on
    where it was when it is started again.
+
+### Building on your own machine
+
+```bash
+make release        # target/release-files/
+```
+
+makes the files for the system it runs on, Linux on x86_64 or macOS on Apple silicon, with Docker or Podman. It builds
+the commit, not the directory, and refuses to run with changes that are not committed.
+
+On Linux everything is compiled in a pinned container, so the same commit gives the same bytes on every machine. Anybody
+can check that way what GitHub has built. On macOS it does not.
 
 ### The image `base`
 
@@ -128,7 +181,7 @@ docker run --rm ghcr.io/moatvm/base:20261227-2 cat /usr/share/doc/moat-base/sour
 ```
 
 The maintainer publishes it, on a machine with Docker and its containerd image store. CI does not: its `GITHUB_TOKEN`
-stays read-only.
+may not write packages.
 
 ```bash
 deploy/images/push-base.sh 20261227-2           # builds it and pushes nothing
@@ -149,7 +202,7 @@ packages that Debian has at that time.
 ### The key
 
 Releases are signed with an SSH key that is used for nothing else and is only on the maintainer's machine, never where
-releases are built. Made once, with a passphrase:
+releases are built, so it is not a secret in GitHub Actions either. Made once, with a passphrase:
 
 ```bash
 mkdir -p ~/.config/moat

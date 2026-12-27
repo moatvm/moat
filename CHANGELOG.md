@@ -3,6 +3,11 @@
 What changes for somebody who uses Moat. The version is that of all crates and programs in this repository; before 1.0 a
 new minor version may break things, and says so here.
 
+## Unreleased
+
+- GitHub Actions builds the files of a release and attests from which commit. `gh attestation verify` checks it
+  ([docs/release.md](docs/release.md#what-proves-what)). The signed checksums stay.
+
 ## 0.2.0 (2026-12-27)
 
 - `moat web` shows the running sessions in a browser on the same machine: the agent's terminal, open questions and the
