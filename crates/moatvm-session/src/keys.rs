@@ -179,6 +179,47 @@ impl Keys {
     }
 }
 
+/// Finds the arrows in what is typed into a menu. They can come in pieces, or several at once.
+#[derive(Debug, Default)]
+pub struct Arrows(Vec<u8>);
+
+impl Arrows {
+    const ALL: [&[u8]; 4] = [b"\x1b[A", b"\x1b[B", b"\x1bOA", b"\x1bOB"];
+
+    /// Returns each arrow on its own, and everything else as it came. The start of an arrow is held back: it can also be
+    /// Esc.
+    pub fn read(&mut self, typed: &[u8]) -> Vec<Vec<u8>> {
+        let mut bytes = std::mem::take(&mut self.0);
+        bytes.extend_from_slice(typed);
+        let mut arrows = Vec::new();
+        let mut rest = bytes.as_slice();
+        while let Some((arrow, after)) = rest.split_at_checked(3)
+            && Self::ALL.contains(&arrow)
+        {
+            arrows.push(arrow.to_vec());
+            rest = after;
+        }
+        match rest {
+            [] => arrows,
+            [0x1b] | [0x1b, b'[' | b'O'] => {
+                self.0 = rest.to_vec();
+                arrows
+            }
+            _ => vec![bytes],
+        }
+    }
+
+    /// Whether something is held back.
+    pub fn waits(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    /// Nothing more has come, so what was held back is no arrow.
+    pub fn flush(&mut self) -> Option<Vec<u8>> {
+        self.waits().then(|| std::mem::take(&mut self.0))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,6 +317,35 @@ mod tests {
             "", "q", "ctrl-", "ctrl-qq", "ctrl-ä", "ctrl-1", "ctrl-m", "ctrl-[", "ctrl-_", "ctrl-^", "alt-q",
         ] {
             assert!(name.parse::<Key>().is_err(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn arrows_come_in_pieces_and_several_at_once() {
+        // What is read, what comes of it, and what is left when nothing follows.
+        type Case = (&'static [&'static str], &'static [&'static str], Option<&'static str>);
+        let cases: [Case; 9] = [
+            (&["\x1b[A"], &["\x1b[A"], None),
+            (&["\x1b", "[A"], &["\x1b[A"], None),
+            (&["\x1b", "O", "B"], &["\x1bOB"], None),
+            (&["\x1b[A\x1b[A\x1b", "[B"], &["\x1b[A", "\x1b[A", "\x1b[B"], None),
+            (&["\x1b"], &[], Some("\x1b")),
+            (&["y"], &["y"], None),
+            // Whatever else comes at once stays together, so that it counts as pasted.
+            (&["\x1b[Ay\r"], &["\x1b[Ay\r"], None),
+            (&["\x1b", "y"], &["\x1by"], None),
+            (&["\x1b[", "C"], &["\x1b[C"], None),
+        ];
+        for (typed, want, left) in cases {
+            let mut arrows = Arrows::default();
+            let keys: Vec<_> = typed.iter().flat_map(|typed| arrows.read(typed.as_bytes())).collect();
+            assert_eq!(
+                keys,
+                want.iter().map(|key| key.as_bytes()).collect::<Vec<_>>(),
+                "{typed:?}"
+            );
+            assert_eq!(arrows.flush().as_deref(), left.map(str::as_bytes), "{typed:?}");
+            assert!(!arrows.waits());
         }
     }
 }

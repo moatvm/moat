@@ -305,6 +305,11 @@ impl Terminal {
         self
     }
 
+    #[allow(dead_code, reason = "not every test sends signals")]
+    pub fn signal(&self, signal: Signal) {
+        kill_process(Pid::from_child(&self.program), signal).expect("kill");
+    }
+
     pub fn type_in(&mut self, keys: &[u8]) {
         self.screen.write_all(keys).expect("type");
     }

@@ -177,7 +177,8 @@ Before the agent has the terminal, `moat run` shows what it does:
 - **Steps** (`✓`, `✗` for the one that has failed) take time, and remarks (`•`) come above the one that runs. What a
   remark says does not depend on its color, and neither does what a question asks.
 - **A question starts at the answer that opens nothing.** A key selects and only Enter confirms. Esc and the end of the
-  input are the answer it starts at, and Ctrl-C ends `moat`.
+  input are the answer it starts at, and Ctrl-C ends `moat`. The word of an answer does the same as its key, also letter by
+  letter. If SIGTERM or SIGINT ends `moat` during a question, the terminal is as before.
 - **What was typed before a question is thrown away, and what was pasted is no answer:** several keys that arrive at once
   go back to where the question started, and so does what follows within 100 ms. The exception is the key or the word of an
   answer together with Enter.

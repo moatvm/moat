@@ -749,6 +749,7 @@ dependencies = [
  "moatvm-rootfs",
  "moatvm-session",
  "moatvm-vmd",
+ "nix",
  "rcgen",
  "rustix",
  "rustls",

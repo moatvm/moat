@@ -16,7 +16,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
 
 use crate::filter::Filter;
-use crate::keys::{Key, Keys};
+use crate::keys::{Arrows, Key, Keys};
 use crate::menu::{self, BACK, Menu};
 use crate::outbox::Outbox;
 use crate::tell::{Style, Teller, plain};
@@ -81,7 +81,7 @@ impl Answered {
 
 /// The user's terminal.
 struct Display {
-    sink: Sink<io::Stdout>,
+    sink: Sink<Box<dyn io::Write + Send>>,
     raw: Option<RawMode>,
     session: String,
     /// The menu is shown instead of the agent.
@@ -110,7 +110,7 @@ pub(crate) fn view(stream: UnixStream, key: Key, mut teller: Teller) -> Result<V
     let view = Arc::new(View {
         outbox: Outbox::start(stream, None).map_err(failed)?,
         display: Mutex::new(Display {
-            sink: Sink::new(io::stdout(), Some(Filter::default())),
+            sink: Sink::new(Box::new(io::stdout()), Some(Filter::default())),
             raw: None,
             session: String::new(),
             menu: false,
@@ -226,6 +226,8 @@ impl View {
 
     fn read_keys(&self) {
         let mut keys = Keys::new(self.key);
+        // In the menu.
+        let mut arrows = Arrows::default();
         let mut buf = [0; 16 << 10];
         while !self.done.load(Ordering::Relaxed) {
             let stdin = io::stdin();
@@ -240,6 +242,11 @@ impl View {
                         keys.flush(&mut out);
                         self.outbox.push_data(&out);
                     }
+                    if let Some(key) = arrows.flush()
+                        && !self.choose(&key)
+                    {
+                        return;
+                    }
                     continue;
                 }
                 // Not through the standard library, which reads ahead.
@@ -251,7 +258,7 @@ impl View {
                 },
             };
             if self.display().menu {
-                if !self.choose(typed) {
+                if !arrows.read(typed).iter().all(|key| self.choose(key)) {
                     return;
                 }
                 continue;
@@ -509,6 +516,58 @@ impl Drop for Signals {
         drop(self.stop.take());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use moatvm_proxy::About;
+
+    use super::*;
+
+    fn question(request: u64) -> Question {
+        Question {
+            id: 1,
+            request: Some(request),
+            method: "GET".to_owned(),
+            url: "https://docs.rs/serde/".to_owned(),
+            hidden: 0,
+            length: None,
+            about: About::Destination {
+                host: "docs.rs".to_owned(),
+                encrypted: true,
+                sends: false,
+                rule: None,
+            },
+        }
+    }
+
+    /// The agent changes its request while the user has a yes selected, and waits until an answer counts again.
+    #[test]
+    fn a_selected_answer_is_not_for_another_request() {
+        for (key, stays) in [(b'y', false), (b'o', false), (b'p', false), (b'n', true), (b'x', true)] {
+            let long_ago = Instant::now().checked_sub(READING * 2).expect("a time");
+            let mut display = Display {
+                sink: Sink::new(Box::new(io::sink()), None),
+                raw: None,
+                session: "3f9a2c".to_owned(),
+                menu: true,
+                stale: false,
+                questions: vec![question(1)],
+                answered: Answered::default(),
+                takes_yes: true,
+                keys: Vec::new(),
+                selected: key,
+                since: long_ago,
+                first_since: long_ago,
+                rung: 0,
+            };
+            display.ask(vec![question(1)], Key::default());
+            assert_eq!(display.selected, key, "nothing has changed");
+            display.ask(vec![question(2)], Key::default());
+            assert_eq!(display.selected, if stays { key } else { BACK }, "{}", key as char);
+            assert!(display.answer(Answer::Once).is_none(), "too soon");
         }
     }
 }

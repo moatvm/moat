@@ -14,6 +14,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use common::Terminal;
+use rustix::process::Signal;
 use rustix::termios::tcgetattr;
 
 const OPEN: &str = "[network]\nmode = \"allow\"\n";
@@ -184,7 +185,9 @@ fn a_key_selects_and_enter_confirms() {
     // Up once is the way without the file, which agrees to nothing. So the next one asks again.
     let said = ends_with(&["\x1b[A", "\r"]);
     assert!(said.contains(WENT_ON), "{said}");
-    let said = ends_with(&["\x1b[A", "\x1b[A", "\r"]);
+    let said = ends_with(&["w", "i", "t", "h", "o", "u", "t", "\r"]);
+    assert!(said.contains(WENT_ON), "{said}");
+    let said = ends_with(&["\x1b[A\x1b[A", "\r"]);
     assert!(said.contains(WENT_ON), "{said}");
     assert!(!cloned.at_a_terminal(None).contains(QUESTION));
 }
@@ -205,6 +208,23 @@ fn ctrl_c_ends_the_question() {
     assert!(stopped, "{ended}: {:?}", user.text());
     assert!(!said(&user).contains(WENT_ON), "{:?}", user.text());
     assert_eq!(tcgetattr(&user.screen).expect("the modes").local_modes, before);
+}
+
+/// The shell that has started `moat` goes on with this terminal.
+#[test]
+fn a_signal_gives_the_terminal_back() {
+    let cloned = Cloned::new("signal");
+    cloned.policy(OPEN);
+    for signal in [Signal::TERM, Signal::INT] {
+        let mut user = Terminal::new(24, 80, cloned.moat(&[])).beside_sessions();
+        let before = tcgetattr(&user.screen).expect("the modes").local_modes;
+        user.wait_for("Enter confirms");
+        assert_ne!(tcgetattr(&user.screen).expect("the modes").local_modes, before);
+        user.signal(signal);
+        let ended = user.finish(LIMIT);
+        assert_eq!(ended.signal(), Some(signal.as_raw()), "{ended}: {:?}", user.text());
+        assert_eq!(tcgetattr(&user.screen).expect("the modes").local_modes, before);
+    }
 }
 
 /// Keys that were meant for the shell, or that somebody was made to type ahead.
