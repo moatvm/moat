@@ -22,7 +22,8 @@ rights of the user ([vm-macos.md](vm-macos.md)). It refuses to run with `sudo`.
 
 ## A session from start to end
 
-1. **Before anything runs:** the repository, the policy and the credentials are checked.
+1. **Before anything runs:** the repository, the policy and the credentials are checked, and the user is asked about a
+   policy [that they have not agreed to](policy.md#whose-policy-it-is).
 2. **The image** becomes a file system ([rootfs.md](rootfs.md)), once per image.
 3. **The network:** `moat-vmd` makes the VM's disk, namespace and firewall, and the first time also
    [its copy of the image](vm.md#disks). On macOS the session process makes [all of that](vm-macos.md). Then the resolver and the proxy start on its sockets.
@@ -81,9 +82,10 @@ Git runs with a fresh environment, without the credentials that `moat` may have 
 
 ## Policy and credentials
 
-The policy is `moat.toml` in the user's checkout, read before the VM starts ([policy.md](policy.md#whose-policy-it-is)).
-`--policy` adds presets to it; rules in the file still come first, so a `deny` there stays one. The preset the agent
-needs for its own API is always added. Without a file, that preset is all there is.
+The policy is `moat.toml` in the user's checkout, read before the VM starts. If it is new or has changed, `moat run`
+[shows what it opens and asks](policy.md#whose-policy-it-is); without a terminal that needs `--trust-policy` or an
+earlier yes. `--policy` adds presets to it; rules in the file still come first, so a `deny` there stays one. The preset
+the agent needs for its own API is always added. Without a file, that preset is all there is.
 
 | | API key | Subscription |
 |---|---|---|
@@ -169,6 +171,7 @@ with SIGTERM.
 | `work/<session>/` | the result of a running session on its way, gone with it |
 | `sessions/<session>.jsonl` | its [log](log.md), until [`moat log prune`](log.md#moat-log-prune) removes it. It takes at most 1 GiB; then nothing gets through any more |
 | `sessions/<session>.txt` | what Moat said during the session |
+| `policies/` | which policies the user [has agreed to](policy.md#whose-policy-it-is), a file for each repository |
 | `run/<session>` | the [socket](attach.md#the-socket) of a running session |
 
 All of it belongs to the user, and nobody else can look into it. `XDG_STATE_HOME` moves it on Linux, as usual. There the
@@ -191,6 +194,7 @@ makes [an image of their own](agents.md#images); the presets `go` and `cargo` ar
 | Test | Needs | Command |
 |---|---|---|
 | Arguments, policy, environment, terminal filter, clean-up | nothing | `make test` |
+| The [question about the policy](policy.md#how-it-is-tested) | Git | `make test` |
 | The workspace, against the real `moat-init` server without a VM: the way in and out, and bundles an attacker made | Git, Linux | `make test` |
 | Whole sessions against npm, GitHub, and the Anthropic and OpenAI APIs, as a user without root | the internet, Docker or Podman, on Linux also [`moat-vmd`](vmd.md#installing-it) and KVM | `make test-session` |
 | Attacks on whole sessions, as root in the VM ([red-team.md](red-team.md)) | the same without the internet, on Linux also root for the networks around it | `make test-red-team` |

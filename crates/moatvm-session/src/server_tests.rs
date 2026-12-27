@@ -170,7 +170,7 @@ fn proxy(server: &Arc<Server>, runtime: &tokio::runtime::Runtime, state: &Path) 
     let log = Arc::new(Log::new(io::sink(), u64::MAX));
     let questions = Arc::new(Questions::new(Arc::clone(&log)));
     let root = state.to_owned();
-    let remember = move |rule: &_| workspace::add_rule(&root, rule, "From a test");
+    let remember = move |rule: &_| workspace::add_rule(&root, rule, "From a test").map(drop);
     server.ask(Arc::clone(&questions), Arc::new(remember));
     runtime.spawn(crate::session::show_questions(
         Arc::clone(&questions),

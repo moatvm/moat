@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::{EXIT_MOAT, EXIT_OK};
 use crate::sessions::key;
+use crate::trust;
 
 /// What `moat run` runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +66,8 @@ pub struct RunArgs {
     pub secrets: Vec<SecretArg>,
     pub image: Option<String>,
     pub subscription: bool,
+    /// Whether to use `moat.toml` without asking the user.
+    pub trust_policy: bool,
     /// For the program.
     pub args: Vec<String>,
 }
@@ -77,6 +80,8 @@ pub const SESSION_PROCESS: &str = "session-process";
 struct Request {
     args: RunArgs,
     values: Values,
+    /// The text of `moat.toml` that the user has agreed to.
+    policy: Option<String>,
 }
 
 /// The credentials. They are not in the environment and not among the arguments of the session process, where other
@@ -110,9 +115,11 @@ pub fn run(args: RunArgs) -> Result<u8, Error> {
         return Err(Error::Invalid("microVMs run only on Linux and macOS".to_owned()));
     }
     // Behind sudo this also gives up root, which nothing here needs.
-    User::current()?;
+    let user = User::current()?;
     hide_credentials()?;
     let values = Values::from_env(&args)?;
+    // Before there is a session, so that nothing of the file counts before the user has seen it.
+    let policy = trust::policy_file(&repository(user.clone())?, &state(&user)?, args.trust_policy)?;
     if moatvm_session::interactive() {
         // The session gets a process of its own, so that it can go on without this terminal.
         let key = key()?;
@@ -125,10 +132,10 @@ pub fn run(args: RunArgs) -> Result<u8, Error> {
         for secret in &args.secrets {
             command.env_remove(&secret.name);
         }
-        return client::start(command, key, Request { args, values }).map(Viewed::code);
+        return client::start(command, key, Request { args, values, policy }).map(Viewed::code);
     }
     let server = Arc::new(Server::foreground());
-    let code = finish(&server, session(args, values, &server));
+    let code = finish(&server, session(args, values, policy, &server));
     Ok(code)
 }
 
@@ -140,9 +147,9 @@ fn hide_credentials() -> Result<(), Error> {
 /// The process a session runs in. Its standard input is the connection to `moat run`.
 pub fn session_process() -> Result<u8, Error> {
     hide_credentials()?;
-    let (server, Request { args, values }) = Server::background()?;
+    let (server, Request { args, values, policy }) = Server::background()?;
     let server = Arc::new(server);
-    Ok(finish(&server, session(args, values, &server)))
+    Ok(finish(&server, session(args, values, policy, &server)))
 }
 
 /// The process that is the network of a VM on macOS.
@@ -162,14 +169,19 @@ fn finish(server: &Server, result: Result<u8, Error>) -> u8 {
     code
 }
 
-fn session(args: RunArgs, values: Values, server: &Arc<Server>) -> Result<u8, Error> {
+/// The repository that this directory is in.
+fn repository(user: User) -> Result<Repository, Error> {
+    let dir = std::env::current_dir().map_err(|e| Error::Invalid(format!("the current directory: {e}")))?;
+    Repository::open(&dir, user)
+}
+
+/// `file` is the text of `moat.toml`. It is not read again.
+fn session(args: RunArgs, values: Values, file: Option<String>, server: &Arc<Server>) -> Result<u8, Error> {
     let say = |text: &str| server.say(text);
     let user = User::current()?;
     let machine = machine(&user)?;
-    let dir = std::env::current_dir().map_err(|e| Error::Invalid(format!("the current directory: {e}")))?;
-    let repository = Repository::open(&dir, user)?;
+    let repository = repository(user)?;
 
-    let file = repository.policy_file()?;
     let presets = presets(&args.presets)?;
     let hosts = allowed(&args.allowed)?;
     let access = match args.program.provider() {

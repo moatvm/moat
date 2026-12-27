@@ -18,6 +18,7 @@ use crate::{Error, Result, workspace};
 /// | `run/<name>` | the socket of a running session |
 /// | `sessions/<name>.jsonl` | its log |
 /// | `sessions/<name>.txt` | what it said to the user |
+/// | `policies/` | which policies the user has agreed to ([`crate::agreed`]) |
 pub(crate) struct SessionDir {
     /// The session's name.
     pub name: String,
@@ -28,10 +29,13 @@ pub(crate) struct SessionDir {
     _lock: File,
 }
 
+/// Where the user's answers about policies are, below the state directory.
+const POLICIES: &str = "policies";
+
 /// Makes the directories below `state` that every session uses. This comes before anything else makes some there.
 pub(crate) fn prepare(state: &Path) -> Result<()> {
     let images = state.join("images");
-    let dirs = [state.join("work"), sockets(state), logs(state)];
+    let dirs = [state.join("work"), sockets(state), logs(state), state.join(POLICIES)];
     let failed = |dir: &Path, e| Error::io(&format!("create {}", dir.display()), e);
     let make = |dir: &Path| DirBuilder::new().recursive(true).mode(0o700).create(dir);
     make(state).map_err(|e| failed(state, e))?;
@@ -59,6 +63,17 @@ pub(crate) fn images(state: &Path) -> Result<PathBuf> {
         fs::set_permissions(&dir, Permissions::from_mode(0o700))
             .map_err(|e| Error::io(&format!("keep others out of {}", dir.display()), e))?;
         check(&dir)?;
+    }
+    Ok(dir)
+}
+
+/// Where the user's answers about policies are, if there are any yet. It fails if others could have put some there.
+pub(crate) fn policies(state: &Path) -> Result<PathBuf> {
+    let dir = state.join(POLICIES);
+    for dir in [state, &dir] {
+        if dir.exists() {
+            check(dir)?;
+        }
     }
     Ok(dir)
 }

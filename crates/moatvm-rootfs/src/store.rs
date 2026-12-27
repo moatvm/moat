@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::disk;
 use crate::error::Context;
-use crate::images::{self, INFO, Images, ROOTFS};
+use crate::images::{self, INFO, Images, Lock, ROOTFS};
 use crate::layer::{self, Bounded};
 use crate::manifest::{self, MAX_CONFIG, RunConfig};
 use crate::source::{self, Source};
@@ -70,7 +70,7 @@ pub struct Image {
     /// The file system. It is shared and read-only: what a VM writes has to go elsewhere.
     path: PathBuf,
     /// A shared lock on the image.
-    _held: File,
+    _held: Lock,
 }
 
 /// What the store remembers about an image.
@@ -82,7 +82,7 @@ struct Info {
 }
 
 impl Image {
-    fn new(Info { digest, config, size }: Info, path: PathBuf, held: File) -> Self {
+    fn new(Info { digest, config, size }: Info, path: PathBuf, held: Lock) -> Self {
         Self {
             digest,
             config,
@@ -207,7 +207,7 @@ impl Store {
             pack::write(&tree, &layers, out)
         })?;
         let image = Info { digest, config, size };
-        let write = || -> io::Result<File> {
+        let write = || -> io::Result<Lock> {
             let mut permissions = fs::metadata(&rootfs)?.permissions();
             permissions.set_readonly(true);
             fs::set_permissions(&rootfs, permissions)?;

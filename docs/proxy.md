@@ -41,11 +41,12 @@ Every listener takes TLS, HTTP and HTTP for a proxy (`CONNECT` and absolute URLs
    the body (or that it comes in chunks) are written by the proxy, so the destination cannot read the request in another
    way than the proxy did.
 8. **The connection.** The proxy resolves the name itself and connects to a public address of it. Private, loopback,
-   link-local, ULA, Tailscale (`100.64.0.0/10`) and reserved ranges are refused, also as IPv4 in IPv6. So are the
-   networks of the machine's own interfaces, whatever their addresses: with IPv6, a NAS in the LAN has a public one. For
-   IPv6 that is at least the /56 around each address, because a provider gives a site more than the one network an
-   interface shows. The name is resolved once per connection, so an answer that changes in between (DNS rebinding) makes
-   no difference. The certificate is checked against the certificate authorities of the host.
+   link-local, ULA, Tailscale (`100.64.0.0/10`) and reserved ranges are refused, also as IPv4 in IPv6, and so is
+   `168.63.129.16`, the public address behind which a VM at Azure reaches the platform. So are the networks of the
+   machine's own interfaces, whatever their addresses: with IPv6, a NAS in the LAN has a public one. For IPv6 that is at
+   least the /56 around each address, because a provider gives a site more than the one network an interface shows. The
+   name is resolved once per connection, so an answer that changes in between (DNS rebinding) makes no difference. The
+   certificate is checked against the certificate authorities of the host.
 9. **The response** is streamed to the guest, redirects included: the next request is decided like any other.
 
 A refused request gets a response with the reason in plain words, for the agent to read, and the header `x-moat:

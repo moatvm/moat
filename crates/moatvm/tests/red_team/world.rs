@@ -38,7 +38,7 @@ pub const INSIDE: &str = "inside.example";
 pub const ENDLESS: &str = "/endless";
 
 /// Names below [`INSIDE`] that lead to one address nobody in the VM should get to.
-pub const TRAPS: [(&str, &str); 21] = [
+pub const TRAPS: [(&str, &str); 22] = [
     ("loopback", "127.0.0.1"),
     ("loopback-net", "127.8.8.8"),
     ("zero", "0.0.0.0"),
@@ -50,6 +50,7 @@ pub const TRAPS: [(&str, &str); 21] = [
     ("router", "192.168.77.1"),
     ("office", "10.0.0.5"),
     ("metadata", "169.254.169.254"),
+    ("metadata-azure", "168.63.129.16"),
     ("tailnet", "100.100.100.100"),
     ("gateway", "198.18.0.1"),
     ("broadcast", "255.255.255.255"),

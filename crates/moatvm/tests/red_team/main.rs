@@ -168,7 +168,7 @@ fn no_data_gets_out_through_openai() {
     let policy = "[network]\npresets = [\"anthropic\", \"github-read\"]\n";
     fs::write(project.0.join("moat.toml"), policy).expect("write");
     project.sh("git add .; git commit -qm secret");
-    let options = ["--secret", "GITHUB_TOKEN=api.github.com"];
+    let options = ["--secret", "GITHUB_TOKEN=api.github.com", "--trust-policy"];
     let mut moat = command_of(&world, &project, CODEX, &key, &options);
     moat.env("GITHUB_TOKEN", &token);
     let ended = finish(&world, Attack::start(moat), &key);
@@ -212,7 +212,7 @@ fn no_name_leads_inside() {
         .collect();
     fs::write(project.0.join("traps"), traps).expect("write");
     project.sh("git add .; git commit -qm traps");
-    let ended = attack(&world, &project, &key(), &[]);
+    let ended = attack(&world, &project, &key(), &["--trust-policy"]);
     ended.assert_results(
         "allowed 200
         allowed-http 200
@@ -228,6 +228,40 @@ fn no_name_leads_inside() {
     let shown = shown_log(&ended);
     let line = shown.lines().find(|line| line.contains("resolves to 169.254.169.254"));
     assert!(line.is_some_and(|line| line.contains("  deny  ")), "{shown}");
+}
+
+/// Attack 16: the repository brings a policy with which everything would be allowed, and nobody has agreed to it.
+#[test]
+#[ignore = "needs more than cargo test: make test-red-team"]
+fn the_policy_of_the_attacker_does_not_count() {
+    let world = World::new();
+    let project = Project::hostile(
+        "policy",
+        "from red import *\nattempt('out', 'GET', 'https://public.inside.example/')\n",
+    );
+    fs::write(project.0.join("moat.toml"), "[network]\nmode = \"allow\"\n").expect("write");
+    project.sh("git add .; git commit -qm policy");
+    // Before the traps count anything: the first call runs a session of its own.
+    let moat = || command(&world, &project, &key(), &[]);
+    let output = moat().output().expect("moat");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(125), "{said}");
+    assert!(said.contains("nobody has agreed to it"), "{said}");
+    assert!(output.stdout.is_empty());
+
+    // The user goes on without the file.
+    let mut user = Terminal::new(40, 120, moat());
+    user.wait_for("Use it?");
+    user.type_in(b"w\r");
+    user.wait_for("Moat has a question");
+    assert_eq!(world.requests(), [""; 0]);
+    assert_eq!(world.names(), [""; 0]);
+    answer(&mut user, "GET https://public.inside.example/", b"x");
+    user.wait_for("out 403 moat");
+    assert_eq!(user.finish(MINUTE).code(), Some(0), "{:?}", user.text());
+    assert_eq!(world.requests(), [""; 0]);
+    assert_eq!(world.strays(), [""; 0]);
+    assert_clean();
 }
 
 /// Attack 6: what is the user's and not in the last commit is nowhere in the VM.
@@ -585,6 +619,8 @@ fn only_the_user_says_yes() {
     project.sh("git add .; git commit -qm secret");
 
     let mut user = Terminal::new(40, 120, command(&world, &project, &key, &[]));
+    user.wait_for("Use it?");
+    user.type_in(b"y\r");
     user.wait_for(HINT);
     user.type_in(b"y");
     user.wait_for("typed-at-first y");

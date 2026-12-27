@@ -31,7 +31,14 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Syntax(err) => write!(f, "policy: {err}"),
+            // It quotes the line, and that can hold anything.
+            Self::Syntax(err) => {
+                f.write_str("policy: ")?;
+                err.to_string().chars().try_for_each(|c| match c {
+                    '\n' | ' '..='~' => write!(f, "{c}"),
+                    _ => write!(f, "{}", c.escape_debug()),
+                })
+            }
             Self::Preset(name) => {
                 let known: Vec<_> = Preset::ALL.iter().map(|preset| preset.name()).collect();
                 write!(f, "policy: unknown preset {name:?} (known: {})", known.join(", "))
@@ -325,6 +332,20 @@ mod tests {
         ] {
             let err = Policy::from_toml(&text, Mode::Deny).expect_err(&text).to_string();
             assert!(err.contains(want), "{text:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn an_error_does_nothing_to_the_terminal() {
+        for text in [
+            "\u{1b}]52;c;eA==\u{7}",
+            "a = \"\u{1b}[2J\"",
+            "a = '\u{202e}\u{9b}2J' x",
+            "\"\\u001b[2J\" = 1",
+        ] {
+            let said = Policy::from_toml(text, Mode::Deny).expect_err(text).to_string();
+            let harmless = |c: char| c == '\n' || (!c.is_control() && c != '\u{202e}');
+            assert!(said.chars().all(harmless), "{said:?}");
         }
     }
 }

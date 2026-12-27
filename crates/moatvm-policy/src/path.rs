@@ -1,6 +1,11 @@
 //! Path patterns of rules.
 
+use std::fmt::{self, Write};
+
 use crate::RequestPath;
+
+/// How much of a long pattern is shown, of its start and of its end.
+const SHOWN: (usize, usize) = (150, 50);
 
 /// What the `path` of a rule matches: a literal path in which `*` stands for one segment, optionally ending in `/**`
 /// for everything below.
@@ -64,6 +69,36 @@ impl PathPattern {
             self.segments.is_empty() || actual.next().is_some()
         } else {
             actual.next().is_none()
+        }
+    }
+}
+
+impl fmt::Display for PathPattern {
+    /// For people: everything but visible ASCII is percent-encoded, as in a URL, and a long pattern is cut in the
+    /// middle: the end says whether it is about everything below.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut text = String::new();
+        for segment in &self.segments {
+            text.push('/');
+            match segment {
+                Segment::Any => text.push('*'),
+                Segment::Literal(literal) => {
+                    for byte in literal.bytes() {
+                        if byte.is_ascii_graphic() {
+                            text.push(char::from(byte));
+                        } else {
+                            write!(text, "%{byte:02X}")?;
+                        }
+                    }
+                }
+            }
+        }
+        if self.below {
+            text.push_str("/**");
+        }
+        match (text.get(..SHOWN.0), text.get(text.len().saturating_sub(SHOWN.1)..)) {
+            (Some(start), Some(end)) if text.len() > SHOWN.0 + SHOWN.1 => write!(f, "{start}...{end}"),
+            _ => f.write_str(&text),
         }
     }
 }

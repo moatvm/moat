@@ -62,6 +62,8 @@ Options:
       --secret <NAME=HOST[:HEADER]>
                           Give the program a placeholder for the variable NAME. The proxy puts in the value, only for
                           HOST, and only in HEADER or where APIs expect a key. Allows nothing. Can be repeated
+      --trust-policy      Use moat.toml without asking, for scripts and CI. Whoever can change the file decides then
+                          what the agent may reach
       --subscription      Sign in to Claude or ChatGPT inside the VM instead of using an API key
       --image <IMAGE>     Use another image: a name in a registry, or a directory such as ./my-image
   -h, --help              Print this help
@@ -73,6 +75,9 @@ Environment:
                      ~/Library/Application Support/moat
   MOAT_LIB_DIR       The images and what makes a disk of them, default ../lib/moat next to the program
   MOAT_KEY           The key that opens Moat's menu, such as ctrl-], or none; default ctrl-q
+
+A moat.toml in the repository can open more than you want. Moat shows what it opens and asks before it uses a new or
+changed one.
 
 On a terminal the session goes on if you leave it (Ctrl-Q, then d) or close the window: moat attach shows it again.
 
@@ -424,6 +429,7 @@ fn parse_run(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misuse
             "--secret" => run.secrets.push(secret(&take()?).map_err(misuse)?),
             "--image" => run.image = Some(take()?),
             "--subscription" => run.subscription = true,
+            "--trust-policy" => run.trust_policy = true,
             _ if name.starts_with('-') => return Err(misuse(format!("unknown option '{name}'"))),
             _ if program.is_none() => {
                 program = Some(match name {
@@ -551,13 +557,14 @@ mod tests {
             ],
             image: Some("oci:/a=b".to_owned()),
             subscription: true,
+            trust_policy: true,
             args: strings(&["-p", "--image=x", "--"]),
         };
         for args in [
             "run --policy npm,github-read --allow a.example.com --allow *.example.net --secret A_KEY=a.example.com \
-             --secret B=b.example.net:X-Key --image oci:/a=b --subscription codex -- -p --image=x --",
+             --secret B=b.example.net:X-Key --image oci:/a=b --subscription --trust-policy codex -- -p --image=x --",
             "run codex --policy=npm --policy=github-read --allow=a.example.com --allow=*.example.net \
-             --secret=A_KEY=A.example.com --secret=B=b.example.net:X-Key --image=oci:/a=b --subscription -- -p --image=x --",
+             --secret=A_KEY=A.example.com --secret=B=b.example.net:X-Key --image=oci:/a=b --subscription --trust-policy -- -p --image=x --",
         ] {
             let args: Vec<_> = args.split_whitespace().collect();
             assert_eq!(parse(&args), Ok(Command::Run(want.clone())), "{args:?}");

@@ -6,6 +6,7 @@
 //! is in `docs/run.md`.
 
 pub mod agent;
+pub mod agreed;
 pub mod client;
 mod filter;
 mod keys;

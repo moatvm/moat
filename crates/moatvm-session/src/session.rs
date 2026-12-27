@@ -31,7 +31,7 @@ use crate::state::{self, SessionDir};
 use crate::timezone::{self, TimeZone};
 use crate::vm::{MEMORY_MIB, NewVm, Source, Vm};
 use crate::workspace::{self, GUEST_DIR, Imported, Repository};
-use crate::{Error, Result, terminal, user};
+use crate::{Error, Result, agreed, terminal, user};
 
 /// The log takes this much. After that the session lets nothing through any more.
 const MAX_LOG: u64 = 1 << 30;
@@ -226,8 +226,14 @@ impl Session {
             .has_terminal()
             .then(|| Arc::new(Questions::new(Arc::clone(&log))));
         if let Some(questions) = &questions {
-            let (root, comment) = (repository.root().to_owned(), format!("Allowed in session {}", dir.name));
-            let remember = move |rule: &_| workspace::add_rule(&root, rule, &comment);
+            let (repository, state) = (repository.clone(), machine.state.clone());
+            let comment = format!("Allowed in session {}", dir.name);
+            let remember = move |rule: &_| {
+                let (before, after) = workspace::add_rule(repository.root(), rule, &comment)?;
+                // If this fails, the rule is there all the same, and the next session asks about it.
+                let _ = agreed::carry_over(&repository, &state, &before, &after);
+                Ok(())
+            };
             server.ask(Arc::clone(questions), Arc::new(remember));
             runtime.spawn(show_questions(Arc::clone(questions), Arc::clone(server)));
         }
