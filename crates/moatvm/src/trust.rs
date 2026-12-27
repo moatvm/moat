@@ -30,8 +30,7 @@ pub fn policy_file(repository: &Repository, state: &Path, trusted: bool) -> Resu
     let last = agreements.last();
     let shown = describe(&policy, last.as_ref());
     let what = if last.is_some() { "has changed" } else { "is new" };
-    // The question goes to standard error, and the answer comes from standard input.
-    if !(moatvm_session::interactive() && io::stderr().is_terminal()) {
+    if !can_ask() {
         return Err(Error::Invalid(format!(
             "moat.toml in this repository {what}, and nobody has agreed to it:\n{shown}\n\
              Start moat run at a terminal once and say yes, or use --trust-policy if nobody else can change the file"
@@ -44,15 +43,7 @@ pub fn policy_file(repository: &Repository, state: &Path, trusted: bool) -> Resu
     if let Some(note) = scrolled(&shown, rows.into(), cols.into()) {
         say(&note);
     }
-    let unread = |e| Error::Invalid(format!("read the answer: {e}"));
-    // What was typed before the question is no answer to it, also while the list was shown.
-    tcdrain(io::stderr())
-        .and_then(|()| tcflush(io::stdin(), QueueSelector::IFlush))
-        .map_err(|e| unread(e.into()))?;
-    say("Use it? y yes, w go on without the file, Enter stop");
-    let mut line = String::new();
-    io::stdin().read_line(&mut line).map_err(unread)?;
-    match Answer::parse(&line) {
+    match Answer::parse(&ask("Use it? y yes, w go on without the file, Enter stop")?) {
         Answer::Yes => {
             agreements.add(&text)?;
             Ok(Some(text))
@@ -62,6 +53,29 @@ pub fn policy_file(repository: &Repository, state: &Path, trusted: bool) -> Resu
             "stopped: moat.toml is not agreed to, and nothing was started".to_owned(),
         )),
     }
+}
+
+/// Whether there is somebody to ask. The question goes to standard error, and the answer comes from standard input.
+pub fn can_ask() -> bool {
+    moatvm_session::interactive() && io::stderr().is_terminal()
+}
+
+/// Asks the user something, and returns the line they have typed. It is empty if the input has ended.
+pub fn ask(question: &str) -> Result<String, Error> {
+    let unread = |e| Error::Invalid(format!("read the answer: {e}"));
+    // What was typed before the question is no answer to it, also while something was shown that leads to it.
+    tcdrain(io::stderr())
+        .and_then(|()| tcflush(io::stdin(), QueueSelector::IFlush))
+        .map_err(|e| unread(e.into()))?;
+    say(question);
+    let mut line = String::new();
+    io::stdin().read_line(&mut line).map_err(unread)?;
+    Ok(line)
+}
+
+/// Whether this line is a clear yes.
+pub fn is_yes(line: &str) -> bool {
+    Answer::parse(line) == Answer::Yes
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -8,6 +8,7 @@ mod images;
 mod log;
 mod run;
 mod sessions;
+mod sign_ins;
 mod table;
 mod trust;
 mod web;

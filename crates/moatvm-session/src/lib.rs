@@ -23,6 +23,7 @@ mod screen;
 mod server;
 mod session;
 pub mod setup;
+pub mod sign_ins;
 mod signals;
 mod state;
 mod terminal;

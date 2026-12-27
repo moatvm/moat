@@ -35,6 +35,8 @@ pub struct NewVm {
     /// Nothing is ever written to it. When it closes, `moat-vmd` has to end or has ended: the session has about a minute
     /// to fetch what it needs from the VM.
     pub notice: PipeReader,
+    /// Whether the VM has the disk that was asked for. Another VM can have it.
+    pub kept: bool,
 }
 
 /// Checks that `moat-vmd` listens at `socket` and that this user may connect. The error says what to do about it.
@@ -58,7 +60,9 @@ pub fn check(socket: &Path) -> Result<()> {
 
 /// Asks for everything a VM needs, without starting it. It boots from a copy of `image`, and `session` is a number for
 /// its host name, below 2^24.
-pub fn prepare(socket: &Path, size: Size, session: u32, image: &File) -> Result<NewVm> {
+///
+/// `kept` is the number of a disk, not 0, that VMs of this user pass on to each other. In the guest it is `/dev/vdc`.
+pub fn prepare(socket: &Path, size: Size, session: u32, image: &File, kept: Option<u64>) -> Result<NewVm> {
     check(socket)?;
     let context = |source| Error::Io {
         what: "moat-vmd".to_owned(),
@@ -70,8 +74,9 @@ pub fn prepare(socket: &Path, size: Size, session: u32, image: &File) -> Result<
         vcpus: size.vcpus.into(),
         memory_mib: size.memory_mib.into(),
         session: session.into(),
+        kept: kept.unwrap_or(0),
     };
-    let (_, files) = connection.ask(request, &[image.as_fd()]).map_err(context)?;
+    let ([kept, _], files) = connection.ask(request, &[image.as_fd()]).map_err(context)?;
     let Ok([http, https, proxy, dns_udp, dns_tcp, denials, cpu, memory, notice]) = <[OwnedFd; 9]>::try_from(files)
     else {
         return Err(context(io::ErrorKind::InvalidData.into()));
@@ -91,6 +96,7 @@ pub fn prepare(socket: &Path, size: Size, session: u32, image: &File) -> Result<
             memory: memory.into(),
         },
         notice: PipeReader::from(notice),
+        kept: kept != 0,
     })
 }
 
@@ -104,6 +110,18 @@ pub fn forget(socket: &Path) -> Result<Forgotten> {
     let connection = Connection(Mutex::new(dial(socket).map_err(context)?));
     let ([copies, freed], _) = connection.ask(Request::Forget, &[]).map_err(context)?;
     Ok(Forgotten { copies, freed })
+}
+
+/// Removes all disks that VMs of this user pass on to each other, and returns how many there were.
+pub fn forget_kept(socket: &Path) -> Result<u64> {
+    check(socket)?;
+    let context = |source| Error::Io {
+        what: "moat-vmd".to_owned(),
+        source,
+    };
+    let connection = Connection(Mutex::new(dial(socket).map_err(context)?));
+    let ([removed, _], _) = connection.ask(Request::ForgetKept, &[]).map_err(context)?;
+    Ok(removed)
 }
 
 fn dial(socket: &Path) -> io::Result<OwnedFd> {

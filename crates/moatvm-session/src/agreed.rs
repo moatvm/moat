@@ -4,21 +4,15 @@
 //! What it opens counts only once the user has said yes to it: to this policy, in this repository. The answers are in
 //! Moat's own directory, where nothing in a VM gets to. `docs/policy.md` says why.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use moatvm_policy::{Mode, Policy};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::{Error, Repository, Result, state};
 
 /// How many policies of a repository are remembered, for those who go back and forth between branches.
 const MAX_AGREED: usize = 16;
-/// More than so many of the largest files need.
-const MAX_FILE: u64 = 16 << 20;
 
 /// The policies the user has agreed to in one repository.
 pub struct Agreements {
@@ -46,12 +40,9 @@ impl Agreements {
     /// repository have the same.
     pub fn of(repository: &Repository, state: &Path) -> Result<Self> {
         let git = repository.common_dir()?;
-        let name: String = Sha256::digest(git.as_os_str().as_encoded_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        let file = state::policies(state)?.join(format!("{name}.json"));
-        let mut content = read(&file).map_err(|e| Error::io(&file.display().to_string(), e))?;
+        let file = state::policies(state)?.join(format!("{}.json", state::name_for(&git)));
+        // An answer that cannot be read is none, so the user is asked again.
+        let mut content: Content = state::read(&file).map_err(|e| Error::io(&file.display().to_string(), e))?;
         content.repository = git.display().to_string();
         Ok(Self {
             state: state.to_owned(),
@@ -82,7 +73,7 @@ impl Agreements {
         agreed.push(text.to_owned());
         agreed.drain(..agreed.len().saturating_sub(MAX_AGREED));
         state::prepare(&self.state)?;
-        write(&self.file, &self.content)
+        state::write(&self.file, &self.content)
             .map_err(|e| Error::io(&format!("remember the policy in {}", self.file.display()), e))
     }
 }
@@ -97,32 +88,9 @@ pub(crate) fn carry_over(repository: &Repository, state: &Path, before: &str, af
     Ok(())
 }
 
-/// A file that is broken has no answers in it, so the user is asked again.
-fn read(file: &Path) -> io::Result<Content> {
-    let mut text = Vec::new();
-    match File::open(file) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Content::default()),
-        file => file?.take(MAX_FILE).read_to_end(&mut text)?,
-    };
-    Ok(serde_json::from_slice(&text).unwrap_or_default())
-}
-
-/// Another session can read the file at any time, so it is replaced as a whole.
-fn write(file: &Path, content: &Content) -> io::Result<()> {
-    let new = file.with_extension(format!("{}.new", std::process::id()));
-    let _ = fs::remove_file(&new);
-    let mut out = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
-    let written = out
-        .write_all(&serde_json::to_vec(content)?)
-        .and_then(|()| fs::rename(&new, file));
-    if written.is_err() {
-        let _ = fs::remove_file(&new);
-    }
-    written
-}
-
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
 

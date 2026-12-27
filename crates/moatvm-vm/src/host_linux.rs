@@ -20,6 +20,7 @@ use crate::command;
 use crate::config::{self, HostConfig, VmSpec};
 use crate::disk;
 use crate::error::Context;
+use crate::kept::{self, Kept};
 use crate::net::Namespace;
 use crate::slot::{self, Slot};
 use crate::vsock::{self, CONNECT_TIMEOUT};
@@ -29,6 +30,8 @@ use moatvm_net::Counters;
 pub use crate::base::Base;
 pub use crate::net::Denials;
 
+/// The directory with the disks that VMs pass on, below that of the [`HostConfig`].
+const KEPT: &str = "kept";
 /// How much of the console is kept.
 const CONSOLE: usize = 64 << 10;
 /// How long the end of a VM waits for its watchdog.
@@ -85,6 +88,9 @@ impl Host {
         if let Err(e) = base::remove_old(&host.bases()).context(|| "remove old copies of images".to_owned()) {
             host.problems.push(e);
         }
+        if let Err(e) = remove_old_kept(&host.config.dir).context(|| "remove old sign-ins".to_owned()) {
+            host.problems.push(e);
+        }
         Ok(host)
     }
 
@@ -101,6 +107,17 @@ impl Host {
 
     fn bases(&self) -> PathBuf {
         bases(&self.config.dir)
+    }
+
+    /// The small disk with this number that VMs of `user` pass on to each other, or nothing if one that runs has it.
+    pub fn kept(&self, user: u32, number: u64) -> Result<Option<Kept>> {
+        let dir = kept_of(&self.config.dir, user);
+        kept::take(&dir, number).context(|| "open the disk for the sign-in".to_owned())
+    }
+
+    /// Removes all of those disks of `user`, in the directory `dir` of a [`HostConfig`], and returns how many there were.
+    pub fn forget_kept(dir: &Path, user: u32) -> Result<u64> {
+        kept::forget(&kept_of(dir, user)).context(|| "remove the sign-ins".to_owned())
     }
 
     /// Removes the copies of images that there are for the VMs of `user`, in the directory `dir` of a [`HostConfig`]. VMs
@@ -219,6 +236,19 @@ impl Host {
             .context(|| format!("write {}", path.display()))?;
         readable(&path)?;
         Ok(largest)
+    }
+}
+
+/// Where the disks are that VMs of `user` pass on to each other.
+fn kept_of(dir: &Path, user: u32) -> PathBuf {
+    dir.join(KEPT).join(user.to_string())
+}
+
+/// Removes those that no VM had for a long time, for all users.
+fn remove_old_kept(dir: &Path) -> io::Result<()> {
+    match fs::read_dir(dir.join(KEPT)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        users => users?.try_for_each(|user| kept::remove_old(&user?.path())),
     }
 }
 

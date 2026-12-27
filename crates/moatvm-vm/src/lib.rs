@@ -15,6 +15,8 @@ mod denial;
 mod disk;
 mod error;
 mod firewall;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod kept;
 mod usage;
 mod vsock;
 
@@ -47,6 +49,8 @@ pub use host::Base;
 #[cfg(target_os = "macos")]
 pub use host::Sockets;
 pub use host::{Denials, Host, Prepared, Vm};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use kept::Kept;
 pub use moatvm_log::PacketReason as Reason;
 pub use moatvm_net::{Counters, Denial};
 pub use usage::{Reading, Usage};

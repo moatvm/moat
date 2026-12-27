@@ -27,11 +27,12 @@ use crate::agent::Agent;
 use crate::pulse::{self, Pulse};
 use crate::server::{About, Server};
 use crate::setup::{self, Install, Origin, Script, Step};
+use crate::sign_ins::{self, SignIn};
 use crate::signals::Signals;
 use crate::state::{self, SessionDir};
 use crate::terminal::Streams;
 use crate::timezone::{self, TimeZone};
-use crate::vm::{MEMORY_MIB, NewVm, Source, Vm};
+use crate::vm::{Kept, MEMORY_MIB, NewVm, Source, Vm};
 use crate::workspace::{self, GUEST_DIR, Imported, Repository};
 use crate::{Error, Result, agreed, terminal, user};
 
@@ -112,6 +113,8 @@ pub struct Spec {
     pub repository: Repository,
     /// What runs in the VM before the agent, in this order.
     pub scripts: Vec<Script>,
+    /// Where the agent finds that the user has signed in, and leaves it for the next session.
+    pub sign_in: Option<SignIn>,
 }
 
 /// How a session went.
@@ -150,6 +153,7 @@ pub struct Session {
     server: Door,
     guest: Arc<Guest<Dialer>>,
     vm: Arc<Vm>,
+    _kept: Option<Kept>,
     denials: DenialLog,
     signals: Signals,
     runtime: Runtime,
@@ -162,6 +166,10 @@ pub struct Session {
     exec: Exec,
     /// What has to happen before it can run.
     setup: Vec<Step>,
+    /// The sign-in, if the VM has the disk with it.
+    sign_in: Option<SignIn>,
+    /// Whether the agent has got it. Otherwise what is on the disk stays as it is.
+    handed_over: bool,
     exit: Option<Exit>,
 }
 
@@ -175,6 +183,7 @@ impl Session {
             mut policy,
             repository,
             scripts,
+            sign_in,
         } = spec;
         // Before anything that takes time.
         state::prepare(&machine.state)?;
@@ -244,9 +253,21 @@ impl Session {
             denials,
             usage,
             notice,
-        } = source.prepare(dir.number(), &image.open()?, &|files| {
-            signals.also_remove(files.to_owned());
-        })?;
+            kept,
+        } = source.prepare(
+            dir.number(),
+            &image.open()?,
+            sign_in.as_ref().map(SignIn::number),
+            &|files| signals.also_remove(files.to_owned()),
+        )?;
+        if sign_in.is_some() {
+            server.say(if kept.is_some() {
+                "the sign-in is kept for this repository. moat sign-ins forget removes it"
+            } else {
+                "another session has the sign-in that is kept for this repository. This one needs its own, and that is \
+                 not kept"
+            });
+        }
         // Everything the guest can reach is there before the guest is.
         let policy = Arc::new(policy);
         // Somebody can only be asked where Moat has a menu.
@@ -294,8 +315,11 @@ impl Session {
                 tty: None,
             },
             setup,
+            sign_in: sign_in.filter(|_| kept.is_some()),
+            handed_over: false,
             guest,
             vm,
+            _kept: kept,
             denials,
             signals,
             runtime,
@@ -425,6 +449,13 @@ impl Session {
     /// streams of this process.
     pub fn run(&mut self) -> Result<Exit> {
         let server = &self.server.0;
+        // Not before: the scripts of the setup have no use for it.
+        if let Some(sign_in) = &self.sign_in {
+            match sign_ins::hand_over(sign_in, &self.guest, &self.exec) {
+                Ok(()) => self.handed_over = true,
+                Err(e) => server.say(&format!("the sign-in from before is not there: {e}")),
+            }
+        }
         let exit = if server.has_terminal() {
             server.run_agent(&self.guest, &self.exec, &self.signals)?
         } else {
@@ -447,6 +478,7 @@ impl Session {
             pulse,
             guest,
             vm,
+            _kept,
             denials,
             runtime,
             // After the runtime, so that it is dropped before it: it has timers there.
@@ -458,6 +490,8 @@ impl Session {
             repository,
             exec,
             setup: _,
+            sign_in,
+            handed_over,
             exit,
         } = self;
         signals.unwatch();
@@ -475,13 +509,18 @@ impl Session {
         let _ = workspace::stop(&guest);
         let collected = repository.collect(&guest, &exec, &mut file);
         drop(file);
+        let mut left_behind = Vec::new();
+        if let Some(sign_in) = sign_in.filter(|_| handed_over)
+            && let Err(e) = sign_ins::take_back(&sign_in, &guest, &exec)
+        {
+            left_behind.push(format!("the sign-in is not kept: {e}"));
+        }
 
         // The guest is not needed any more, so it is gone before anybody looks at what it sent.
         let (counters, ended) = end_vm(guest, vm, denials);
 
-        let mut left_behind = Vec::new();
         let imported = collected.and_then(|collected| {
-            left_behind = collected.left_behind;
+            left_behind.extend(collected.left_behind);
             if !collected.any {
                 return Ok(None);
             }

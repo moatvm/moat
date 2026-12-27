@@ -22,6 +22,7 @@ pub struct NewVm {
     pub denials: Denials,
     pub usage: Usage,
     pub notice: PipeReader,
+    pub kept: bool,
 }
 
 /// Returns an error: there is no `moat-vmd` for this system.
@@ -30,13 +31,18 @@ pub fn check(_: &Path) -> Result<()> {
 }
 
 /// Returns an error: there is no `moat-vmd` for this system.
-pub fn prepare(socket: &Path, _: Size, _: u32, _: &File) -> Result<NewVm> {
+pub fn prepare(socket: &Path, _: Size, _: u32, _: &File, _: Option<u64>) -> Result<NewVm> {
     Err(check(socket).err().unwrap_or_else(|| Error::Unsupported(String::new())))
 }
 
 /// Returns an error: there is no `moat-vmd` for this system.
 pub fn forget(socket: &Path) -> Result<Forgotten> {
     check(socket).map(|()| Forgotten::default())
+}
+
+/// Returns an error: there is no `moat-vmd` for this system.
+pub fn forget_kept(socket: &Path) -> Result<u64> {
+    check(socket).map(|()| 0)
 }
 
 /// See the Linux version.

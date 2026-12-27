@@ -13,7 +13,7 @@ use crate::images;
 use crate::log::{self, LogArgs};
 use crate::run::{self, Program, RunArgs, SESSION_PROCESS, SecretArg};
 use crate::sessions::{self, say};
-use crate::web;
+use crate::{sign_ins, web};
 
 /// The command succeeded.
 pub const EXIT_OK: u8 = 0;
@@ -39,6 +39,7 @@ Commands:
   log [SESSION]     Show what a session did on the network
   log prune         Remove the logs of old sessions
   images [prune]    List the converted images, or remove those that no session uses
+  sign-ins [forget] List the repositories for which a sign-in is kept, or forget them all
   web               Show the sessions in a browser. Optional: needs moat-web, which comes by itself
 
 Options:
@@ -66,7 +67,8 @@ Options:
                           HOST, and only in HEADER or where APIs expect a key. Allows nothing. Can be repeated
       --trust-policy      Use moat.toml without asking, for scripts and CI. Whoever can change the file decides then
                           what the agent may reach
-      --subscription      Sign in to Claude or ChatGPT inside the VM instead of using an API key
+      --subscription      Sign in to Claude or ChatGPT inside the VM instead of using an API key. At a terminal Moat
+                          asks whether to keep the sign-in for the next sessions of this repository
       --image <IMAGE>     Use another image than Moat's own: a name in a registry, or a directory such as ./my-image
       --setup <FILE>      Run a script of yours in the VM before the agent starts, after the one in moat.toml
       --setup-user <USER>
@@ -185,6 +187,20 @@ Images go by themselves when they were not used for 30 days, and the ones not us
 more than 8.
 ";
 
+const USAGE_SIGN_INS: &str = "\
+List the repositories for which a sign-in to a subscription is kept, or forget them all.
+
+Usage: moat sign-ins [forget]
+
+Commands:
+  forget  Remove all of them. Whoever has used them signs in again. A session that runs stays signed in until it ends
+
+At a terminal, moat run --subscription asks whether to keep the sign-in. It is then on a small disk of its own, which goes
+into the VMs of this repository and which Moat does not read. One that no session has used for 30 days goes by itself.
+
+Forgetting does not sign you out at Anthropic or OpenAI. If something may have stolen a sign-in, end it there as well.
+";
+
 /// What the arguments ask for.
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
@@ -207,6 +223,8 @@ enum Command {
     PruneLogs(u32),
     Images,
     PruneImages,
+    SignIns,
+    ForgetSignIns,
     /// The arguments are for `moat-web`.
     Web(Vec<OsString>),
 }
@@ -244,6 +262,8 @@ where
                 Command::PruneLogs(days) => log::prune(days),
                 Command::Images => images::list(out),
                 Command::PruneImages => images::prune(),
+                Command::SignIns => sign_ins::list(out),
+                Command::ForgetSignIns => sign_ins::forget(),
                 Command::Web(args) => web::run(args),
             };
             return result.unwrap_or_else(|err| {
@@ -270,7 +290,14 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
         Some(NETWORK_PROCESS) => Ok(Command::NetworkProcess),
         Some("ls") => parse_list(args),
         Some("log") => parse_log(args),
-        Some("images") => parse_images(args),
+        Some("images") => {
+            let more = ("prune", Command::PruneImages);
+            parse_list_or(args, "moat images", USAGE_IMAGES, Command::Images, more)
+        }
+        Some("sign-ins") => {
+            let more = ("forget", Command::ForgetSignIns);
+            parse_list_or(args, "moat sign-ins", USAGE_SIGN_INS, Command::SignIns, more)
+        }
         Some("web") => Ok(Command::Web(args.collect())),
         Some("attach") => Ok(match parse_session(args, "moat attach", false)? {
             Some((session, _)) => Command::Attach(session),
@@ -360,16 +387,24 @@ fn parse_prune(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misu
     Ok(Command::PruneLogs(days))
 }
 
-fn parse_images(args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
-    let mut command = Command::Images;
+/// The arguments of a command that shows a list, or with one word does something with it.
+fn parse_list_or(
+    args: impl Iterator<Item = OsString>,
+    help: &'static str,
+    usage: &'static str,
+    list: Command,
+    (word, other): (&str, Command),
+) -> Result<Command, Misuse> {
+    let mut other = Some(other);
+    let mut command = list;
     for arg in args {
         command = match arg.to_str() {
-            Some("-h" | "--help") => return Ok(Command::Help(USAGE_IMAGES)),
-            Some("prune") if command == Command::Images => Command::PruneImages,
+            Some("-h" | "--help") => return Ok(Command::Help(usage)),
+            Some(arg) if arg == word && other.is_some() => other.take().unwrap_or(command),
             _ => {
                 return Err(Misuse {
                     what: format!("unknown argument '{}'", arg.display()),
-                    help: "moat images",
+                    help,
                 });
             }
         };
@@ -673,6 +708,9 @@ mod tests {
             ("images", Command::Images),
             ("images prune", Command::PruneImages),
             ("images -h", Command::Help(USAGE_IMAGES)),
+            ("sign-ins", Command::SignIns),
+            ("sign-ins forget", Command::ForgetSignIns),
+            ("sign-ins forget -h", Command::Help(USAGE_SIGN_INS)),
             ("web", Command::Web(Vec::new())),
             ("web --help", Command::Web(vec!["--help".into()])),
             ("images prune --help", Command::Help(USAGE_IMAGES)),
@@ -694,6 +732,8 @@ mod tests {
             ("images claude", "unknown argument 'claude'"),
             ("images prune claude", "unknown argument 'claude'"),
             ("images --all", "unknown argument '--all'"),
+            ("images prune prune", "unknown argument 'prune'"),
+            ("sign-ins claude", "unknown argument 'claude'"),
         ] {
             let misuse = parse(args).expect_err("misuse");
             assert!(misuse.what.contains(what), "{args:?}: {}", misuse.what);

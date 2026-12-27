@@ -1,4 +1,4 @@
-//! `moat run` asks before it uses the `moat.toml` of a repository. These sessions end before there is a VM, because there
+//! `moat run` asks before it uses the `moat.toml` of a repository, and before it keeps a sign-in. These sessions end before there is a VM, because there
 //! are no parts to make one of. So `make test` runs them.
 
 #![allow(clippy::expect_used, clippy::panic, reason = "a test fails by panicking")]
@@ -40,10 +40,13 @@ impl Cloned {
     }
 
     fn moat(&self, options: &[&str]) -> Command {
+        self.command(&[&["run", "shell"], options].concat())
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_moat"));
         command
-            .args(["run", "shell"])
-            .args(options)
+            .args(args)
             .current_dir(self.0.join("repository"))
             .env("MOAT_STATE_DIR", self.0.join("state"))
             .env("MOAT_LIB_DIR", self.0.join("no-parts"));
@@ -58,9 +61,15 @@ impl Cloned {
 
     /// Runs it at a terminal and types `answer` after the question, if there is one.
     fn at_a_terminal(&self, answer: Option<&str>) -> String {
-        let mut user = Terminal::new(24, 80, self.moat(&[])).beside_sessions();
-        if let Some(answer) = answer {
-            user.wait_for(QUESTION);
+        let answer = answer.map(|answer| (QUESTION, answer));
+        Self::answered(self.moat(&[]), answer.as_slice())
+    }
+
+    /// Runs a command at a terminal, and types what comes after each question.
+    fn answered(command: Command, answers: &[(&str, &str)]) -> String {
+        let mut user = Terminal::new(24, 80, command).beside_sessions();
+        for (question, answer) in answers {
+            user.wait_for(question);
             user.type_in(answer.as_bytes());
         }
         assert_eq!(user.finish(LIMIT).code(), Some(125), "{:?}", user.text());
@@ -144,4 +153,54 @@ fn a_large_policy_is_passed_on() {
     cloned.policy(&format!("{OPEN}{}", line.repeat(270)));
     let said = cloned.at_a_terminal(None);
     assert!(said.contains("at most 256 KiB"), "{said}");
+}
+
+#[test]
+fn only_the_user_says_that_a_sign_in_is_kept() {
+    const KEEP: &str = "Keep the sign-in";
+    let cloned = Cloned::new("sign-in");
+    let run = ["run", "claude", "--subscription"];
+    let codex = ["run", "codex", "--subscription"];
+    let kept = || {
+        let output = cloned.command(&["sign-ins"]).output().expect("moat");
+        assert!(output.status.success(), "{output:?}");
+        let lines = String::from_utf8(output.stdout).expect("UTF-8");
+        lines.lines().skip(1).map(str::to_owned).collect::<Vec<_>>()
+    };
+    let in_a_script = |args: &[&str]| {
+        let output = cloned.command(args).stdin(Stdio::null()).output().expect("moat");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+
+    // Whoever wants a subscription, nobody is asked in a script, and that is no yes.
+    let said = in_a_script(&run);
+    assert!(said.contains(WENT_ON) && !said.contains(KEEP), "{said}");
+    for no in ["\r", "n\r", "\u{4}"] {
+        let said = Cloned::answered(cloned.command(&run), &[(KEEP, no)]);
+        assert!(said.contains(WENT_ON), "{no:?}: {said}");
+    }
+    assert_eq!(kept(), [""; 0]);
+
+    // The yes to the file is none to this.
+    cloned.policy("[network]\npresets = [\"anthropic:subscription\"]\n");
+    let said = Cloned::answered(cloned.command(&["run", "claude"]), &[(QUESTION, "y\r"), (KEEP, "\r")]);
+    assert!(said.contains(WENT_ON), "{said}");
+    assert_eq!(kept(), [""; 0]);
+
+    let said = Cloned::answered(cloned.command(&run), &[(KEEP, "y\r")]);
+    assert!(said.contains(WENT_ON), "{said}");
+    let lines = kept();
+    assert!(lines.len() == 1 && lines[0].ends_with("  Anthropic"), "{lines:?}");
+    // Asked once, and only for this provider.
+    assert!(!Cloned::answered(cloned.command(&run), &[]).contains(KEEP));
+    Cloned::answered(cloned.command(&codex), &[(KEEP, "\r")]);
+    assert_eq!(kept(), lines);
+    // With an API key nobody signs in.
+    let mut with_a_key = cloned.command(&["run", "claude", "--policy", "anthropic"]);
+    with_a_key.env("ANTHROPIC_API_KEY", "sk-ant-api03-none");
+    assert!(!Cloned::answered(with_a_key, &[]).contains(KEEP));
+
+    in_a_script(&["sign-ins", "forget"]);
+    assert_eq!(kept(), [""; 0]);
+    Cloned::answered(cloned.command(&run), &[(KEEP, "\r")]);
 }
