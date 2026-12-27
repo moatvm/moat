@@ -5,6 +5,7 @@ shows it again, in the same terminal or in another one. Meanwhile the user can l
 the agent.
 
 ```bash
+moat run -d --name fix-login claude -- "Fix the failing login test"   # start without looking at it
 moat ls                          # the user's sessions and what they take, with --all also those that have ended
 moat attach [<session>]          # show the agent again
 moat exec [<session>] [-- <cmd>] # run a program next to the agent, or a shell
@@ -12,7 +13,7 @@ moat pull [<session>]            # take over what the agent has committed so far
 moat stop [<session>]            # end the agent and take over its work
 ```
 
-Without a name, a command means the only session there is.
+Without a session, a command means the only one there is. [Names](#names) says what can stand there.
 
 While the agent has the terminal, one key belongs to Moat: **Ctrl-Q**. It opens a small menu:
 
@@ -55,6 +56,65 @@ As long as the VM starts there is nothing to come back to: if the window closes 
 
 There is no process that has to run all the time ([`moat-vmd`](vmd.md) runs only as long as a VM). When the session ends, so does its process.
 
+## Starting without looking
+
+```
+$ session=$(moat run -d claude -- "Fix the failing login test")
+$ echo $session
+4be1c0
+```
+
+`moat run --detach`, or `-d`, starts a session that nobody sees yet. It returns as soon as the session can be left: the
+VM runs, and the [setup](setup.md) or the agent starts. Until then it shows the steps as always, and Ctrl-C ends the
+start. If something fails before, it says so and exits with 125, and no session is left.
+
+- **The session is on standard output,** as its six digits, and everything else on standard error.
+- **It needs no terminal,** so it works from a script and over SSH. The agent has one of its own all the same, with 80 ×
+  24 and `TERM=xterm-256color` if there is none to take that from. Standard input is not passed on.
+- **Nothing is agreed to silently.** Questions before the start, about a [policy](policy.md#whose-policy-it-is) or
+  [keeping a sign-in](sign-ins.md), are asked at a terminal only. Without one, and that includes `$(moat run -d …)`,
+  a policy needs `--trust-policy` or an earlier yes, and macOS is not made to ask for its keychain.
+- **[Questions of the policy](ask.md) stay possible,** because somebody can attach. `moat ls` shows them. While nobody
+  answers, a request waits as after leaving by hand, and is then refused.
+- **An agent that asks waits.** Moat does not add `--dangerously-skip-permissions` here either, so an agent that wants a
+  permission or a sign-in does nothing until somebody attaches.
+- **What the agent prints is lost at the end,** also with `claude -p`. Only commits come back ([below](#the-end)).
+
+A CI job wants the session in the foreground, as it is without a terminal: many runners kill what a job leaves behind.
+
+In the protocol, the first message to the session process says that nobody will look, and whether there is a person at a
+terminal. The session process then tells `moat run` that the agent has started, without giving it the terminal.
+
+## Names
+
+```
+SESSION  NAME       AGENT   STATE                 SINCE  CPU   MEMORY          REPOSITORY
+4be1c0   fix-login  claude  detached, 1 question  12m    135%  2.6 of 4.0 GiB  /home/jane/app
+a07f3e   -          codex   attached              8m     0%    0.9 of 4.0 GiB  /home/jane/lib
+```
+
+Every session has six hexadecimal digits. Files, sockets, the host name in the VM and `moat-vmd` use those. With
+`moat run --name fix-login` it gets a name on top, for people. `moat ls` has the column only if a session has one.
+
+- **What is allowed:** lowercase letters, digits and `-`, starting with a letter, not ending with `-`, at most 40
+  characters. Not `prune`, which is a command of `moat log`, and not what could be the digits of a session, such as
+  `facade`. So a name is safe in a branch, a path and a terminal. It is checked again wherever it is read from a file.
+- **Only one running session has a name.** A second one is refused before there is a VM. The name is in
+  `work/<session>/label`, written under the lock with which sessions start, and gone with the session. So two that start
+  at the same moment cannot both have it, and one that was killed does not keep it.
+- **It comes from the command line only,** never from `moat.toml` or the guest.
+- **The branch is `moat/fix-login-4be1c0`.** The digits make sure that it is never that of an older session. **The agent
+  sees the name there,** and so may its provider.
+
+`attach`, `exec`, `pull`, `stop` and `log` find a session by, in this order:
+
+1. its digits, its name, or its branch;
+2. the start of its digits or its name.
+
+Each time those that run come before those that have ended. So `moat stop fix-login` does not end a running
+`fix-login-2` because `fix-login` has ended. If several fit, Moat lists them. The name of a session that has ended is
+in its [log](log.md#the-events).
+
 ## The screen
 
 A terminal only knows what was printed to it, so somebody has to remember the screen for the next one. The session
@@ -86,7 +146,7 @@ version of the protocol and what the connection is for:
 
 | Operation | |
 |---|---|
-| `info` | name, agent, state, age and repository of the session, how many questions are open, how programs run in its VM, and [what the VM takes](housekeeping.md#cpu-and-memory-in-moat-ls) |
+| `info` | digits, name (`label`), agent, state, age and repository of the session, how many questions are open, how programs run in its VM, and [what the VM takes](housekeeping.md#cpu-and-memory-in-moat-ls) |
 | `attach` | keys, sizes and answers to [questions](ask.md) in one direction, output and the open questions in the other |
 | `dial` | hands over an open connection to `moat-init` in the VM. The other side confirms it with one byte, and until then the session process keeps the connection open, too: macOS closes one that is on its way otherwise |
 | `stop` | ends the agent as SIGTERM does, and says how the session goes on until it is over |
@@ -113,7 +173,7 @@ is.
 the VM, and Moat says that there is something. The way back is the one at the [end of a session](run.md#workspace), with
 the same quarantine and the same checks.
 
-The commits go to `moat/<session>`. The end of the session moves that branch on. Moat never throws away
+The commits go to `moat/<session>`, or `moat/<name>-<session>` if it has a [name](#names). The end of the session moves that branch on. Moat never throws away
 commits: if the agent has rewritten its history, or the user has added something to the branch or has it checked out, the
 new state goes to `moat/<session>-2`, and so on, and Moat says so.
 
@@ -149,5 +209,7 @@ because they have not done anything.
 |---|---|---|
 | The screen: random output drawn from memory equals the original; keys, queues, messages | nothing | `make test` |
 | Session process and view on pseudo-terminals, against the real `moat-init` server without a VM: leaving, coming back, displacing, a terminal that takes nothing, strangers at the socket | Linux | `make test` |
+| Names: which are allowed, two starts with the same one, finding a session | nothing | `make test` |
+| A start without looking: it goes on afterwards, only the digits are on standard output, a failure or the end of `moat run` before that leaves nothing | Linux | `make test` |
 | `pull` during a session, history that was rewritten, a branch that is checked out | Git, Linux | `make test` |
 | The program itself: `moat run claude`, leave, and everything else | Docker or Podman, on Linux also [`moat-vmd`](vmd.md#installing-it) and KVM | `make test-session` |

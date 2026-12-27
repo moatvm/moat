@@ -36,10 +36,12 @@ rights of the user ([vm-macos.md](vm-macos.md)). It refuses to run with `sudo`.
    [leave it and come back](attach.md).
 7. **The result:** when the agent ends, however it ends, everything else in the VM is killed, and its work is packed
    and fetched. Then the VM is ended. Only after that does the host look at what it got.
-8. **The branch** `moat/<session>` appears in the user's repository, if there is something new.
+8. **The branch** `moat/<session>` appears in the user's repository, if there is something new. With
+   [`--name`](attach.md#names) it is `moat/<name>-<session>`.
 
 `moat` exits with the code of the agent, or with 125 if Moat itself failed. What Moat says goes to standard error, so
-`moat run claude -- -p … | jq` works.
+`moat run claude -- -p … | jq` works. With [`--detach`](attach.md#starting-without-looking) it returns when the agent
+starts, and only the session is on standard output.
 
 ## Workspace
 
@@ -132,7 +134,8 @@ Moat does not add `--dangerously-skip-permissions`. Whether the agent asks is up
 ## Terminal
 
 If a person sits at a terminal, the agent gets one of the same size, and every key but Ctrl-Q goes to it. That one opens
-Moat's [menu](attach.md). Otherwise the agent gets pipes, and standard input is passed on unless it is a terminal.
+Moat's [menu](attach.md). Otherwise the agent gets pipes, and standard input is passed on unless it is a terminal. With
+`--detach` it always gets a terminal, which `moat attach` shows.
 
 **What the agent prints is the attacker's**, and a terminal takes commands from what is printed: put something into the
 clipboard, answer with text as if the user had typed it, print, save files. So output that goes to a terminal is taken
@@ -198,7 +201,7 @@ The session process does not draw. It says what is a step, a remark or an error
 
 | When | SIGINT | SIGTERM, SIGHUP |
 |---|---|---|
-| The VM starts | ends everything at once | the same |
+| The VM starts, also with `--detach` | ends everything at once | the same |
 | The [setup](setup.md#what-the-user-sees) runs | the step gets SIGTERM, after 10 s SIGKILL, and the session ends | the same |
 | The agent runs on a terminal | ends only the [view](attach.md#two-processes) | the same |
 | The agent runs without one | goes to the agent | the agent gets SIGTERM, after 10 s SIGKILL; its work is still fetched |
@@ -217,7 +220,7 @@ with SIGTERM.
 |---|---|
 | `images/` | converted images, which [go by themselves](housekeeping.md#by-themselves) |
 | `vms/` | only on macOS: the disks of running VMs, gone with them |
-| `work/<session>/` | the result of a running session on its way, gone with it |
+| `work/<session>/` | the result of a running session on its way and its [name](attach.md#names), gone with it |
 | `sessions/<session>.jsonl` | its [log](log.md), until [`moat log prune`](log.md#moat-log-prune) removes it. It takes at most 1 GiB; then nothing gets through any more |
 | `sessions/<session>.txt` | what Moat said during the session |
 | `policies/` | which policies the user [has agreed to](policy.md#whose-policy-it-is), a file for each repository |
