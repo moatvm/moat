@@ -86,7 +86,7 @@ or let rustup install it on first use. To change the Rust version, edit both fil
 | The page of `moat web` in a real browser: Chromium, Chrome or `MOAT_TEST_BROWSER` | `make test-web` |
 | `moat-web` into `target/dist`, where `moat web` finds it | `make web` |
 | Sign-offs of the commits since `origin/main`, as CI checks them | `make signoff` |
-| The bundle of a release ([docs/release.md](docs/release.md)); tagging, signing and publishing are the maintainer's | `make release` |
+| The bundle of a release, as `release.yml` builds it ([docs/release.md](docs/release.md)); tagging, signing and publishing are the maintainer's | `make release` |
 | What crates.io would get, without uploading | `make release-crates` |
 | Format | `make fmt` |
 | The static `moat-init` / its tests in a microVM (needs KVM, [docs/init.md](docs/init.md#tests)) | `make build-init` / `make test-init-vm KERNEL=…` |
@@ -95,7 +95,8 @@ CI (`.github/workflows/ci.yml`) runs `make check` and `make advisories` on pushe
 `signoff.yml` checks that all commits of a pull request are signed off. While the repository is private, both run on our
 own runner on the maintainer's server, where jobs are not isolated from each other: what one leaves in the runner's
 home, the next one finds. Once it is public they run on GitHub's runners, and ours has to be gone before that
-([docs/ci.md](docs/ci.md#when-the-repository-becomes-public)).
+([docs/ci.md](docs/ci.md#when-the-repository-becomes-public)). `release.yml` builds and attests the files of a release
+from a tag ([docs/ci.md](docs/ci.md#building-releases)).
 
 Portability:
 
@@ -161,5 +162,6 @@ license, so nothing moves over verbatim unless the maintainer decides so. The ta
   [CONTRIBUTING.md](CONTRIBUTING.md#sign-your-work)); there is no CLA.
 - Rules of the `moatvm` organization for workflows: actions are pinned to a full commit SHA, only actions made by
   GitHub (`actions/*`, `github/*`) are allowed, `GITHUB_TOKEN` is read-only, and a workflow that a pull request from
-  a fork can trigger never runs on a self-hosted runner ([docs/ci.md](docs/ci.md#pull-requests-from-forks)).
+  a fork can trigger never runs on a self-hosted runner ([docs/ci.md](docs/ci.md#pull-requests-from-forks)). The one
+  exception is the job that attests releases, and it runs no code of ours ([docs/ci.md](docs/ci.md#building-releases)).
 - Never put real credentials in the repository.

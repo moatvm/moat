@@ -10,6 +10,8 @@ new minor version may break things, and says so here.
   the VMs read ([docs/sign-ins.md](docs/sign-ins.md)). `moat sign-ins` shows what is kept, and `moat sign-ins forget`
   removes it.
 - `moat` and `moat-vmd` have to be from the same version again: run `sudo make install` or `install.sh` with the update.
+- GitHub Actions builds the files of a release and attests from which commit. `gh attestation verify` checks it
+  ([docs/release.md](docs/release.md#what-proves-what)). The signed checksums stay.
 
 ## 0.2.0 (2026-12-27)
 
