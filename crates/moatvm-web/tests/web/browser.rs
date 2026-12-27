@@ -91,8 +91,12 @@ fn keys_and_the_mouse_reach_the_agent() {
     browser.key("ArrowUp", 0, "");
     browser.key("ArrowUp", CTRL, "");
     browser.key("c", CTRL, "");
-    browser.key("b", ALT, "");
-    setup.wait_typed(r"\t\x1b[Z\x1b\x1b[A\x1b[1;5A\x03\x1bb");
+    setup.wait_typed(r"\t\x1b[Z\x1b\x1b[A\x1b[1;5A\x03");
+    // On a Mac it makes characters.
+    if !cfg!(target_os = "macos") {
+        browser.key("b", ALT, "");
+        setup.wait_typed(r"\x1bb");
+    }
     // What a program has switched on counts.
     setup.fake.output("\x1b[?1h\x1b[?2004h\x1b[?1002h\x1b[?1006h.");
     browser.wait_text("#rows", "ready$ .");
@@ -162,8 +166,11 @@ fn keys_and_the_mouse_reach_the_agent() {
     browser.mouse("mouseReleased", to, &shift(""));
     let selected = browser.eval("document.getSelection().toString()");
     assert_eq!(selected, "one two 漢字 three\nfour five");
-    browser.key("c", CTRL, "");
-    browser.wait("document.getSelection().isCollapsed");
+    // On a Mac that is Cmd-C, and Ctrl-C is always for the agent.
+    if !cfg!(target_os = "macos") {
+        browser.key("c", CTRL, "");
+        browser.wait("document.getSelection().isCollapsed");
+    }
     browser.key("c", CTRL, "");
     setup.wait_typed(r"\x03");
     setup.check(&mut browser);
@@ -400,6 +407,7 @@ fn one_window_at_a_time_has_the_session() {
     assert_eq!(setup.fake.stops(), 0);
     browser.click("#stop");
     wait_for("it is stopped", || setup.fake.stops() == 1);
+    browser.wait_text("#notice", "was told to end");
     setup.fake.event(&json!({"event": "ended"}));
     browser.wait_text("#notice", "The agent has ended");
     setup

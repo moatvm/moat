@@ -130,6 +130,7 @@ function twice(button, act) {
 async function stop(name) {
   try {
     await ask(`sessions/${name}/stop`, {});
+    say(`Session ${name} was told to end. This can take some seconds.`);
   } catch (error) {
     say(error.message);
   }

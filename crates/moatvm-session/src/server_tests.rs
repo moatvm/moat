@@ -282,7 +282,7 @@ fn the_agent_gets_the_size_of_the_terminal_that_shows_it() {
         "what was there before: {:?}",
         second.seen
     );
-    first.wait_for("attached to another terminal");
+    first.wait_for("shown somewhere else");
     first.wait_for("<Left(None)>");
     assert!(first.canonical());
     assert!(run.wait().expect("wait").success());
@@ -709,7 +709,7 @@ fn a_page_takes_a_session_over_and_gives_it_back() {
     let session = setup.session();
     assert!(session.show(PAGE, false).expect("show").is_none());
     let page = session.show(PAGE, true).expect("show").expect("a view");
-    first.wait_for("attached to another terminal");
+    first.wait_for("shown somewhere else");
     first.wait_for("<Left(None)>");
     assert!(run.wait().expect("wait").success());
     let look = wait_to_see(&page, "the screen", |_, text| text.contains("ready key 61"));

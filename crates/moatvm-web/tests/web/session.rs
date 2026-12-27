@@ -74,7 +74,7 @@ impl Fake {
                 if let Some(before) = before {
                     send(
                         &before,
-                        &json!({"event": "detached", "why": "attached to another terminal"}),
+                        &json!({"event": "detached", "why": "the session is shown somewhere else now"}),
                     );
                     let _ = before.shutdown(std::net::Shutdown::Both);
                 }

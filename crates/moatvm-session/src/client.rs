@@ -2,6 +2,7 @@
 
 use std::fs::{self, File};
 use std::io;
+use std::net::Shutdown;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -251,7 +252,19 @@ impl Running {
 
     /// Ends the agent as [`Running::stop`] does, and does not wait for what comes after that.
     pub fn stop_soon(&self) -> Result<()> {
-        self.open(Op::Stop).map(drop)
+        let stream = self.open(Op::Stop)?;
+        // Not just closed: macOS refuses the session almost everything on a connection whose other side is gone, so it
+        // would never get to the request. Now it knows that nothing more comes, and closes the connection after it has
+        // told the agent. If this fails, it has done that already.
+        let _ = stream.shutdown(Shutdown::Write);
+        while let Some(frame) = frame::read(&stream).map_err(|e| self.error(e))? {
+            if frame.kind == Kind::Request
+                && let Event::Error { message } = frame::decode(&frame).map_err(|e| self.error(e))?
+            {
+                return Err(self.error(message));
+            }
+        }
+        Ok(())
     }
 
     fn view(&self, op: Op, key: Key) -> Result<Viewed> {
