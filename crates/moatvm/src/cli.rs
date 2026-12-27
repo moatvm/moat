@@ -10,6 +10,7 @@ use moatvm_policy::HostName;
 use moatvm_session::NETWORK_PROCESS;
 
 use crate::images;
+use crate::log::{self, LogArgs};
 use crate::run::{self, Program, RunArgs, SESSION_PROCESS, SecretArg};
 use crate::sessions::{self, say};
 
@@ -34,6 +35,8 @@ Commands:
   exec [SESSION]    Run a program in the VM of a session, or a shell
   pull [SESSION]    Fetch the commits an agent has made so far
   stop [SESSION]    End an agent and fetch its work
+  log [SESSION]     Show what a session did on the network
+  log prune         Remove the logs of old sessions
   images [prune]    List the converted images, or remove those that no session uses
 
 Options:
@@ -79,7 +82,11 @@ On Linux the VM comes from the service moat-vmd, for members of the group moat. 
 const USAGE_LS: &str = "\
 List the running sessions.
 
-Usage: moat ls
+Usage: moat ls [OPTIONS]
+
+Options:
+      --all   Also those that have ended and still have a log, and when each has started
+  -h, --help  Print this help
 ";
 
 const USAGE_ATTACH: &str = "\
@@ -121,6 +128,37 @@ Arguments:
   [SESSION]  The name from moat ls, or the start of it. Not needed if only one is running
 ";
 
+const USAGE_LOG: &str = "\
+Show what a session did on the network: every connection, every DNS lookup and every denial. Times are in UTC.
+
+Usage: moat log [OPTIONS] [SESSION]
+       moat log prune [--older-than <DAYS>]
+
+Arguments:
+  [SESSION]  The name from moat ls --all, or the start of it. Not needed if only one is running
+
+Options:
+      --denied  Only what was stopped
+      --follow  Go on until the session ends
+      --json    The lines as they are in the file, one JSON object each
+  -h, --help    Print this help
+
+moat log prune removes the logs of sessions that have ended: see moat log prune --help.
+";
+
+const USAGE_PRUNE: &str = "\
+Remove the logs of old sessions, and what Moat said in them. Those of sessions that are running stay.
+
+Usage: moat log prune [OPTIONS]
+
+Options:
+      --older-than <DAYS>  Only sessions that ended longer ago than this, default 30. With 0 it is all that have ended
+  -h, --help               Print this help
+";
+
+/// How old a log is that `moat log prune` removes, in days.
+const OLD: u32 = 30;
+
 const USAGE_IMAGES: &str = "\
 List the images that Moat has converted, or remove those that no session uses.
 
@@ -144,11 +182,16 @@ enum Command {
     SessionProcess,
     /// Not for users either: the network of a VM on macOS.
     NetworkProcess,
-    List,
+    List {
+        all: bool,
+    },
     Attach(Option<String>),
     Exec(Option<String>, Vec<String>),
     Pull(Option<String>),
     Stop(Option<String>),
+    Log(LogArgs),
+    /// How many days old the logs are at least.
+    PruneLogs(u32),
     Images,
     PruneImages,
 }
@@ -177,11 +220,13 @@ where
                 Command::Run(args) => run::run(args),
                 Command::SessionProcess => run::session_process(),
                 Command::NetworkProcess => run::network_process(),
-                Command::List => sessions::list(out),
+                Command::List { all } => sessions::list(all, out),
                 Command::Attach(session) => sessions::attach(session.as_deref()),
                 Command::Exec(session, args) => sessions::exec(session.as_deref(), args),
                 Command::Pull(session) => sessions::pull(session.as_deref()),
                 Command::Stop(session) => sessions::stop(session.as_deref()),
+                Command::Log(args) => log::show(&args, out),
+                Command::PruneLogs(days) => log::prune(days),
                 Command::Images => images::list(out),
                 Command::PruneImages => images::prune(),
             };
@@ -207,14 +252,8 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
         Some("run") => parse_run(args),
         Some(SESSION_PROCESS) => Ok(Command::SessionProcess),
         Some(NETWORK_PROCESS) => Ok(Command::NetworkProcess),
-        Some("ls") => match parse_session(args, "moat ls", false)? {
-            None => Ok(Command::Help(USAGE_LS)),
-            Some((None, _)) => Ok(Command::List),
-            Some((Some(what), _)) => Err(Misuse {
-                what: format!("unknown argument '{what}'"),
-                help: "moat ls",
-            }),
-        },
+        Some("ls") => parse_list(args),
+        Some("log") => parse_log(args),
         Some("images") => parse_images(args),
         Some("attach") => Ok(match parse_session(args, "moat attach", false)? {
             Some((session, _)) => Command::Attach(session),
@@ -237,6 +276,71 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
             help: "moat",
         }),
     }
+}
+
+fn parse_list(args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
+    let mut all = false;
+    for arg in args {
+        match arg.to_str() {
+            Some("-h" | "--help") => return Ok(Command::Help(USAGE_LS)),
+            Some("--all") => all = true,
+            _ => {
+                return Err(Misuse {
+                    what: format!("unknown argument '{}'", arg.display()),
+                    help: "moat ls",
+                });
+            }
+        }
+    }
+    Ok(Command::List { all })
+}
+
+fn parse_log(args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
+    let mut args = args.peekable();
+    // No session has this name: they consist of hexadecimal digits.
+    if args.next_if(|arg| arg == "prune").is_some() {
+        return parse_prune(args);
+    }
+    let mut log = LogArgs::default();
+    let mut rest = Vec::new();
+    for arg in args {
+        match arg.to_str() {
+            Some("--denied") => log.denied = true,
+            Some("--follow") => log.follow = true,
+            Some("--json") => log.json = true,
+            _ => rest.push(arg),
+        }
+    }
+    Ok(match parse_session(rest.into_iter(), "moat log", false)? {
+        Some((session, _)) => Command::Log(LogArgs { session, ..log }),
+        None => Command::Help(USAGE_LOG),
+    })
+}
+
+fn parse_prune(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
+    let misuse = |what: String| Misuse {
+        what,
+        help: "moat log prune",
+    };
+    let mut days = OLD;
+    while let Some(arg) = args.next() {
+        let value = match arg.to_str() {
+            Some("-h" | "--help") => return Ok(Command::Help(USAGE_PRUNE)),
+            Some("--older-than") => args
+                .next()
+                .ok_or_else(|| misuse("--older-than needs a value".to_owned()))?,
+            Some(arg) if arg.starts_with("--older-than=") => arg["--older-than=".len()..].into(),
+            _ => return Err(misuse(format!("unknown argument '{}'", arg.display()))),
+        };
+        let number = value.to_str().and_then(|value| value.parse().ok());
+        days = number.ok_or_else(|| {
+            misuse(format!(
+                "--older-than {}: not a number of days, such as 30",
+                value.display()
+            ))
+        })?;
+    }
+    Ok(Command::PruneLogs(days))
 }
 
 fn parse_images(args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
@@ -499,7 +603,8 @@ mod tests {
         let session = || Some("3f9a2c".to_owned());
         let shell = || ["sh", "-c", "--"].map(str::to_owned).to_vec();
         for (args, want) in [
-            ("ls", Command::List),
+            ("ls", Command::List { all: false }),
+            ("ls --all", Command::List { all: true }),
             ("ls -h", Command::Help(USAGE_LS)),
             ("attach", Command::Attach(None)),
             ("attach 3f9a2c", Command::Attach(session())),
@@ -510,6 +615,21 @@ mod tests {
             ("exec 3f9a2c -- sh -c --", Command::Exec(session(), shell())),
             ("pull 3f9a2c", Command::Pull(session())),
             ("stop", Command::Stop(None)),
+            ("log", Command::Log(LogArgs::default())),
+            (
+                "log --denied 3f9a2c --json --follow",
+                Command::Log(LogArgs {
+                    session: session(),
+                    denied: true,
+                    follow: true,
+                    json: true,
+                }),
+            ),
+            ("log 3f9a2c -h", Command::Help(USAGE_LOG)),
+            ("log prune", Command::PruneLogs(30)),
+            ("log prune --older-than 7", Command::PruneLogs(7)),
+            ("log prune --older-than=0", Command::PruneLogs(0)),
+            ("log prune --help", Command::Help(USAGE_PRUNE)),
             ("images", Command::Images),
             ("images prune", Command::PruneImages),
             ("images -h", Command::Help(USAGE_IMAGES)),
@@ -522,6 +642,12 @@ mod tests {
             ("attach -f", "unknown option '-f'"),
             ("attach a b", "only one session"),
             ("stop -- a", "unknown option '--'"),
+            ("log a prune", "only one session"),
+            ("log --older-than 7", "unknown option '--older-than'"),
+            ("log prune 3f9a2c", "unknown argument '3f9a2c'"),
+            ("log prune --older-than", "needs a value"),
+            ("log prune --older-than -1", "not a number of days"),
+            ("log prune --older-than 7d", "not a number of days"),
             ("exec 3f9a2c sh", "comes after --"),
             ("images claude", "unknown argument 'claude'"),
             ("images prune claude", "unknown argument 'claude'"),

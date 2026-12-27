@@ -127,7 +127,7 @@ fn session_process() {
     let (server, script): (Server, String) = Server::background().expect("start");
     let server = Arc::new(server);
     state::prepare(&state).expect("prepare");
-    let (dir, _log) = SessionDir::create(&state).expect("create");
+    let (dir, _log) = SessionDir::create(&state, |_| Ok(false)).expect("create");
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let signals = Signals::start(runtime.handle(), &[&dir.socket, &dir.work], Some(server.goodbye()));
     let signals = signals.expect("signals");

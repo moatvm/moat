@@ -36,7 +36,8 @@ const MAX_BUFFER: usize = 64 * 1024;
 #[derive(Debug, PartialEq, Eq)]
 pub struct Failure {
     pub reason: String,
-    /// For the log only: it names an address of an internal network, which is none of the guest's business.
+    /// If the proxy refuses to go there. For the log only: it names an address of an internal network, which is none of
+    /// the guest's business.
     pub detail: Option<String>,
 }
 

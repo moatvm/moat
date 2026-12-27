@@ -676,6 +676,7 @@ dependencies = [
 name = "moatvm"
 version = "0.0.0"
 dependencies = [
+ "moatvm-log",
  "moatvm-policy",
  "moatvm-rootfs",
  "moatvm-session",

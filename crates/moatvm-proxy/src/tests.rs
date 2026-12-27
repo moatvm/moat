@@ -1561,10 +1561,13 @@ async fn more_than_the_limit_does_not_leave() {
         status(&world.https("evil.example.com", &post("evil.example.com", 0)).await),
         "403"
     );
+    let log = world.log();
+    let cut_off = log
+        .lines()
+        .find(|line| line.contains(r#""error":"this would be more than the 2 kB"#));
     assert!(
-        world.log().contains(r#""error":"this would be more than the 2 kB"#),
-        "{}",
-        world.log()
+        cut_off.is_some_and(|line| line.ends_with(r#","denied":true}"#)),
+        "{log}"
     );
 }
 

@@ -167,7 +167,7 @@ with SIGTERM.
 | `images/` | converted images, which [go by themselves](housekeeping.md#by-themselves) |
 | `vms/` | only on macOS: the disks of running VMs, gone with them |
 | `work/<session>/` | the result of a running session on its way, gone with it |
-| `sessions/<session>.jsonl` | its log. It takes at most 1 GiB; then nothing gets through any more |
+| `sessions/<session>.jsonl` | its [log](log.md), until [`moat log prune`](log.md#moat-log-prune) removes it. It takes at most 1 GiB; then nothing gets through any more |
 | `sessions/<session>.txt` | what Moat said during the session |
 | `run/<session>` | the [socket](attach.md#the-socket) of a running session |
 
@@ -201,7 +201,6 @@ there. The [red-team suite](red-team.md) goes further, against services of its o
 
 ## Not here yet
 
-- `moat log`, `--publish`, a cache for dependencies: phase 2.
-- Clean-up of old logs.
+- `--publish`, a cache for dependencies: phase 2.
 - Going on with a conversation. Claude Code says `claude --resume …` when it ends, but the conversation is gone with the
   VM.

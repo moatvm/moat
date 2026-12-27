@@ -2,15 +2,20 @@
 //!
 //! The log fails closed. Whoever lets something through records it first, and if [`Log::record`] returns an error, it
 //! refuses instead. So an agent that fills the disk or the log cannot act unseen. The events are in `docs/log.md`.
+//! [`Reader`] reads them again.
+
+mod read;
 
 use std::io::{self, Write};
 use std::net::Ipv4Addr;
 use std::sync::{Mutex, PoisonError};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use time::format_description::BorrowedFormatItem;
 use time::macros::format_description;
+
+pub use read::{Content, Entry, Line, MAX_LINE, Reader, Time};
 
 /// UTC with milliseconds, RFC 3339.
 const TIME: &[BorrowedFormatItem<'_>] =
@@ -37,6 +42,10 @@ pub enum Event<'a> {
         presets: &'a [&'a str],
         /// How many rules of the user there are.
         rules: usize,
+        /// What runs in the VM, such as `claude`.
+        agent: &'a str,
+        /// The directory of the user's repository.
+        repository: &'a str,
     },
     /// The session has ended.
     End {
@@ -46,6 +55,9 @@ pub enum Event<'a> {
         branch: Option<&'a str>,
         /// The commit the branch points to.
         commit: Option<&'a str>,
+        /// There may be something new, but it could not be fetched or taken over.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        failed: bool,
     },
     /// The resolver answered a query.
     Dns {
@@ -89,6 +101,10 @@ pub enum Event<'a> {
         received: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<&'a str>,
+        /// The proxy has stopped it after all: the host leads to a private address, or the body is longer than the
+        /// upload limit, which shows only when it is sent. The error says why.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        denied: bool,
     },
     /// The proxy asks the user about something the policy does not decide.
     Question {
@@ -115,7 +131,7 @@ pub enum Event<'a> {
 }
 
 /// What the proxy did with a request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
     Allow,
@@ -123,7 +139,7 @@ pub enum Decision {
 }
 
 /// What the agent wants to do when the user is asked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Asked {
     /// Read from a host.
@@ -135,7 +151,7 @@ pub enum Asked {
 }
 
 /// What the user says to a question.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Answer {
     /// Yes, for one request.
@@ -151,7 +167,7 @@ pub enum Answer {
 }
 
 /// Why the firewall stopped a packet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PacketReason {
     /// The guest may not go there, or has too many connections.
@@ -161,7 +177,7 @@ pub enum PacketReason {
 }
 
 /// What the resolver answered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DnsAnswer {
     /// The proxy's address.
@@ -175,7 +191,7 @@ pub enum DnsAnswer {
 }
 
 #[derive(Serialize)]
-struct Line<'a> {
+struct Timed<'a> {
     time: String,
     #[serde(flatten)]
     event: &'a Event<'a>,
@@ -208,7 +224,7 @@ impl Log {
     /// Writes one event. After the first error every call fails, so that no line follows a broken one.
     pub fn record(&self, event: &Event<'_>) -> io::Result<()> {
         let time = OffsetDateTime::now_utc().format(TIME).map_err(io::Error::other)?;
-        let mut line = to_ascii(&serde_json::to_string(&Line { time, event })?);
+        let mut line = to_ascii(&serde_json::to_string(&Timed { time, event })?);
         line.push('\n');
 
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);

@@ -9,6 +9,7 @@ pub mod agent;
 pub mod client;
 mod filter;
 mod keys;
+pub mod logs;
 mod menu;
 mod modes;
 mod outbox;

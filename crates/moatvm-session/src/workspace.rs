@@ -228,6 +228,22 @@ impl Repository {
         user::output(self.git(&self.root).args(args), SHORT).map(|text| text.trim_end_matches('\n').to_owned())
     }
 
+    /// Whether there is a branch already that a session with this name would take for its own. An older session can have
+    /// left it, and [`import`](Self::import) could move it.
+    pub(crate) fn has_result_of(&self, session: &str) -> Result<bool> {
+        let branch = format!("refs/heads/moat/{session}");
+        let there = self.ask(&[
+            "for-each-ref",
+            "--count=1",
+            "--format=%(refname)",
+            &branch,
+            &format!("{branch}-*"),
+        ]);
+        there
+            .map(|there| !there.is_empty())
+            .map_err(|e| Error::Workspace(format!("look for branches of older sessions: {e}")))
+    }
+
     /// Puts a clone of the repository into the guest, on the new branch `branch`: everything `HEAD` can reach, and
     /// nothing else. `make_dir` comes before. Other branches, the stash, the configuration and files that are not
     /// committed stay here.

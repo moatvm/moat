@@ -168,7 +168,7 @@ impl Session {
         let part = |name: &str| machine.parts.join(name);
         raise_open_files();
 
-        let (dir, log) = SessionDir::create(&machine.state)?;
+        let (dir, log) = SessionDir::create(&machine.state, |name| repository.has_result_of(name))?;
         let log = Arc::new(Log::new(log, MAX_LOG));
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -178,7 +178,7 @@ impl Session {
         let signals = Signals::start(runtime.handle(), &[&dir.socket, &dir.work], Some(server.goodbye()))?;
         let about = About {
             name: dir.name.clone(),
-            agent: agent.name,
+            agent: agent.name.clone(),
             repository: repository.root().to_owned(),
             base: repository.base().to_owned(),
             object_format: repository.object_format().to_owned(),
@@ -204,6 +204,8 @@ impl Session {
             },
             presets: &presets,
             rules: policy.rules.len(),
+            agent: &agent.name,
+            repository: &repository.root().to_string_lossy(),
         })
         .map_err(|e| Error::io("write the session log", e))?;
 
@@ -424,6 +426,7 @@ impl Session {
             exit: exit.map(|exit| exit.code),
             branch: result.map(|result| result.branch.as_str()),
             commit: result.map(|result| result.commit.as_str()),
+            failed: imported.is_err(),
         });
         let outcome = Outcome {
             result: imported?,

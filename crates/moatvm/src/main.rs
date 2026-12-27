@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 mod cli;
 mod images;
+mod log;
 mod run;
 mod sessions;
 mod table;
