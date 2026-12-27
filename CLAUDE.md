@@ -11,7 +11,8 @@ the concept. Concept first: agree the design of a part with the maintainer befor
 ## Languages
 
 - **Rust** for everything that runs at the user: the CLI `moat`, the policy proxy, the DNS resolver, the guest init,
-  later the host agent.
+  later the host agent. The one exception is the page of `moat web`: a few files of JavaScript written by hand, without
+  a framework, npm or a build step ([docs/web.md](docs/web.md#javascript)).
 - **Go** only for the future control plane, which lives in another repository and talks to the Rust parts only over
   gRPC. No Go, no cgo and no FFI to Go in this repository.
 - Everything in the repository is in English: code, comments, docs, commit messages.
@@ -33,6 +34,7 @@ the concept. Concept first: agree the design of a part with the maintainer befor
 |---|---|
 | `crates/moatvm` | the CLI, binary `moat` |
 | `crates/moatvm-session` | a session: joins the parts, the workspace, the terminal ([docs/run.md](docs/run.md)), agents and other programs ([docs/agents.md](docs/agents.md)), leaving and coming back ([docs/attach.md](docs/attach.md)), old images and what sessions take ([docs/housekeeping.md](docs/housekeeping.md)) |
+| `crates/moatvm-web` | sessions in the browser, optional, binary `moat-web`; no other crate depends on it ([docs/web.md](docs/web.md)) |
 | `crates/moatvm-proto` | the protocol between the host and the guest init, and its host side ([docs/proto.md](docs/proto.md)) |
 | `crates/moatvm-init` | PID 1 in the VM, binary `moat-init`, a static Linux binary ([docs/init.md](docs/init.md)) |
 | `crates/moatvm-policy` | the policy: `moat.toml`, rules, presets ([docs/policy.md](docs/policy.md)) |
@@ -81,6 +83,8 @@ or let rustup install it on first use. To change the Rust version, edit both fil
 | Tests of whole sessions against the real services, on Linux with KVM as that user, or on macOS on Apple silicon | `make test-session` |
 | Attacks from inside of whole sessions ([docs/red-team.md](docs/red-team.md)), on Linux with KVM as root, or on macOS on Apple silicon | `make test-red-team` |
 | A session while the Mac sleeps: somebody has to put it to sleep | `make test-sleep` |
+| The page of `moat web` in a real browser: Chromium, Chrome or `MOAT_TEST_BROWSER` | `make test-web` |
+| `moat-web` into `target/dist`, where `moat web` finds it | `make web` |
 | Sign-offs of the commits since `origin/main`, as CI checks them | `make signoff` |
 | The bundle of a release ([docs/release.md](docs/release.md)); tagging, signing and publishing are the maintainer's | `make release` |
 | What crates.io would get, without uploading | `make release-crates` |

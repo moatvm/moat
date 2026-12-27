@@ -13,6 +13,7 @@ use crate::images;
 use crate::log::{self, LogArgs};
 use crate::run::{self, Program, RunArgs, SESSION_PROCESS, SecretArg};
 use crate::sessions::{self, say};
+use crate::web;
 
 /// The command succeeded.
 pub const EXIT_OK: u8 = 0;
@@ -38,6 +39,7 @@ Commands:
   log [SESSION]     Show what a session did on the network
   log prune         Remove the logs of old sessions
   images [prune]    List the converted images, or remove those that no session uses
+  web               Show the sessions in a browser. Optional: needs moat-web, which comes by itself
 
 Options:
   -h, --help        Print this help
@@ -199,6 +201,8 @@ enum Command {
     PruneLogs(u32),
     Images,
     PruneImages,
+    /// The arguments are for `moat-web`.
+    Web(Vec<OsString>),
 }
 
 /// Arguments that make no sense, and which help explains them.
@@ -234,6 +238,7 @@ where
                 Command::PruneLogs(days) => log::prune(days),
                 Command::Images => images::list(out),
                 Command::PruneImages => images::prune(),
+                Command::Web(args) => web::run(args),
             };
             return result.unwrap_or_else(|err| {
                 say(&err.to_string());
@@ -260,6 +265,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
         Some("ls") => parse_list(args),
         Some("log") => parse_log(args),
         Some("images") => parse_images(args),
+        Some("web") => Ok(Command::Web(args.collect())),
         Some("attach") => Ok(match parse_session(args, "moat attach", false)? {
             Some((session, _)) => Command::Attach(session),
             None => Command::Help(USAGE_ATTACH),
@@ -640,6 +646,8 @@ mod tests {
             ("images", Command::Images),
             ("images prune", Command::PruneImages),
             ("images -h", Command::Help(USAGE_IMAGES)),
+            ("web", Command::Web(Vec::new())),
+            ("web --help", Command::Web(vec!["--help".into()])),
             ("images prune --help", Command::Help(USAGE_IMAGES)),
         ] {
             assert_eq!(parse(args), Ok(want), "{args:?}");

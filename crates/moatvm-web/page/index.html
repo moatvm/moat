@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Moat</title>
+    <link rel="stylesheet" href="/moat.css">
+    <script type="module" src="/moat.js"></script>
+  </head>
+  <body>
+    <header>
+      <strong>Moat</strong>
+      <span id="where"></span>
+      <nav>
+        <button id="show-log" type="button" hidden>Log</button>
+        <button id="stop" type="button" class="danger" hidden>Stop</button>
+        <button id="leave" type="button" hidden>Leave</button>
+      </nav>
+    </header>
+    <p id="notice" role="status" hidden></p>
+
+    <main id="sign-in" hidden>
+      <h1>This browser has no key</h1>
+      <p>Open the link that <code>moat web</code> prints in your terminal. It works once and for two minutes. Enter in that
+        terminal prints another one.</p>
+      <p>When <code>moat web</code> ends, all keys end with it. The next one has another address.</p>
+    </main>
+
+    <main id="list" hidden>
+      <table>
+        <thead>
+          <tr><th>Session</th><th>Agent</th><th>State</th><th>Since</th><th>CPU</th><th>Memory</th><th>Repository</th><th></th></tr>
+        </thead>
+        <tbody id="sessions"></tbody>
+      </table>
+      <p id="none" hidden>No session is running. <code>moat run claude</code> starts one.</p>
+    </main>
+
+    <main id="session" hidden>
+      <div id="stage">
+        <div id="terminal">
+          <div id="rows"></div>
+          <div id="cursor" hidden></div>
+          <textarea id="keys" aria-label="The agent's terminal" autocapitalize="off" autocomplete="off" autocorrect="off"
+            spellcheck="false" rows="1" cols="1"></textarea>
+        </div>
+        <div id="question-place">
+          <section id="question" aria-live="polite" hidden>
+            <h2><span id="asks-before"></span><b id="asks-name"></b><span id="asks-after"></span> <small id="asks-open"></small></h2>
+            <p id="asks-larger" hidden>To say yes, make the window larger: all of the question has to be visible.</p>
+            <p id="asks-request"></p>
+            <ul id="asks-notes"></ul>
+            <div id="asks-choices"></div>
+          </section>
+        </div>
+        <div id="elsewhere" hidden>
+          <p id="elsewhere-why"></p>
+          <button id="take" type="button">Take over</button>
+        </div>
+      </div>
+      <pre id="words" hidden></pre>
+      <footer id="more-keys" aria-label="Keys that the browser keeps"></footer>
+    </main>
+
+    <main id="log" hidden>
+      <p><label><input id="denied" type="checkbox"> Only what was stopped</label> <button id="again" type="button">Refresh</button>
+        <span id="left-out"></span></p>
+      <pre id="lines"></pre>
+    </main>
+  </body>
+</html>

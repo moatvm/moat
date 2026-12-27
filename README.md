@@ -74,6 +74,9 @@ runs whatever you like. How to give it credentials that it never sees, and how t
 `moat ls` shows what each session takes of the CPUs and the memory, `moat images` which images Moat has converted, and
 `moat images prune` removes those that no session uses ([docs/housekeeping.md](docs/housekeeping.md)).
 
+`moat web` shows the sessions in a browser on the same machine. It is optional and needs one more program,
+`cargo install moatvm-web` ([docs/web.md](docs/web.md)).
+
 ## Platforms
 
 - **Linux** on x86_64: Firecracker with the jailer, and nftables.

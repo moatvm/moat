@@ -3,8 +3,8 @@
 #
 #   deploy/release/build.sh OUT_DIR      make release
 #
-# Writes moat-VERSION-linux-x86_64.tar.gz or moat-VERSION-macos-aarch64.tar.gz to OUT_DIR, and on Linux also
-# moat-VERSION-sources.tar. On Linux everything is compiled in a pinned container, with a C library that is old enough
+# Writes moat-VERSION-linux-x86_64.tar.gz or moat-VERSION-macos-aarch64.tar.gz to OUT_DIR, the same for moat-web, and on
+# Linux also moat-VERSION-sources.tar. On Linux everything is compiled in a pinned container, with a C library that is old enough
 # for the distributions a release is for. Needs docker or podman on both systems, for the guest kernel.
 #
 # DOCKER=podman picks the engine, DOCKER_RUN_ARGS adds arguments to its run command. ARTIFACTS is where the guest kernel
@@ -55,7 +55,7 @@ if [ "$(uname -s)" = Darwin ]; then
   export MACOSX_DEPLOYMENT_TARGET=26.0
   # The messages of a panic have the path of the source, which is nobody's business.
   export RUSTFLAGS="--remap-path-prefix=$HOME=/home --remap-path-prefix=$work=/moat"
-  make -C "$work/src" parts ARTIFACTS="$work/artifacts" DIST="$work/dist"
+  make -C "$work/src" parts web ARTIFACTS="$work/artifacts" DIST="$work/dist"
   "$work/src/deploy/release/bundle.sh" "$work/dist" "$artifacts/sources" "$work/out"
 else
   docker=${DOCKER:-$(command -v docker >/dev/null && echo docker || echo podman)}

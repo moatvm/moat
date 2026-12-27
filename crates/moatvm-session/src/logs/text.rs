@@ -1,7 +1,7 @@
 //! The log in words, for people. `moat log` and the page of `moat web` show the same.
 //!
 //! Much of a log comes from the guest. In the file it is escaped, and reading takes that away again, so nothing gets out
-//! of here that has not been through [`printable`] or [`url_path`].
+//! of here that has not been through [`printable`] or `url_path`.
 
 use std::fmt::Write as _;
 use std::io::{self, Write};

@@ -1,12 +1,14 @@
 # Sessions in the browser
 
-**A design, nothing of it is built yet.**
+**Status:** implemented in [`crates/moatvm-web`](../crates/moatvm-web), except for the part [from another
+device](#from-another-device), which is a design.
 
 `moat web` shows the user's running sessions in a browser: the agent's terminal, open [questions](ask.md), the log, and
 a button that ends a session. It is for a second screen first, and [later](#from-another-device) for a phone.
 
 ```bash
-moat web     # prints a link for the browser on this machine, runs until Ctrl-C
+cargo install moatvm-web     # or from a release: docs/release.md
+moat web                     # prints a link for the browser on this machine, runs until Ctrl-C
 ```
 
 - **It is optional.** The page and its server are a program of their own, `moat-web`. `moat` has no web server in it,
@@ -78,40 +80,51 @@ with the serve mode of the [concept](concept.md#usage).
 
 ## The page
 
-The page has two parts, and the border between them is what the security rests on:
-
 ```
 ┌ page ─────────────────────────────────────┐
-│ session 3f9a2c     [log] [stop] [leave]   │  Moat's: has the key, talks to moat-web
-│ May the agent read from docs.rs?          │
-│ [yes] [only this request] [no] [no more]  │
-│ ┌ frame ────────────────────────────────┐ │
-│ │ the agent's terminal                  │ │  the agent's: no key, no network
+│ Moat  session 3f9a2c  [Log] [Stop] [Leave]│
+│ ┌ question ─────────────────────────────┐ │  over the terminal, only when there is one
+│ │ May the agent read from docs.rs?      │ │
+│ │ [yes] [only this request] [no] …      │ │
 │ └───────────────────────────────────────┘ │
+│ the agent's terminal                      │
+│                                           │
+│ [Esc] [Tab] [Ctrl-C] [Ctrl-W] …           │  keys that the browser keeps for itself
 └───────────────────────────────────────────┘
 ```
 
-**The terminal is in a frame of its own** (`<iframe sandbox="allow-scripts">`), drawn by
-[xterm.js](https://xtermjs.org). The frame has no origin, so it can reach neither the page around it, nor the key, nor
-`moat-web`. The two exchange messages: output goes in; keys and the size come out. The page takes only these two, of
-limited length, and only from this frame. So whoever takes over the frame through a bug in xterm.js can type to the
-agent, which the agent can do anyway. What else is left to them is [below](#what-the-page-may-load).
+**`moat-web` draws the terminal, not the browser.** The agent's output goes into the same emulator that the session
+process uses to draw a screen again ([avt](attach.md#the-screen)), after the same [filter](run.md#terminal). The browser
+gets what is in the cells: text, and numbers for colors and style. It puts the text into elements as text. So there is
+no parser of terminal sequences in the browser, which is what most programs of this kind have there and what the agent
+could attack.
 
-**Questions are outside of the frame.** In a terminal the agent draws the whole screen and can draw something like
-[Moat's menu](attach.md#limits). Here it cannot draw where the questions are. What a question shows is the same as in
-the [menu](ask.md#what-the-user-sees), and so are the rules against a yes that was not meant:
+- **Pictures, not a stream.** The page gets the rows that have changed, at most every 20 ms. What the agent draws in
+  between is seen only in the next picture, so a fast agent piles nothing up.
+- **Keys and the mouse go the other way.** The page says which key was pressed, and `moat-web` turns it into what the
+  program in the terminal expects, by the modes it has switched on. A paste comes as one, and cannot end itself.
+- **Queries of the program**, such as the one for the cursor's position, are answered by `moat-web`. No answer has text
+  of the agent's in it.
+- **Lines that have left the screen** can be read with the wheel or Shift-PageUp. With Shift the mouse selects text also
+  if the program wants it. A selection is copied by the browser, with Ctrl-C or ⌘C.
+- **Not shown:** links, the title that a program sets, pictures, and characters that belong to other ones but do not
+  fit into their cell. Characters are always drawn from left to right in the order of the cells.
+
+**A question is over the terminal, and the terminal stays in its box.** In a terminal the agent draws the whole screen
+and can draw something like [Moat's menu](attach.md#limits). Here it can draw something like a question only where the
+terminal is, and a click there answers nothing. What a question shows is the same as in the
+[menu](ask.md#what-the-user-sees), and so are the rules against a yes that was not meant:
 
 - A question never takes the keyboard. Keys go to the agent until the user moves to a button on purpose. After every
   answer, and when the question changes, the keyboard is the agent's again. Otherwise the next space of a prompt could
   press the same button for the next question.
-- A yes counts only after the whole question, with this request, has been on the screen for half a second. For a no it
-  is enough that the question has, whatever request it showed.
-- An answer names the question and the request it was shown with.
+- A yes counts only after the whole question, with this request, has been visible for half a second. In a window that is
+  too small for that there is no yes. For a no it is enough that the question has, whatever request it showed.
+- An answer names the question and the request it was shown with, and `moat-web` counts the half second itself, too.
 
-**What comes from the guest is text.** The page puts it in as text and never as HTML. Names and paths in the log are
+**What comes from the guest is text** everywhere else, too. Names and paths in the log are
 escaped and cut as [`moat log`](log.md#values-from-the-guest) does it, by the same code: characters that turn the
-direction of writing or make up a line do the same harm in a browser. Links in the terminal cannot be clicked, and the
-page shows the agent's title nowhere.
+direction of writing or make up a line do the same harm in a browser.
 
 **Some keys belong to the browser.** A page does not get Ctrl-W or Ctrl-T, for example. It has buttons for keys that are
 missing. Moat's own key (Ctrl-Q) is not needed: its menu is the page.
@@ -127,9 +140,10 @@ hold for that as well.
 |---|---|
 | `POST /api/key` | exchanges a code for a key |
 | `GET /api/sessions` | the list |
-| `GET /api/sessions/<session>/log` | the log |
+| `GET /api/sessions/<session>/log` | the last 2000 lines of the log, with `?denied` only what was stopped |
+| `GET /api/sessions/<session>/words` | what Moat said in a session that has ended |
 | `POST /api/sessions/<session>/stop` | ends the session |
-| `POST /api/sessions/<session>/view` | attaches. The answer goes on until the view ends: the agent's output, the open questions, what Moat says, and at the start a number for the next one |
+| `POST /api/sessions/<session>/view` | attaches. The answer goes on until the view ends, one JSON object per line: at the start a number for the next one, then what has changed on the screen, the first question, what Moat says, and the end |
 | `POST /api/views/<number>/…` | `input`, `size` or `answer` for this view |
 
 **No WebSockets.** A browser lets every website open one to `127.0.0.1` and applies none of its usual rules, which is
@@ -141,13 +155,13 @@ stay in order, and what is typed meanwhile goes with the next.
 all of its tabs. The others are for keys, answers and the list. A fifth page says that another one has to be closed
 first.
 
-**Nothing piles up.** `moat-web` reads from the session only as fast as the browser takes it. If a browser takes nothing
-for 10 s, for example because its tab is suspended, the session detaches it, as any [terminal](attach.md#the-screen).
-When the connection of a view ends, so does the view. The size of a request, the time for its headers and the number of
-connections are limited.
+**Nobody holds a session up.** If a browser takes nothing for 10 s, for example because its tab is suspended, its view
+ends and the session goes on, as with any [terminal](attach.md#the-screen). When the connection of a view ends, so does
+the view. A request has 20 s to arrive and at most 4 KiB, or 2 MiB for what is typed, and there are at most 64
+connections.
 
-`moatvm-session` gets a public way to attach without a terminal of its own; today `attach` always shows the session on
-standard output. The [messages](attach.md#the-socket) stay as they are.
+`moatvm-session` has a public way to attach without a terminal of its own for this (`remote`). The
+[messages](attach.md#the-socket) are the same.
 
 ## Who gets in
 
@@ -184,43 +198,26 @@ other users of the machine.
 | A website the user has open talks to `moat-web` | a key in a header, no cookie, no WebSocket, checks of `Host` and `Origin` |
 | It puts the page into a frame and gets the user to click | `frame-ancestors 'none'` |
 | Another user of the machine connects | nothing but the files of the page without a key; a code works once, for two minutes, and is only in the user's terminal |
-| The agent's output takes over the terminal in the browser | the [filter](run.md#terminal) before it, the frame around it |
-| **The agent uses the browser to get past the proxy:** the browser can reach the internet, the VM cannot | the page and the frame may load nothing from elsewhere and send nothing there. One way is [still open](#what-the-page-may-load) |
+| The agent's output becomes more than text in the browser, and with that has the key of the page | the browser gets no terminal sequences; the page has no function that makes HTML out of text, and the [policy](#what-the-page-may-load) of the page forbids those |
+| **The agent uses the browser to get past the proxy:** the browser can reach the internet, the VM cannot | for that it needs a script or an element in the page: see the line above. And the page may load nothing from elsewhere and [send nothing there](#what-the-page-may-load) |
 | Another user takes the port after `moat web` has ended, and waits for the next one | another port each time, and keys that are worthless by then |
-| The agent's terminal puts something into the clipboard, which the user then pastes into a shell | the filter drops the sequence for it. The frame removes the functions for it before it loads anything else |
-| The agent draws a question | it counts for nothing: answers come only from outside of the frame |
+| The agent's terminal puts something into the clipboard, which the user then pastes into a shell | the filter drops the sequence for it, and the page writes nothing there: only the user's own copy does |
+| The agent draws a question | it is text in the terminal, and a click there answers nothing |
 | A question comes up under the user's mouse | half a second, and the rules [above](#the-page) |
 | The agent reaches `moat-web` from the VM | the proxy refuses `127.0.0.1` and the addresses of the host, whatever the policy says |
 
 ### What the page may load
 
-Both parts have a Content Security Policy that starts with `default-src 'none'`:
+Every answer has a Content Security Policy that starts with `default-src 'none'` and then allows the page its own
+scripts and styles and connections to `moat-web`. No frames, no pictures, no scripts or styles in the HTML. In browsers
+that know Trusted Types `trusted-types 'none'` also takes away the functions that make
+HTML out of text, such as `innerHTML`. A test reads our files for the names of those, for all other browsers.
 
-| | Allows |
-|---|---|
-| The page | its own scripts and styles, connections to `moat-web`, frames only from `moat-web` |
-| The frame | its own scripts and styles, and inline styles, which xterm.js needs. No connections at all |
-
-`frame-src` of the page also stops the frame from going to another address, which would carry data in the URL.
-
-This was tried on 2026-12-27 with xterm.js 6.0.0 in Chromium 159, with a hostile script in the frame:
-
-| Way out | Without the policy | With it |
-|---|---|---|
-| `fetch`, an image, a WebSocket, going to another address, `prefetch`, a stylesheet | open | closed |
-| WebRTC | open | open: Chromium ignores `webrtc 'block'`. Closed when the frame removes WebRTC before it loads anything else |
-| The clipboard, at the next key the user presses | open | open. Closed in the same way |
-| `<link rel="prerender">` | open | **open** |
-| Names that are looked up ahead (`dns-prefetch`, `preconnect`) | nothing happened | nothing happened, so this says nothing |
-
-**So the frame is not tight, and it is not the only layer.** To use `prerender`, the agent has to run a script in the
-frame or add an element to it. For that it needs a bug in xterm.js that the [filter](run.md#terminal) lets through, and
-the policy allows no script but our own files.
-
-**To settle before the code:** whether `prerender` and names looked up ahead can be closed. If not, `moat-web` could
-draw the terminal itself. It would use the emulator that the session process already uses ([avt](attach.md#the-screen)),
-and the browser would only put text in cells. Then there is no parser of terminal sequences in the browser, but keys,
-mouse and selection become our work. Firefox and Safari have to be tried, too.
+**Why not xterm.js in a frame,** which was the first design: the frame would have held a parser of the agent's sequences
+and would have needed to be tight. It was tried on 2026-12-27 with xterm.js 6.0.0 in Chromium 159, with a hostile script
+in a frame without an origin. The policy stopped `fetch`, pictures, WebSockets, stylesheets and going to another
+address. It did not stop WebRTC and the clipboard, which the frame could remove first, nor `<link rel="prerender">`,
+which nothing closed. So a bug in xterm.js would have been a way past the proxy.
 
 ### What happened to others
 
@@ -237,22 +234,21 @@ mouse and selection become our work. Firefox and Safari have to be tried, too.
   destination. They do not get the API key, and nothing `moat-web` offers runs a program on the host.
 - **A bug in `moat-web` itself** is worse than that, because it runs with the user's rights.
 - **Extensions of the browser** can read every page, this one as well.
-- **The agent still draws in its frame** and can ask for a password there. What the user copies out of it is the
+- **The agent still draws in its terminal** and can ask for a password there. What the user copies out of it is the
   agent's, too.
+- **The policy of the page is a second layer, and not a tight one.** Should a script of the agent's get into the page
+  nevertheless, it has the key, and ways out such as `prerender` and WebRTC.
 
 ## JavaScript
 
 Everything that runs at the user is [Rust](concept.md#decisions), and a page cannot be. The exception is as small as
 possible: a few files written by hand, without a framework, without npm and without a build step. They are compiled into
-`moat-web`.
-
-xterm.js (MIT, 121 KB compressed) is in the repository as the one file from its package, with its version and checksum.
-Nothing is loaded from elsewhere when the page is used. `make advisories` does not know it, so somebody has to follow
-its releases by hand.
+`moat-web`. There is no JavaScript of anybody else in it, and nothing is loaded from elsewhere when the page is used. Whatever
+can be in Rust is there, such as what a key means to the program in the terminal.
 
 ## From another device
 
-The second step, for a phone or another computer. Moat runs no service for this and still listens only at `127.0.0.1`.
+**Not built yet.** The second step, for a phone or another computer. Moat runs no service for this and still listens only at `127.0.0.1`.
 The user brings the way in: an SSH tunnel, [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) or a
 reverse proxy of their own, which also does the encryption.
 
@@ -274,17 +270,17 @@ Notifications about questions come after that. They would go through the servers
 
 A relay of ours, which works without any of this, belongs to the [platform](concept.md#long-term-goal-a-platform).
 
-## How it will be tested
+## How it is tested
 
 | Test | Needs | Command |
 |---|---|---|
-| Codes and keys: used twice, too late, wrong; `Host`, `Origin`, another website; sizes and times | nothing | `make test` |
-| Taking over and being displaced, a browser that takes nothing, a lost connection, a refused `p`, against a session without a VM | Linux | `make test` |
-| The page in a browser: a hostile frame that tries every way out and every message to the page; the clipboard; a question that is clicked too soon, or gets a key that was meant for the agent | Chromium | `make test-web` |
-| An agent that looks for `moat-web` from the VM ([red-team.md](red-team.md)) | KVM or a Mac | `make test-red-team` |
+| Codes and keys: used twice, too late, wrong; `Host`, `Origin`, another website; sizes and nonsense | nothing | `make test` |
+| Taking over and being displaced, a browser that takes nothing, a lost connection, a refused `p`, against a session that is made up | nothing | `make test` |
+| The screen, keys, the mouse and answers through `remote`, against a real session process | Linux | `make test` |
+| The page in a browser: hostile output stays text, nothing is loaded from elsewhere, and the policy refuses what would be; keys, paste and selection; a question that is clicked too soon, gets a key that was meant for the agent, or does not fit into the window | Chromium | `make test-web` |
+| The agent tries to reach the host's `127.0.0.1` from the VM ([red-team.md](red-team.md)), which is where `moat-web` listens | KVM or a Mac | `make test-red-team` |
 
-`make test-web` is not part of `make check`, so that nobody needs a browser to work on Moat. Firefox and Safari are
-tried by hand before a release.
-
-With the code, [threat-model.md](threat-model.md) gets the attacks above, and [release.md](release.md) the second
-archive.
+`make test-web` drives the browser with the protocol of its developer tools over a pipe, without Node. It takes the
+Chromium or Chrome that is installed, or the program in `MOAT_TEST_BROWSER`, and with `MOAT_TEST_PICTURES=<directory>` it
+leaves pictures of the page. It is not part of `make check`, so that nobody needs a browser to work on Moat. Firefox
+and Safari are not covered: they are tried by hand before a release.

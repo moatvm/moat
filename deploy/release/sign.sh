@@ -16,7 +16,8 @@ version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml")
 
 cd "$1"
 rm -f SHA256SUMS SHA256SUMS.sig
-files="moat-$version-linux-x86_64.tar.gz moat-$version-macos-aarch64.tar.gz moat-$version-sources.tar"
+files="moat-$version-linux-x86_64.tar.gz moat-$version-macos-aarch64.tar.gz moat-$version-sources.tar
+  moat-web-$version-linux-x86_64.tar.gz moat-web-$version-macos-aarch64.tar.gz"
 # shellcheck disable=SC2086 # a list
 (sha256sum $files 2>/dev/null || shasum -a 256 $files) > SHA256SUMS
 ssh-keygen -Y sign -n moat-release -f "$key" SHA256SUMS
