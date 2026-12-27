@@ -1,33 +1,36 @@
 #!/usr/bin/env bash
-# Fetches the source of every Debian package in the image `base`, in exactly the versions that are in it. Many of them are
-# under the GPL, so whoever passes the image on has to offer it (docs/release.md).
+# Fetches the source of every Debian package in the image `base`, in exactly the versions that are in it, and of what
+# those were built with and have parts of. Many of them are under the GPL, so whoever passes the image on has to offer it
+# (docs/release.md).
 #
 #   deploy/images/base-sources.sh IMAGE OUT_DIR
 #
-# IMAGE is there for all PLATFORMS (default: linux/amd64 linux/arm64). OUT_DIR gets a directory for each source package,
-# and in `packages` which binary packages come from which source. What is there already is kept if it is right. Files come
-# from Debian's mirrors or, if they are gone there, from snapshot.debian.org, which has all that ever were. This fails if
-# anything is missing. Needs docker.
+# IMAGE is there for all PLATFORMS (default: linux/amd64 linux/arm64). OUT_DIR is empty or from an earlier call, and gets a
+# directory for each source package. In `packages` is which binary packages come from which source. What is there already
+# is kept if it is right. Files come from Debian's mirrors or, if they are gone there, from snapshot.debian.org, which has
+# all that ever were. This fails if anything is missing. Needs docker with the image store of containerd.
 set -euo pipefail
 
+root=$(cd "$(dirname "$0")/../.." && pwd)
 image=$1
 mkdir -p "$2"
 out=$(cd "$2" && pwd)
 docker=${DOCKER:-docker}
 platforms=${PLATFORMS:-linux/amd64 linux/arm64}
 
-# One line for each binary package: name, version, architecture, its source and the version of that. Then one for each
-# source that something in there was built with and has parts of.
-# shellcheck disable=SC2016 # these are fields of dpkg
-list='dpkg-query -W -f "package \${Package} \${Version} \${Architecture} \${source:Package} \${source:Version}\n"
-  dpkg-query -W -f "\${Built-Using}, \${Static-Built-Using}\n" | tr "," "\n" |
-    sed -n "s/^ *\([^ ]*\) (= \([^)]*\)).*/built-using - - - \1 \2/p"'
-: >"$out/packages.new"
-for platform in $platforms; do
-  "$docker" run --rm --platform "$platform" --network none "$image" sh -c "$list" >>"$out/packages.new"
-done
-sort -u "$out/packages.new" >"$out/packages"
-rm "$out/packages.new"
+if [ -n "$(ls -A "$out")" ] && [ ! -f "$out/sources" ]; then
+  echo "sources: $out has something else in it" >&2
+  exit 1
+fi
+# What earlier calls have put there, also one that has failed.
+cat "$out/sources" "$out/sources.old" 2>/dev/null | sort -u >"$out/sources.new" || true
+mv "$out/sources.new" "$out/sources.old"
+
+# shellcheck disable=SC2086 # PLATFORMS is a list
+"$docker" save "$image" |
+  "$docker" run --rm -i --network none -v "$root/deploy/images/packages.py:/packages.py:ro" "$image" \
+    python3 -I /packages.py $platforms >"$out/packages.new"
+mv "$out/packages.new" "$out/packages"
 awk '{ print $5, $6 }' "$out/packages" | sort -u >"$out/sources"
 
 # The image has all that this needs: curl, jq and sha1sum. It runs as whoever has called this, so that the files are theirs.
@@ -76,10 +79,9 @@ export -f fetch_source
 xargs -P 6 -n 2 bash -c 'fetch_source "$@" || exit 255' fetch </out/sources
 FETCH
 
-# Sources of an earlier image do not belong to this one.
-for dir in "$out"/*/; do
-  dir=$(basename "$dir")
-  version=${dir#*_}
-  grep -qxF "${dir%%_*} ${version//%3a/:}" "$out/sources" || rm -rf "${out:?}/$dir"
+# Sources of an earlier image do not belong to this one. Nothing else is removed.
+comm -23 "$out/sources.old" "$out/sources" | while read -r source version; do
+  rm -rf "${out:?}/${source}_${version//:/%3a}"
 done
+rm "$out/sources.old"
 echo "sources: $(wc -l <"$out/sources" | tr -d ' ') source packages in $out"

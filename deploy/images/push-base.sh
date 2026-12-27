@@ -28,16 +28,18 @@ fail() {
 if [ -n "$push" ]; then
   [ -z "$(git -C "$root" status --porcelain -- images deploy/images)" ] || fail "there are changes that are not committed"
   for name in base base-sources; do
-    # What is in a release stays as it is.
-    if "$docker" buildx imagetools inspect "$registry/$name:$tag" >/dev/null 2>&1; then
+    # What was published stays as it is, also if the registry does not say now whether it is there.
+    if said=$("$docker" buildx imagetools inspect "$registry/$name:$tag" 2>&1); then
       fail "$registry/$name:$tag is there already: take another tag, such as $tag-2"
+    elif [[ $said != *"$name:$tag: not found" ]]; then
+      fail "cannot find out whether $registry/$name:$tag is there already: $said"
     fi
   done
 fi
 
 # Without the attestations of buildx, which would only make the digest another one each time.
 build=("$docker" buildx build --provenance=false --sbom=false --load)
-"${build[@]}" --platform "${platforms// /,}" --target base -t "$registry/base:$tag" "$root/images"
+"${build[@]}" --build-arg "PACKAGES_OF=$tag" --platform "${platforms// /,}" --target base -t "$registry/base:$tag" "$root/images"
 PLATFORMS=$platforms "$root/deploy/images/base-sources.sh" "$registry/base:$tag" "$sources"
 "${build[@]}" -t "$registry/base-sources:$tag" -f "$root/images/sources.Dockerfile" "$sources"
 

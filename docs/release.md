@@ -110,10 +110,10 @@ What cannot be taken back is in **bold**. The rest can be repeated.
 published on GitHub's registry as `ghcr.io/moatvm/base`, so that nobody has to build it. It has a version of its own, a
 date, and changes only when somebody publishes a new one, not with every release.
 
-**It is a Debian with programs under the GPL**, so whoever passes it on has to offer their source. That is a second image
-under the same tag, `ghcr.io/moatvm/base-sources`: the source of every Debian package in `base`, in the version that is in
-it, and of what those were built with and have parts of. The files are Debian's, checked against the checksums of the
-source package. To look at them:
+**It is a Debian with programs under the GPL**, so whoever passes it on has to offer their source. That is a second
+image under the same tag, `ghcr.io/moatvm/base-sources`: the source of every Debian package in any layer of `base`, in
+the version that is in it, and of what those were built with and have parts of, such as the crates in ripgrep. The files
+are Debian's, checked against the checksums of the source package. To look at them:
 
 ```bash
 docker create --name sources ghcr.io/moatvm/base-sources:20261227 sources
