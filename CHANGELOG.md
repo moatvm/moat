@@ -3,7 +3,7 @@
 What changes for somebody who uses Moat. The version is that of all crates and programs in this repository; before 1.0 a
 new minor version may break things, and says so here.
 
-## Unreleased
+## 0.2.0 (2026-12-27)
 
 - `moat web` shows the running sessions in a browser on the same machine: the agent's terminal, open questions and the
   log ([docs/web.md](docs/web.md)). It is optional and needs the program `moat-web`, which is not in the bundle: there
