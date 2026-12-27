@@ -47,6 +47,7 @@ impl Project {
             )
             .expect("policy"),
             repository: Repository::open(&self.0, User::current().expect("user")).expect("repository"),
+            scripts: Vec::new(),
         };
         let server = Arc::new(Server::foreground());
         Session::start(&machine, spec, &server, &|step| eprintln!("{step}")).expect("start")
@@ -298,7 +299,140 @@ fn moat_run(project: &Project, args: &[&str], env: &[(&str, &str)]) -> (Option<i
     (output.status.code(), out, err, log)
 }
 
-/// The same for the real Codex. It asks for nothing that the policy denies, so its settings are right.
+/// Moat's image without an agent.
+fn base() -> String {
+    from_env("MOAT_LIB_DIR").join("images/base").display().to_string()
+}
+
+/// An image without the agent: Moat installs it in the VM. What reads the output of the agent does not see that.
+#[test]
+#[ignore = "needs more than cargo test: make test-session"]
+fn agents_that_are_not_in_the_image_are_installed() {
+    for (agent, variable, key, args, package, says) in [
+        (
+            "claude",
+            "ANTHROPIC_API_KEY",
+            KEY,
+            &["-p", "Say hello"][..],
+            "@anthropic-ai/claude-code@stable",
+            r#""path":"/v1/messages","decision":"allow""#,
+        ),
+        (
+            "codex",
+            "OPENAI_API_KEY",
+            "sk-proj-this-is-not-a-real-key",
+            &["exec", "Say hello"],
+            "@openai/codex@latest",
+            r#""path":"/v1/responses","decision":"allow""#,
+        ),
+    ] {
+        let project = Project::new(&format!("install-{agent}"));
+        let image = base();
+        let args = [&["--image", &image, agent, "--"][..], args].concat();
+        let (code, out, err, log) = moat_run(&project, &args, &[(variable, key)]);
+        assert_eq!(code, Some(1), "{out}\n{err}\n{log}");
+        let told = format!("moat: This image has no {agent}. Installing {package} in the VM, for this session only.");
+        assert!(
+            err.contains(&told) && err.contains("may read packages from registry.npmjs.org"),
+            "{err}"
+        );
+        assert!(err.contains("added ") && !out.contains("added "), "{out}\n{err}");
+        for part in [
+            r#","npm"]"#,
+            &format!(r#""event":"setup","step":"npm install --global {package}","exit":0"#),
+            says,
+            r#""status":401"#,
+        ] {
+            assert!(log.contains(part), "{part} is not in the log:\n{log}");
+        }
+        for denial in [r#""decision":"deny""#, r#""answer":"denied""#, "connection_denied"] {
+            assert!(!log.contains(denial), "{log}");
+        }
+        assert_clean();
+    }
+}
+
+/// Before there is a VM.
+#[test]
+#[ignore = "needs more than cargo test: make test-session"]
+fn an_agent_that_cannot_be_installed_ends_the_session() {
+    let project = Project::new("no-agent");
+    let (key, image) = ([("ANTHROPIC_API_KEY", KEY)], base());
+    let (code, out, err, _) = moat_run(&project, &["claude", "--image", "debian:13"], &key);
+    assert_eq!((code, out.as_str()), (Some(125), ""), "{err}");
+    assert!(
+        err.contains("no claude, and no npm") && err.contains("agents.md#images"),
+        "{err}"
+    );
+    let rule = "[[network.rule]]\nhost = \"registry.npmjs.org\"\naction = \"deny\"\n";
+    fs::write(project.0.join("moat.toml"), rule).expect("write");
+    let (code, out, err, _) = moat_run(&project, &["claude", "--image", &image], &key);
+    assert_eq!((code, out.as_str()), (Some(125), ""), "{err}");
+    assert!(err.contains("rule 1 of the policy denies it"), "{err}");
+    assert_clean();
+}
+
+/// The project's script comes first, then the user's, then the agent. If one fails, that is the end.
+#[test]
+#[ignore = "needs more than cargo test: make test-session"]
+fn scripts_prepare_the_vm() {
+    let project = Project::new("setup");
+    let mine = project.0.join("mine.sh");
+    // Not executable here, and without a line that says what runs it.
+    fs::write(
+        &mine,
+        "echo \"mine $(id -un) $PWD $HOME\" >>/tmp/order; echo made >made\n",
+    )
+    .expect("write");
+    project.sh(
+        r#"mkdir scripts; printf '#!/bin/bash\necho "project $(id -un) $PWD $HOME" >/tmp/order; chmod 666 /tmp/order; echo told\n' >scripts/a.sh
+        chmod +x scripts/a.sh; printf '[setup]\nscript = "scripts/a.sh"\nuser = "root"\n' >moat.toml
+        git add scripts moat.toml; git commit -qm setup"#,
+    );
+    let mine = mine.display().to_string();
+    let args = ["shell", "--setup", &mine, "--", "-c", "cat /tmp/order; cat made"];
+    let (code, out, err, log) = moat_run(&project, &args, &[]);
+    let want = "project root /work /root\nmine agent /work /home/agent\nmade\n";
+    assert_eq!((code, out.as_str()), (Some(0), want), "{err}\n{log}");
+    assert!(
+        err.contains("told\n") && err.contains("1 commit on the branch"),
+        "{err}"
+    );
+    assert!(!log.contains("npm"), "nothing is installed for a shell: {log}");
+
+    // What the VM gets is the commit.
+    project.sh("printf '#!/bin/bash\necho left >left; exit 3\n' >scripts/a.sh");
+    let args = [
+        "shell",
+        "--setup-user=root",
+        "--setup",
+        &mine,
+        "--",
+        "-c",
+        "cat /tmp/order",
+    ];
+    let (code, out, err, _) = moat_run(&project, &args, &[]);
+    assert_eq!(
+        (code, out.as_str()),
+        (Some(0), "project root /work /root\nmine root /work /root\n"),
+        "{err}"
+    );
+    project.sh("git commit -qam fail");
+    let branches = "git for-each-ref refs/heads/moat | wc -l";
+    let before = project.sh(branches);
+    let (code, out, err, log) = moat_run(&project, &["shell", "--", "-c", "echo agent"], &[]);
+    assert_eq!((code, out.as_str()), (Some(125), ""), "{err}");
+    assert!(err.contains("scripts/a.sh has failed with exit code 3"), "{err}");
+    assert!(
+        log.contains(r#""event":"setup","step":"scripts/a.sh","exit":3"#),
+        "{log}"
+    );
+    assert_eq!(project.sh(branches), before, "there is no work of an agent");
+    assert_clean();
+}
+
+/// The same for the real Codex. It asks for nothing that the policy denies, so its settings are right. It is in the image,
+/// so nothing is installed and npm stays closed.
 #[test]
 #[ignore = "needs more than cargo test: make test-session"]
 fn codex_reaches_the_api() {
@@ -310,6 +444,7 @@ fn codex_reaches_the_api() {
     assert!(err.contains("401"), "{out}\n{err}\n{log}");
     assert!(log.contains(r#""path":"/v1/responses","decision":"allow""#), "{log}");
     assert!(log.contains(r#""status":401"#), "{log}");
+    assert!(!err.contains("Installing") && !log.contains("npm"), "{err}\n{log}");
     for denial in [r#""decision":"deny""#, r#""answer":"denied""#, "connection_denied"] {
         assert!(!log.contains(denial), "{log}");
     }

@@ -19,6 +19,7 @@ use serde::de::DeserializeOwned;
 use crate::agent::SHELL;
 use crate::keys::Key;
 use crate::signals::Signals;
+use crate::terminal::Streams;
 use crate::user::{self, User};
 use crate::view::{self, Viewed};
 use crate::wire::{self, Event, Info, Op, Open, Start, State, VERSION};
@@ -247,7 +248,7 @@ impl Running {
         }
         let runtime = runtime()?;
         let signals = Signals::start(runtime.handle(), &[], None)?;
-        terminal::attach(&Arc::new(Guest::new(self.clone())), &exec, &signals)
+        terminal::attach(&Arc::new(Guest::new(self.clone())), &exec, &signals, Streams::Ours)
     }
 
     /// Takes the commits the agent has made so far over into the user's repository, while it goes on. All of that happens

@@ -1,13 +1,15 @@
 //! `moat run`: reads the policy and the credentials, and starts a session with them.
 
-use std::io::{self, IsTerminal};
+use std::fs::File;
+use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use moatvm_policy::{HostName, HostPattern, Mode, Policy, Preset};
+use moatvm_policy::{HostName, HostPattern, Mode, Policy, Preset, Setup};
 use moatvm_rootfs::Reference;
 use moatvm_session::agent::{self, Access, Agent, Provider};
+use moatvm_session::setup::{Origin, Script};
 use moatvm_session::{Error, Imported, Machine, Repository, Server, Session, Spec, User, Viewed, client, hide_memory};
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +70,9 @@ pub struct RunArgs {
     pub subscription: bool,
     /// Whether to use `moat.toml` without asking the user.
     pub trust_policy: bool,
+    /// A file with a script that runs in the VM before the program, and who runs it there.
+    pub setup: Option<String>,
+    pub setup_user: Option<String>,
     /// For the program.
     pub args: Vec<String>,
 }
@@ -230,6 +235,18 @@ fn session(args: RunArgs, values: Values, file: Option<String>, server: &Arc<Ser
         }
     }
 
+    let mut scripts = Vec::new();
+    let project = Setup::from_toml(file.as_deref().unwrap_or_default());
+    if let Some(Setup { script, user }) = project.map_err(|e| Error::Invalid(format!("moat.toml: {e}")))? {
+        let origin = Origin::Project(script);
+        scripts.push(Script { origin, user });
+    }
+    if let Some(path) = &args.setup {
+        let origin = read_script(Path::new(path)).map_err(|e| Error::Invalid(format!("--setup {path}: {e}")))?;
+        let user = args.setup_user;
+        scripts.push(Script { origin, user });
+    }
+
     if repository.dirty {
         say("there are uncommitted changes, and the agent does not get them: it starts from the last commit");
     }
@@ -243,6 +260,7 @@ fn session(args: RunArgs, values: Values, file: Option<String>, server: &Arc<Ser
         agent,
         policy,
         repository,
+        scripts,
     };
     // Between the steps there is only something to see for a person.
     let watched = interactive || io::stderr().is_terminal();
@@ -256,6 +274,8 @@ fn session(args: RunArgs, values: Values, file: Option<String>, server: &Arc<Ser
         session.branch(),
         session.log().display()
     ));
+    // If this fails there is no agent, and so no work of it. The VM ends with the session.
+    session.set_up()?;
     let ended = session.run();
     // Also when the connection to the agent broke: what it has done so far may still be there.
     let outcome = session.finish()?;
@@ -270,6 +290,24 @@ fn session(args: RunArgs, values: Values, file: Option<String>, server: &Arc<Ser
     }
     let exit = ended?;
     Ok(if exit.code == 0 { EXIT_OK } else { exit.code })
+}
+
+/// The most that a script may have.
+const MAX_SCRIPT: u64 = 1 << 20;
+
+/// Reads the user's own setup script.
+fn read_script(path: &Path) -> io::Result<Origin> {
+    // Opening a pipe would wait for somebody who writes to it.
+    if !path.metadata()?.is_file() {
+        return Err(io::Error::other("not an ordinary file"));
+    }
+    let mut content = Vec::new();
+    File::open(path)?.take(MAX_SCRIPT + 1).read_to_end(&mut content)?;
+    if content.len() as u64 > MAX_SCRIPT {
+        return Err(io::Error::other("larger than 1 MiB"));
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    Ok(Origin::Host { name, content })
 }
 
 /// The commits of a session in words.
@@ -431,6 +469,31 @@ mod tests {
             err.contains("/nonexistent/images/codex") && err.contains("deploy/build-images.sh"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn the_users_script_is_a_file_that_is_not_too_large() {
+        let dir = std::env::temp_dir().join(format!("moat-setup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let file = dir.join("my setup.sh");
+        let largest = vec![b'x'; 1 << 20];
+        std::fs::write(&file, &largest).expect("write");
+        let want = Origin::Host {
+            name: "my setup.sh".to_owned(),
+            content: largest,
+        };
+        assert_eq!(read_script(&file).ok(), Some(want));
+        std::fs::write(&file, vec![b'x'; (1 << 20) + 1]).expect("write");
+        for (path, why) in [
+            (&file, "larger than 1 MiB"),
+            (&dir, "not an ordinary file"),
+            (&PathBuf::from("/dev/zero"), "not an ordinary file"),
+            (&dir.join("nothing"), "No such file"),
+        ] {
+            let err = read_script(path).expect_err(why).to_string();
+            assert!(err.contains(why), "{err}");
+        }
+        std::fs::remove_dir_all(&dir).expect("remove");
     }
 
     #[test]

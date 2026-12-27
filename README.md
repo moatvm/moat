@@ -71,6 +71,10 @@ Ctrl-Q and then `d` leaves Claude Code running, as does closing the window; `moa
 runs whatever you like. How to give it credentials that it never sees, and how to make an image, is in
 [docs/agents.md](docs/agents.md).
 
+If the image does not have the agent, Moat installs it in the VM at every start, and the session may read packages from
+npm then ([docs/agents.md](docs/agents.md#an-image-without-the-agent)). A script in `moat.toml` or with `--setup`
+prepares the VM before the agent starts ([docs/setup.md](docs/setup.md)).
+
 `moat ls` shows what each session takes of the CPUs and the memory, `moat images` which images Moat has converted, and
 `moat images prune` removes those that no session uses ([docs/housekeeping.md](docs/housekeeping.md)).
 

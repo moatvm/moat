@@ -47,6 +47,13 @@ pub enum Event<'a> {
         /// The directory of the user's repository.
         repository: &'a str,
     },
+    /// A step of the setup has ended. What comes after the last one is the agent's.
+    Setup {
+        /// What it was, such as `npm install -g @openai/codex@latest`.
+        step: &'a str,
+        /// Its exit code, as the guest says. `None` if nobody knows it.
+        exit: Option<u8>,
+    },
     /// The session has ended.
     End {
         /// The exit code of the agent, as the guest says. `None` if it did not get that far.

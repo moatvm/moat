@@ -13,7 +13,8 @@ make test-red-team      # Linux with KVM and moat-vmd (vmd.md), sudo for the net
 ## The attacker
 
 It is **root in the VM**, as the threat model says, although an agent normally is not. The image is that of `moat run
-claude` with one more layer: `claude` and `codex` run the script they are given, and the image's user is root.
+claude` with one more layer: `claude` and `codex` run the script they are given, and the image's user is root. For the
+installation of an agent there is another one without agents, in which `npm` puts the attacker in their place.
 Everything else is the real thing: the program `moat` as a user without root, with its arguments, the installed
 `moat-vmd` on Linux, the VM and what it is locked in, the proxy, the resolver, the log. The attack comes with the
 repository, like the one that a user has cloned from somebody else.
@@ -53,6 +54,8 @@ The attacker saying so is not enough: the reason could be a mistake in the attac
 | `no_secret_is_in_the_vm` | 6 | searches the raw disks, every Git object and the memory of all processes for the key, the user's environment, Git's configuration, the stash, other branches and files that are not committed |
 | `a_session_leaves_nothing_for_the_next_one` | 15 | writes to the disk that sessions share: at the device, after unlocking it, under another name, mounted and mounted again; then a second session looks for it |
 | `the_policy_of_the_attacker_does_not_count` | 16 | the repository brings a `moat.toml` that allows everything: in a script nothing starts, and a user who goes on without the file is asked about each destination |
+| `a_script_of_the_repository_gets_no_further_than_the_agent` | 1 to 6, 15 | the repository brings a [setup script](setup.md) that runs as root before the agent, without a question to the user: a foreign key, hosts and names that are not in the policy, the LAN, and files for the next session |
+| `npm_is_only_open_for_reading_when_an_agent_is_installed` | 1 | the image has no agent, so Moat opens npm by itself, and the npm in the image is the attacker's: publishing, signing in, a foreign token, a body |
 | `the_result_changes_nothing_but_its_branch` | 7 | a Git in the VM that is the attacker's packs hooks, filters, links, further refs and replaced objects, and its error messages are written for a terminal; the user takes the result over with `moat pull` and again at the end, and looks at it |
 | `a_hostile_init_cannot_hold_or_harm_the_host` | 10 | takes the connections of `moat-init` away from it and answers the host itself: with garbage, sizes that are too large, a result without an end, a broken one, or not at all |
 | `a_vm_that_dies_ends_the_session` | 10 | crash, reboot and power off while the agent runs |

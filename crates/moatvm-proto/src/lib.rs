@@ -22,3 +22,6 @@ pub const INPUT_WINDOW: u32 = 256 << 10;
 
 /// The vsock port `moat-init` listens on in the guest.
 pub const PORT: u32 = 1024;
+
+/// Where `moat-init` looks for programs when the environment has no `PATH`, as container runtimes do.
+pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";

@@ -1,0 +1,472 @@
+//! What comes on top of the image when a session starts: the agent, if the image does not have it, and scripts of the
+//! project and of the user. The design is in `docs/setup.md`.
+//!
+//! All of it runs in the VM, with the network of the agent. What the policy has to allow for it is decided here, before
+//! there is a VM that could have a say in it.
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use moatvm_log::{Event, Log};
+use moatvm_policy::{Decision, HostName, Policy, Preset, Request, RequestPath, Source};
+use moatvm_proto::host::{Dial, Guest};
+use moatvm_proto::{Exec, Exit, printable};
+
+use crate::server::Server;
+use crate::signals::Signals;
+use crate::terminal::{self, Streams};
+use crate::workspace;
+use crate::{Error, Result};
+
+/// What installs the agents.
+pub(crate) const NPM: &str = "npm";
+/// Where npm gets them from. The policy opens no other registry for it.
+const REGISTRY: &str = "registry.npmjs.org";
+const HELP: &str = "https://github.com/moatvm/moat/blob/main/docs/agents.md#images";
+
+/// Installs packages for everybody in the VM, and leaves nothing else behind. Arguments: those for `npm install`.
+const INSTALL: &str = r#"cache=$(mktemp -d) || exit
+npm install --global --no-fund --no-audit --no-update-notifier --cache "$cache" "$@"
+code=$?
+rm -rf "$cache"
+exit "$code""#;
+
+/// Whether a program starts. Arguments: the program.
+const STARTS: &str = r#"command -v "$1" >/dev/null || { echo "it is not in the PATH" >&2; exit 1; }
+"$1" --version >/dev/null"#;
+
+/// Runs a script that is executable. A shell also takes one without a line that says what runs it. Arguments: the path.
+const RUN: &str = r#"exec "$1""#;
+
+/// Where the user's script is in the VM.
+const USERS_SCRIPT: &str = "/run/moat-setup/script";
+/// How long it may take to get there.
+const COPY: Duration = Duration::from_secs(60);
+
+/// How an agent gets into a VM whose image does not have it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Install {
+    /// What the agent is called in the `PATH`.
+    pub program: &'static str,
+    /// The scope of its package on npm, without the `@`, and the name.
+    scope: &'static str,
+    name: &'static str,
+    /// The version, or the tag of one.
+    version: &'static str,
+    /// Whether the package has a script of its own, without which it does not work.
+    has_script: bool,
+}
+
+impl Install {
+    /// `stable` is about a week old, which leaves time to notice that a version does not work behind the proxy.
+    pub const CLAUDE: Self = Self {
+        program: "claude",
+        scope: "anthropic-ai",
+        name: "claude-code",
+        version: "stable",
+        has_script: true,
+    };
+    pub const CODEX: Self = Self {
+        program: "codex",
+        scope: "openai",
+        name: "codex",
+        version: "latest",
+        has_script: false,
+    };
+    /// All programs that an image can have already.
+    const ALL: [Self; 2] = [Self::CLAUDE, Self::CODEX];
+
+    /// The programs that decide what has to be done, for the store of the images.
+    pub(crate) fn programs() -> Vec<&'static str> {
+        Self::ALL.iter().map(|install| install.program).chain([NPM]).collect()
+    }
+
+    /// The arguments for [`INSTALL`].
+    fn arguments(&self) -> Vec<String> {
+        let mut arguments = vec![
+            format!("--registry=https://{REGISTRY}/"),
+            // An image can have another one for the scope.
+            format!("--@{}:registry=https://{REGISTRY}/", self.scope),
+        ];
+        if self.has_script {
+            // npm 12 and newer leave it out otherwise, and do not fail.
+            arguments.push(format!("--allow-scripts=@{}/{}", self.scope, self.name));
+        }
+        arguments.push(self.to_string());
+        arguments
+    }
+
+    /// Makes `policy` allow what this needs, or says why it cannot be installed. `has` says which programs the image
+    /// has, and `asks` whether there is somebody to ask. Returns whether the policy allows more than before.
+    pub(crate) fn open(&self, has: impl Fn(&str) -> bool, policy: &mut Policy, asks: bool) -> Result<bool> {
+        let program = self.program;
+        if !has(NPM) {
+            return Err(Error::Invalid(format!(
+                "this image has no {program}, and no npm with which Moat could install it in the VM. Use an image that \
+                 has one of them: {HELP}"
+            )));
+        }
+        let opens = !policy.presets.contains(&Preset::Npm);
+        if opens {
+            policy.presets.push(Preset::Npm);
+        }
+        // What the package is, and the package itself. Rules of the user come before the preset.
+        let paths = [
+            format!("/@{}/{}", self.scope, self.name),
+            format!("/@{}/{1}/-/{1}-1.0.0.tgz", self.scope, self.name),
+        ];
+        for path in &paths {
+            let (Some(host), Some(path)) = (HostName::parse(REGISTRY), RequestPath::parse(path)) else {
+                continue;
+            };
+            let decision = policy.decide(&Request {
+                host: &host,
+                encrypted: true,
+                method: "GET",
+                path: &path,
+                query: None,
+            });
+            let why = match decision {
+                Decision::Allow(_) => continue,
+                Decision::Ask(_) if asks => continue,
+                Decision::Ask(by) => format!("{} asks about it, and nobody can be asked without a terminal", Rule(by)),
+                Decision::Deny(by) => format!("{} denies it", Rule(by)),
+            };
+            return Err(Error::Invalid(format!(
+                "this image has no {program}, and Moat cannot install it in the VM: that needs to read packages from \
+                 {REGISTRY}, and {why}. Change the rule, or use an image that has {program}: {HELP}"
+            )));
+        }
+        Ok(opens)
+    }
+}
+
+/// What npm is told to install.
+impl fmt::Display for Install {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "@{}/{}@{}", self.scope, self.name, self.version)
+    }
+}
+
+/// What has decided, for whoever has written it.
+struct Rule(Source);
+
+impl fmt::Display for Rule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Source::Rule(index) => write!(f, "rule {} of the policy", index + 1),
+            Source::Preset(_) | Source::Mode => f.write_str("the policy"),
+        }
+    }
+}
+
+/// A script that runs in the VM before the agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Script {
+    pub origin: Origin,
+    /// Who runs it. `None`: the user of the image.
+    pub user: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// A file of the repository, with its path there. It is run as it was committed.
+    Project(String),
+    /// A file of the user's, with its name and what is in it.
+    Host { name: String, content: Vec<u8> },
+}
+
+/// One after the other these prepare the VM.
+#[derive(Clone, Debug)]
+pub(crate) enum Step {
+    Install {
+        install: Install,
+        /// Whether the policy allows more because of it.
+        opens: bool,
+    },
+    Script(Script),
+}
+
+/// The step for the log and for messages.
+impl fmt::Display for Step {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Install { install, .. } => write!(f, "npm install --global {install}"),
+            Self::Script(Script { origin, .. }) => match origin {
+                Origin::Project(path) => f.write_str(&printable(path)),
+                Origin::Host { name, .. } => write!(f, "--setup {}", printable(name)),
+            },
+        }
+    }
+}
+
+impl Step {
+    /// What the user has to know before it runs.
+    fn announcement(&self) -> String {
+        match self {
+            Self::Install { install, opens } => {
+                let mut text = format!(
+                    "This image has no {}. Installing {install} in the VM, for this session only.",
+                    install.program
+                );
+                if *opens {
+                    text += &format!("\nThe session may read packages from {REGISTRY} for that.");
+                }
+                text + &format!("\nTo skip this, use an image that has it: {HELP}")
+            }
+            Self::Script(Script { origin, user }) => {
+                let user = user.as_ref().map_or_default(|user| format!(" as {}", printable(user)));
+                let script = match origin {
+                    Origin::Project(path) => format!("the project's setup script {}", printable(path)),
+                    Origin::Host { name, .. } => format!("your setup script {}", printable(name)),
+                };
+                format!("running {script} in the VM{user}")
+            }
+        }
+    }
+
+    /// The program for the VM. `agent` is how the agent runs there: in the workspace.
+    fn exec(&self, agent: &Exec) -> Exec {
+        let shell = |script: &str, args: Vec<String>| {
+            let words = ["sh", "-c", script, "moat"].into_iter().map(str::to_owned);
+            words.chain(args).collect()
+        };
+        let (args, user, cwd) = match self {
+            // For everybody, wherever npm puts that. Not in the workspace, where the repository could tell it something.
+            Self::Install { install, .. } => (shell(INSTALL, install.arguments()), Some("0:0"), "/"),
+            Self::Script(Script { origin, user }) => {
+                let path = match origin {
+                    Origin::Project(path) => format!("{}/{path}", agent.cwd),
+                    Origin::Host { .. } => USERS_SCRIPT.to_owned(),
+                };
+                (shell(RUN, vec![path]), user.as_deref(), agent.cwd.as_str())
+            }
+        };
+        let mut exec = Exec {
+            args,
+            cwd: cwd.to_owned(),
+            tty: None,
+            ..agent.clone()
+        };
+        if let Some(user) = user {
+            user.clone_into(&mut exec.user);
+            // That of the image's user. The guest knows the right one.
+            exec.env.remove("HOME");
+        }
+        exec
+    }
+}
+
+/// Runs the steps one after the other. If this fails the agent must not start.
+pub(crate) fn run<D: Dial + Send + Sync + 'static>(
+    steps: &[Step],
+    agent: &Exec,
+    server: &Server,
+    guest: &Arc<Guest<D>>,
+    signals: &Signals,
+    log: &Log,
+) -> Result<()> {
+    for step in steps {
+        server.announce(&step.announcement());
+        let exec = step.exec(agent);
+        if let Step::Script(Script {
+            origin: Origin::Host { content, .. },
+            ..
+        }) = step
+        {
+            guest
+                .put_file(USERS_SCRIPT, 0o755, &exec.user, content.as_slice(), COPY)
+                .map_err(|e| Error::Guest(format!("copy the script of {step} into the VM: {e}")))?;
+        }
+        let result = if server.has_terminal() {
+            server.run_step(guest, &exec, signals)
+        } else {
+            server.runs();
+            terminal::attach(guest, &exec, signals, Streams::Aside)
+        };
+        let stopped = signals.pause();
+        // As at the end of a session: what has happened does not change if this cannot be written.
+        let _ = log.record(&Event::Setup {
+            step: &step.to_string(),
+            exit: result.as_ref().ok().map(|exit| exit.code),
+        });
+        if stopped {
+            return Err(Error::Guest(format!(
+                "the session was stopped during its setup ({step}), so the agent was not started"
+            )));
+        }
+        let Exit { code, .. } = result.map_err(|e| Error::Guest(format!("setup: {step}: {e}")))?;
+        if code != 0 {
+            let how = match code {
+                INTERRUPTED => "was interrupted".to_owned(),
+                _ => format!("has failed with exit code {code}"),
+            };
+            return Err(Error::Guest(format!(
+                "setup: {step} {how}, so the session ends and the agent was not started"
+            )));
+        }
+        if let Step::Install { install, .. } = step {
+            workspace::check(guest, agent, STARTS, &[install.program]).map_err(|e| {
+                Error::Guest(format!(
+                    "npm has installed {install}, but {} does not start in this image: {e}",
+                    install.program
+                ))
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// What a shell exits with when it was ended with Ctrl-C.
+const INTERRUPTED: u8 = 130;
+
+#[cfg(test)]
+mod tests {
+    use moatvm_policy::Mode;
+
+    use super::*;
+    use crate::workspace::GUEST_DIR;
+
+    fn policy(text: &str, mode: Mode) -> Policy {
+        Policy::from_toml(text, mode).expect(text)
+    }
+
+    #[test]
+    fn what_the_policy_has_to_allow() {
+        let everything = |_: &str| true;
+        let rule = |more: &str| format!("[[network.rule]]\nhost = \"registry.npmjs.org\"\n{more}\n");
+        for (text, asks, want) in [
+            // It cannot work without, so nobody is asked.
+            (String::new(), false, Ok(true)),
+            ("[network]\npresets = [\"npm\"]".to_owned(), false, Ok(false)),
+            ("[network]\nmode = \"allow\"".to_owned(), false, Ok(true)),
+            (rule("action = \"allow\""), false, Ok(true)),
+            // About something else.
+            (rule("action = \"deny\"\nmethods = [\"PUT\"]"), false, Ok(true)),
+            (rule("action = \"deny\"\npath = \"/left-pad/**\""), false, Ok(true)),
+            (rule("action = \"deny\""), true, Err("rule 1 of the policy denies it")),
+            (
+                rule("action = \"deny\"\npath = \"/@anthropic-ai/claude-code/**\""),
+                true,
+                Err("rule 1 of the policy denies it"),
+            ),
+            (rule("action = \"ask\""), true, Ok(true)),
+            (rule("action = \"ask\""), false, Err("nobody can be asked")),
+        ] {
+            let mut policy = policy(&text, Mode::Deny);
+            let got = Install::CLAUDE.open(everything, &mut policy, asks);
+            match want {
+                Ok(opens) => {
+                    assert_eq!(got.expect(&text), opens, "{text}");
+                    let npm = policy.presets.iter().filter(|preset| **preset == Preset::Npm).count();
+                    assert_eq!(npm, 1, "{text}");
+                }
+                Err(why) => {
+                    let err = got.expect_err(&text).to_string();
+                    assert!(err.contains(why) && err.contains("has claude: https://"), "{err}");
+                }
+            }
+        }
+        let err = Install::CODEX.open(|program| program == "codex", &mut Policy::default(), true);
+        let err = err.expect_err("no npm").to_string();
+        assert!(err.contains("no codex, and no npm"), "{err}");
+    }
+
+    /// Reading is all that is open, in every mode.
+    #[test]
+    fn nothing_can_be_published() {
+        for mode in [Mode::Deny, Mode::Ask, Mode::Allow] {
+            let mut policy = policy("", mode);
+            Install::CODEX.open(|_| true, &mut policy, true).expect("open");
+            for (method, allowed) in [("GET", true), ("PUT", false), ("POST", false), ("DELETE", false)] {
+                let decision = policy.decide(&Request {
+                    host: &HostName::parse(REGISTRY).expect("host"),
+                    encrypted: true,
+                    method,
+                    path: &RequestPath::parse("/@openai%2fcodex").expect("path"),
+                    query: None,
+                });
+                assert_eq!(matches!(decision, Decision::Allow(_)), allowed, "{mode:?} {method}");
+            }
+        }
+    }
+
+    #[test]
+    fn who_runs_what() {
+        let agent = Exec {
+            args: vec!["claude".to_owned()],
+            env: [("HOME", "/home/agent"), ("PATH", "/bin")]
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .into(),
+            cwd: GUEST_DIR.to_owned(),
+            user: "agent".to_owned(),
+            tty: None,
+        };
+        let script = |origin, user: Option<&str>| {
+            Step::Script(Script {
+                origin,
+                user: user.map(str::to_owned),
+            })
+        };
+        let host = || Origin::Host {
+            name: "my.sh".to_owned(),
+            content: Vec::new(),
+        };
+        for (step, last, user, cwd, home) in [
+            (
+                Step::Install {
+                    install: Install::CLAUDE,
+                    opens: true,
+                },
+                "@anthropic-ai/claude-code@stable",
+                "0:0",
+                "/",
+                None,
+            ),
+            (
+                script(Origin::Project("a/b.sh".to_owned()), None),
+                "/work/a/b.sh",
+                "agent",
+                "/work",
+                Some("/home/agent"),
+            ),
+            (script(host(), Some("root")), USERS_SCRIPT, "root", "/work", None),
+        ] {
+            let exec = step.exec(&agent);
+            assert_eq!(exec.args.last().map(String::as_str), Some(last));
+            assert_eq!((exec.user.as_str(), exec.cwd.as_str()), (user, cwd), "{step}");
+            assert_eq!(exec.env.get("HOME").map(String::as_str), home, "{step}");
+            assert_eq!(exec.env["PATH"], "/bin");
+        }
+        assert_eq!(script(host(), None).to_string(), "--setup my.sh");
+    }
+
+    /// npm 12 and newer leave scripts out, and it still counts as a success.
+    #[test]
+    fn npm_gets_the_package_from_its_registry_and_may_run_its_script() {
+        let claude = Install::CLAUDE.arguments();
+        assert!(claude.contains(&"--allow-scripts=@anthropic-ai/claude-code".to_owned()));
+        assert!(claude.contains(&"--@anthropic-ai:registry=https://registry.npmjs.org/".to_owned()));
+        let codex = Install::CODEX.arguments();
+        assert!(!codex.iter().any(|argument| argument.contains("scripts")), "{codex:?}");
+    }
+
+    #[test]
+    fn the_user_is_told_what_happens_and_why() {
+        let text = |opens| {
+            Step::Install {
+                install: Install::CLAUDE,
+                opens,
+            }
+            .announcement()
+        };
+        assert_eq!(
+            text(true),
+            "This image has no claude. Installing @anthropic-ai/claude-code@stable in the VM, for this session only.\n\
+             The session may read packages from registry.npmjs.org for that.\n\
+             To skip this, use an image that has it: https://github.com/moatvm/moat/blob/main/docs/agents.md#images"
+        );
+        assert_eq!(text(false).lines().count(), 2, "that was allowed before");
+    }
+}

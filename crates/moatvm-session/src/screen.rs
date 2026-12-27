@@ -60,8 +60,25 @@ impl Screen {
     pub fn push(&mut self, input: &[u8], out: &mut Vec<u8>) -> bool {
         let start = out.len();
         self.filter.push(input, out);
+        self.feed(&out[start..])
+    }
+
+    /// One program has ended, and another one gets the terminal: undoes what the first one has switched on, and goes to
+    /// a line of its own. What is on the screen stays. Appends to `out` what a terminal has to get for that.
+    pub fn settle(&mut self, out: &mut Vec<u8>) {
+        let start = out.len();
+        self.filter.reset(out);
+        self.feed(&out[start..]);
+        if !self.is_at_line_start() {
+            self.feed(b"\r\n");
+            out.extend_from_slice(b"\r\n");
+        }
+    }
+
+    /// Has the emulator follow. Returns false if it could not.
+    fn feed(&mut self, output: &[u8]) -> bool {
         // The filter only writes whole characters.
-        let text = String::from_utf8_lossy(&out[start..]);
+        let text = String::from_utf8_lossy(output);
         let (parser, terminal) = (&mut self.parser, &mut self.terminal);
         let columns = self.size.cols;
         let fed = catch_unwind(AssertUnwindSafe(|| {

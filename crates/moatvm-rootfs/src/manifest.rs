@@ -114,6 +114,14 @@ pub struct RunConfig {
     pub user: String,
 }
 
+impl RunConfig {
+    /// The value of a variable in the environment. If it is there twice, the last one counts.
+    pub fn variable(&self, name: &str) -> Option<&str> {
+        let mut entries = self.env.iter().rev().filter_map(|entry| entry.split_once('='));
+        entries.find_map(|(key, value)| (key == name).then_some(value))
+    }
+}
+
 /// Reads the image configuration.
 pub fn parse_config(bytes: &[u8]) -> Result<RunConfig> {
     #[derive(Deserialize)]

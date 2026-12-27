@@ -14,7 +14,9 @@ use super::*;
 use crate::client::{self, Found, Running};
 use crate::keys::Key;
 use crate::pty::Pty;
+use crate::setup::{self, Origin, Script, Step};
 use crate::state::{self, SessionDir};
+use crate::terminal::{self, Streams};
 use crate::view::Viewed;
 use crate::workspace::{
     self,
@@ -23,8 +25,9 @@ use crate::workspace::{
 
 /// The directory of a test, for the processes it starts.
 const STATE: &str = "MOAT_TEST_STATE";
-/// What the agent does: a shell script.
+/// What the agent does: a shell script. Those before a line with [`NEXT`] are steps of the setup.
 const SCRIPT: &str = "MOAT_TEST_SCRIPT";
+const NEXT: &str = "\n%%\n";
 
 const RUN: &str = "server::tests::run_process";
 const ATTACH: &str = "server::tests::attach_process";
@@ -117,6 +120,23 @@ fn counters(state: &Path) -> moatvm_vm::Usage {
     }
 }
 
+/// Puts the steps into the workspace, which is `dir`, and returns them and what is left for the agent.
+fn steps(script: &str, dir: &Path) -> (Vec<Step>, String) {
+    let mut scripts: Vec<_> = script.split(NEXT).collect();
+    let agent = scripts.pop().unwrap_or_default().to_owned();
+    let step = |(number, content): (usize, &&str)| {
+        let name = format!("step-{number}");
+        let path = dir.join(&name);
+        fs::write(&path, content).expect("write");
+        fs::set_permissions(&path, Permissions::from_mode(0o755)).expect("chmod");
+        Step::Script(Script {
+            origin: Origin::Project(name),
+            user: None,
+        })
+    };
+    (scripts.iter().enumerate().map(step).collect(), agent)
+}
+
 /// What `moat run` does, without a VM and without a repository.
 #[test]
 #[ignore = "not a test, but a process for one"]
@@ -145,6 +165,8 @@ fn session_process() {
     }
     server.measure(counters(&state), 4 << 30);
     let guest = Arc::new(guest());
+    let (steps, script) = steps(&script, &state);
+    let log = Log::new(File::create(state.join("log")).expect("the log"), u64::MAX);
     let exec = Exec {
         args: ["sh", "-c", &script].map(str::to_owned).to_vec(),
         user: format!("{}:{}", geteuid(), getegid()),
@@ -154,14 +176,51 @@ fn session_process() {
             ("PROXY".to_owned(), proxy(&server, &runtime, &state)),
         ]
         .into(),
+        cwd: state.display().to_string(),
         ..Exec::default()
     };
     server.connect(&exec, Arc::new(|| UnixStream::connect(guest_socket())));
-    let exit = server.run_agent(&guest, &exec, &signals).expect("run");
-    server.disconnect();
-    server.say("1 commit on the branch");
+    let set_up = setup::run(&steps, &exec, &server, &guest, &signals, &log);
+    let code = if let Err(e) = set_up {
+        server.end_terminal();
+        server.disconnect();
+        server.say(&e.to_string());
+        125
+    } else {
+        let exit = server.run_agent(&guest, &exec, &signals).expect("run");
+        server.disconnect();
+        server.say("1 commit on the branch");
+        exit.code
+    };
     drop((signals, dir));
-    server.end(exit.code);
+    server.end(code);
+}
+
+/// The same without a terminal, for a script or a pipe.
+#[test]
+#[ignore = "not a test, but a process for one"]
+fn foreground_process() {
+    let (Some(state), Some(script)) = (from_env(STATE).map(PathBuf::from), from_env(SCRIPT)) else {
+        return;
+    };
+    let server = Server::foreground();
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let signals = Signals::start(runtime.handle(), &[], None).expect("signals");
+    let (steps, script) = steps(&script, &state);
+    let exec = Exec {
+        args: ["sh", "-c", &script].map(str::to_owned).to_vec(),
+        user: format!("{}:{}", geteuid(), getegid()),
+        cwd: state.display().to_string(),
+        ..Exec::default()
+    };
+    let (guest, log) = (Arc::new(guest()), Log::new(io::sink(), u64::MAX));
+    signals.set_up(true);
+    if let Err(e) = setup::run(&steps, &exec, &server, &guest, &signals, &log) {
+        return server.say(&e.to_string());
+    }
+    signals.set_up(false);
+    let exit = terminal::attach(&guest, &exec, &signals, Streams::Ours).expect("attach");
+    assert_eq!(exit.code, 0);
 }
 
 /// The port of a proxy that asks about everything. It lets the agent out for real, so the tests use names that cannot
@@ -665,4 +724,159 @@ fn a_question_waits_for_whoever_comes_back() {
     second.type_in(b"0");
     second.wait_for("<Ended(0)>");
     assert!(attach.wait().expect("wait").success());
+}
+
+/// The steps of the setup and the agent have one terminal, one after the other.
+#[test]
+fn the_setup_comes_before_the_agent_on_the_same_terminal() {
+    let setup = Setup::new("setup");
+    let mut first = Pty::new(24, 80);
+    // The first one leaves the terminal in a mess and wants to write to the clipboard.
+    let script = [
+        r"printf 'one\033]52;c;AAAA\007\033[?1049h\033[?1003h\033[31m'; echo 1 >order",
+        "#!/bin/sh\nstty raw -echo; printf 'two '; echo \"key$(head -c 1 | od -An -tx1)\"; stty sane; echo 2 >>order; stty size",
+        "cat order; stty size; echo ready; read -r line; echo \"got $line\"; exit 4",
+    ]
+    .join(NEXT);
+    let mut run = setup.start(&mut first, &script, "two ");
+    let order = [
+        "running the project's setup script step-0",
+        "one",
+        "\x1b[?1049h",
+        "\x1b[?1049l",
+        "moat: running the project's setup script step-1",
+        "two ",
+    ];
+    let mut rest = first.seen.as_str();
+    for part in order {
+        let at = rest
+            .find(part)
+            .unwrap_or_else(|| panic!("{part:?} is missing: {:?}", first.seen));
+        rest = &rest[at + part.len()..];
+    }
+    assert!(!first.seen.contains("]52;"), "{:?}", first.seen);
+    assert!(!first.canonical(), "keys go to the setup");
+
+    // It can be left as the agent can, and the next one sees what is on the screen, in its size.
+    first.type_in(b"\x11");
+    first.wait_for("leave: the agent goes on");
+    first.type_in(b"d");
+    first.wait_for("<Left(None)>");
+    assert!(run.wait().expect("wait").success());
+    setup.wait_for_state(State::Detached);
+    let mut second = Pty::new(30, 100);
+    let mut attach = setup.on(&second, ATTACH, "");
+    second.wait_for("two");
+    second.type_in(b"a");
+    second.wait_for("key 61");
+    second.wait_for("ready");
+    for part in ["key 61\n30 100\r\n", "1\r\n2\r\n30 100\r\nready"] {
+        assert!(second.seen.contains(part), "{part:?} is missing: {:?}", second.seen);
+    }
+    second.type_in(b"hello\r");
+    second.wait_for("got hello");
+    second.wait_for("<Ended(4)>");
+    assert!(second.canonical());
+    assert!(attach.wait().expect("wait").success());
+    let log = fs::read_to_string(setup.state.join("log")).expect("the log");
+    assert_eq!(log.lines().count(), 2, "{log}");
+    assert!(log.contains(r#""event":"setup","step":"step-1","exit":0"#), "{log}");
+    let words = setup.words();
+    assert!(words.contains("running the project's setup script step-1"), "{words}");
+}
+
+/// However a step ends the session, the agent does not start, and the user gets the terminal back.
+#[test]
+fn without_its_setup_the_agent_does_not_start() {
+    let wait = "echo up; while :; do sleep 0.05; done";
+    // An answer to SIGTERM that says all is well.
+    let stubborn = "trap 'exit 0' TERM; echo up; while :; do sleep 0.05; done";
+    for (name, step, keys, stop, why) in [
+        (
+            "fails",
+            "echo up; exit 3",
+            None,
+            false,
+            "step-0 has failed with exit code 3",
+        ),
+        (
+            "missing",
+            "#!/nonexistent\necho up",
+            None,
+            false,
+            "step-0 has failed with exit code 12",
+        ),
+        ("ctrl-c", wait, Some(b"\x03"), false, "step-0 was interrupted"),
+        ("stop", stubborn, None, true, "stopped during its setup (step-0)"),
+    ] {
+        let setup = Setup::new(&format!("setup-{name}"));
+        let mut pty = Pty::new(24, 200);
+        let script = [step, "touch second", "touch agent"].join(NEXT);
+        let mut run = setup.on(&pty, RUN, &script);
+        if keys.is_some() || stop {
+            pty.wait_for("up");
+            // Until the trap is there.
+            thread::sleep(Duration::from_millis(200));
+        }
+        if let Some(keys) = keys {
+            pty.type_in(keys);
+        }
+        if stop {
+            assert_eq!(setup.session().stop().expect("stop"), Viewed::Ended(125));
+        }
+        pty.wait_for("<Ended(125)>");
+        assert!(pty.seen.contains(why), "{name}: {:?}", pty.seen);
+        assert!(pty.canonical(), "{name}");
+        assert!(run.wait().expect("wait").success());
+        for file in ["second", "agent"] {
+            assert!(!setup.state.join(file).exists(), "{name}: {file} was started");
+        }
+        assert!(!setup.words().contains("1 commit"), "{name}");
+    }
+}
+
+/// Starts a session without a terminal, with pipes at its ends.
+fn in_the_foreground(setup: &Setup, script: &str) -> Child {
+    fs::create_dir(&setup.state).expect("mkdir");
+    let pipe = std::process::Stdio::piped;
+    let mut command = Command::new(std::env::current_exe().expect("this program"));
+    command.args(["--exact", "--ignored", "--nocapture"]);
+    command.arg("server::tests::foreground_process");
+    command.env(STATE, &setup.state).env(SCRIPT, script);
+    command.stdin(pipe()).stdout(pipe()).stderr(pipe());
+    command.spawn().expect("start")
+}
+
+/// A shell waits for what it runs before it takes notice of SIGINT, and that can take long.
+#[test]
+fn an_interrupt_ends_the_setup_at_once() {
+    let setup = Setup::new("setup-interrupt");
+    let up = setup.state.join("up");
+    let process = in_the_foreground(&setup, &["touch up; sleep 60", "touch agent"].join(NEXT));
+    setup.wait_for("the step runs", || up.exists());
+    let start = Instant::now();
+    kill_process(rustix::process::Pid::from_child(&process), Signal::INT).expect("signal");
+    let output = process.wait_with_output().expect("wait");
+    assert!(start.elapsed() < Duration::from_secs(9), "{:?}", start.elapsed());
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("stopped during its setup (step-0)"), "{err}");
+    assert!(!setup.state.join("agent").exists());
+}
+
+/// What reads the agent's output gets nothing else, and what the agent shall read is still there.
+#[test]
+fn a_setup_without_a_terminal_leaves_the_pipes_to_the_agent() {
+    let setup = Setup::new("setup-pipe");
+    let script = ["cat; echo step; echo error >&2", "read -r line; echo \"agent $line\""].join(NEXT);
+    let mut process = in_the_foreground(&setup, &script);
+    let mut stdin = process.stdin.take().expect("stdin");
+    stdin.write_all(b"input\n").expect("write");
+    let output = process.wait_with_output().expect("wait");
+    let [out, err] = [output.stdout, output.stderr].map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    assert!(output.status.success(), "{out}\n{err}");
+    assert!(out.contains("agent input\n"), "{out}\n{err}");
+    assert!(!out.contains("step") && !out.contains("error"), "{out}");
+    // These come over two pipes, in any order.
+    let said = err.split("step-0 in the VM\n").nth(1).expect("what comes next");
+    assert!(said.contains("step\n") && said.contains("error\n"), "{err}");
 }

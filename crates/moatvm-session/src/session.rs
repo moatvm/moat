@@ -14,7 +14,7 @@ use moatvm_dns::Resolver;
 use moatvm_log::{Event, Log};
 use moatvm_policy::{Mode, Policy};
 use moatvm_proto::host::{Dial, Guest};
-use moatvm_proto::{Exec, Exit, PORT};
+use moatvm_proto::{DEFAULT_PATH, Exec, Exit, PORT};
 use moatvm_proxy::{Proxy, Questions};
 use moatvm_rootfs::{Image, Reference, Store, StoreConfig};
 use moatvm_vm::{Denials, HOST_ADDRESS};
@@ -26,8 +26,10 @@ use crate::agent::Agent;
 #[cfg(target_os = "macos")]
 use crate::pulse::{self, Pulse};
 use crate::server::{About, Server};
+use crate::setup::{self, Install, Origin, Script, Step};
 use crate::signals::Signals;
 use crate::state::{self, SessionDir};
+use crate::terminal::Streams;
 use crate::timezone::{self, TimeZone};
 use crate::vm::{MEMORY_MIB, NewVm, Source, Vm};
 use crate::workspace::{self, GUEST_DIR, Imported, Repository};
@@ -99,8 +101,11 @@ pub struct Machine {
 pub struct Spec {
     pub image: Reference,
     pub agent: Agent,
+    /// If the agent has to be installed, it also gets what that needs.
     pub policy: Policy,
     pub repository: Repository,
+    /// What runs in the VM before the agent, in this order.
+    pub scripts: Vec<Script>,
 }
 
 /// How a session went.
@@ -149,6 +154,8 @@ pub struct Session {
     repository: Repository,
     /// The agent, without a terminal. Other programs in the guest run in the same way.
     exec: Exec,
+    /// What has to happen before it can run.
+    setup: Vec<Step>,
     exit: Option<Exit>,
 }
 
@@ -159,14 +166,20 @@ impl Session {
         let Spec {
             image,
             agent,
-            policy,
+            mut policy,
             repository,
+            scripts,
         } = spec;
         // Before anything that takes time.
         state::prepare(&machine.state)?;
         let source = Source::open(machine, progress)?;
         let part = |name: &str| machine.parts.join(name);
         raise_open_files();
+        for script in &scripts {
+            if let Origin::Project(path) = &script.origin {
+                repository.check_script(path)?;
+            }
+        }
 
         let (dir, log) = SessionDir::create(&machine.state, |name| repository.has_result_of(name))?;
         let log = Arc::new(Log::new(log, MAX_LOG));
@@ -187,10 +200,19 @@ impl Session {
         server.open(&dir.socket, dir.words()?, about)?;
 
         progress("preparing the image (the first time this takes some minutes)");
-        let config = StoreConfig::new(machine.state.join("images"), part("moat-init"), part("mke2fs"));
+        let config = StoreConfig::new(machine.state.join("images"), part("moat-init"), part("mke2fs"))
+            .looking_for(&Install::programs(), DEFAULT_PATH);
         let store = Store::open(config)?;
         let image = store.get(&image)?;
         clean_up(&store, server, progress);
+
+        // Before there is a VM: nothing in it has a say in what the policy allows.
+        let mut setup = Vec::new();
+        if let Some(install) = agent.install.filter(|install| !image.has(install.program)) {
+            let opens = install.open(|program| image.has(program), &mut policy, server.has_terminal())?;
+            setup.push(Step::Install { install, opens });
+        }
+        setup.extend(scripts.into_iter().map(Step::Script));
 
         let presets: Vec<_> = policy.presets.iter().map(|preset| preset.name()).collect();
         log.record(&Event::Session {
@@ -265,6 +287,7 @@ impl Session {
                 user: image.config.user.clone(),
                 tty: None,
             },
+            setup,
             guest,
             vm,
             denials,
@@ -325,7 +348,7 @@ impl Session {
         session
             .repository
             .send(&*session.guest, &session.exec, &session.branch())?;
-        if let Some((script, args)) = &agent.setup {
+        if let Some((script, args)) = &agent.settings {
             let args: Vec<_> = args.iter().map(String::as_str).collect();
             workspace::prepare(&session.guest, &session.exec, script, &args)?;
         }
@@ -344,6 +367,20 @@ impl Session {
         &self.dir.log
     }
 
+    /// Installs the agent if the image does not have it, and runs the scripts. It comes before [`Session::run`]. If it
+    /// fails, there is nothing to run.
+    pub fn set_up(&mut self) -> Result<()> {
+        let steps = std::mem::take(&mut self.setup);
+        let server = &self.server.0;
+        self.signals.set_up(true);
+        let result = setup::run(&steps, &self.exec, server, &self.guest, &self.signals, &self.log);
+        self.signals.set_up(false);
+        if result.is_err() {
+            server.end_terminal();
+        }
+        result
+    }
+
     /// Runs the agent until it ends: on the terminal of the [`Server`] if it has one, or else on the terminal and the
     /// streams of this process.
     pub fn run(&mut self) -> Result<Exit> {
@@ -357,7 +394,7 @@ impl Session {
                 exec.tty = Some(terminal::size());
                 exec.env.extend(terminal::environment());
             }
-            terminal::attach(&self.guest, &exec, &self.signals)?
+            terminal::attach(&self.guest, &exec, &self.signals, Streams::Ours)?
         };
         self.exit = Some(exit);
         Ok(exit)
@@ -380,6 +417,7 @@ impl Session {
             server,
             repository,
             exec,
+            setup: _,
             exit,
         } = self;
         signals.unwatch();

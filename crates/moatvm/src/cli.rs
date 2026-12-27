@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::io::Write;
 
-use moatvm_policy::HostName;
+use moatvm_policy::{HostName, is_user};
 use moatvm_session::NETWORK_PROCESS;
 
 use crate::images;
@@ -66,7 +66,13 @@ Options:
                           what the agent may reach
       --subscription      Sign in to Claude or ChatGPT inside the VM instead of using an API key
       --image <IMAGE>     Use another image: a name in a registry, or a directory such as ./my-image
+      --setup <FILE>      Run a script of yours in the VM before the agent starts, after the one in moat.toml
+      --setup-user <USER>
+                          Who runs it there, such as root. Default: the user of the image
   -h, --help              Print this help
+
+If the image does not have claude or codex, Moat installs it in the VM with npm, in every session, and the session may
+read packages from npm then: https://github.com/moatvm/moat/blob/main/docs/agents.md#images
 
 Environment:
   ANTHROPIC_API_KEY  The key for claude. The VM gets a placeholder; the proxy puts in the key.
@@ -428,6 +434,16 @@ fn parse_run(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misuse
             "--allow" => run.allowed.push(take()?),
             "--secret" => run.secrets.push(secret(&take()?).map_err(misuse)?),
             "--image" => run.image = Some(take()?),
+            "--setup" => run.setup = Some(take()?),
+            "--setup-user" => {
+                let user = take()?;
+                if !is_user(&user) {
+                    return Err(misuse(format!(
+                        "--setup-user '{user}': not a user such as root or 1000"
+                    )));
+                }
+                run.setup_user = Some(user);
+            }
             "--subscription" => run.subscription = true,
             "--trust-policy" => run.trust_policy = true,
             _ if name.starts_with('-') => return Err(misuse(format!("unknown option '{name}'"))),
@@ -460,6 +476,11 @@ fn parse_run(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misuse
     };
     if run.subscription && run.program.provider().is_none() {
         return Err(misuse("--subscription is for claude and codex".to_owned()));
+    }
+    if run.setup_user.is_some() && run.setup.is_none() {
+        return Err(misuse(
+            "--setup-user is for the script of --setup. In moat.toml it is user in [setup]".to_owned(),
+        ));
     }
     Ok(Command::Run(run))
 }
@@ -558,13 +579,16 @@ mod tests {
             image: Some("oci:/a=b".to_owned()),
             subscription: true,
             trust_policy: true,
+            setup: Some("./a=b.sh".to_owned()),
+            setup_user: Some("0:adm".to_owned()),
             args: strings(&["-p", "--image=x", "--"]),
         };
         for args in [
             "run --policy npm,github-read --allow a.example.com --allow *.example.net --secret A_KEY=a.example.com \
-             --secret B=b.example.net:X-Key --image oci:/a=b --subscription --trust-policy codex -- -p --image=x --",
+             --secret B=b.example.net:X-Key --image oci:/a=b --subscription --trust-policy --setup ./a=b.sh --setup-user 0:adm codex -- -p --image=x --",
             "run codex --policy=npm --policy=github-read --allow=a.example.com --allow=*.example.net \
-             --secret=A_KEY=A.example.com --secret=B=b.example.net:X-Key --image=oci:/a=b --subscription --trust-policy -- -p --image=x --",
+             --secret=A_KEY=A.example.com --secret=B=b.example.net:X-Key --image=oci:/a=b --subscription --trust-policy \
+             --setup=./a=b.sh --setup-user=0:adm -- -p --image=x --",
         ] {
             let args: Vec<_> = args.split_whitespace().collect();
             assert_eq!(parse(&args), Ok(Command::Run(want.clone())), "{args:?}");
@@ -592,6 +616,9 @@ mod tests {
             ("run claude --subscription=yes", "takes no value"),
             ("run shell --subscription", "for claude and codex"),
             ("run --subscription -- npm", "for claude and codex"),
+            ("run claude --setup", "needs a value"),
+            ("run claude --setup-user root", "is for the script of --setup"),
+            ("run claude --setup a --setup-user a/b", "not a user"),
             ("run shell --secret hunter2", "--secret takes"),
             ("run shell --secret hunter2=", "--secret takes"),
             ("run shell --secret A=10.0.0.1", "--secret takes"),
