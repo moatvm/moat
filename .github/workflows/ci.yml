@@ -26,6 +26,7 @@ env:
 
 jobs:
   check:
+    # .github/rulesets/main.json requires the check by this name.
     name: make check (Linux)
     # Our own runner only while the repository is private, and never for a fork, also a deleted one. This line alone does
     # not keep a fork away, because a pull request can change it: the runner has to be gone before the repository is
