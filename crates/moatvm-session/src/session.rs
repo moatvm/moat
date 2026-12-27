@@ -81,6 +81,12 @@ const CA_VARIABLES: [&str; 8] = [
     "UV_SSL_CERT_FILE",
 ];
 
+/// The image of every session that names no other one: Debian with Git, Node, Python and a C compiler, and without an agent
+/// (`images/Dockerfile`), for x86_64 and arm64. Its digest is part of the program, so whoever has the registry can only
+/// refuse to deliver it. `docs/release.md` says how a new one is published.
+pub const BASE_IMAGE: &str =
+    "ghcr.io/moatvm/base:20261227-2@sha256:f72a3ddaff08636c7ea89b5bb088539cf6ea9bae4905e4e64f074f7b4514224f";
+
 /// What sessions need of this machine.
 #[derive(Clone, Debug)]
 pub struct Machine {
@@ -199,7 +205,7 @@ impl Session {
         };
         server.open(&dir.socket, dir.words()?, about)?;
 
-        progress("preparing the image (the first time this takes some minutes)");
+        progress("preparing the image (the first time it is downloaded, which can take some minutes)");
         let config = StoreConfig::new(machine.state.join("images"), part("moat-init"), part("mke2fs"))
             .looking_for(&Install::programs(), DEFAULT_PATH);
         let store = Store::open(config)?;
@@ -655,6 +661,16 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    /// Without a digest it would be whatever the registry has at that moment.
+    #[test]
+    fn the_image_of_moat_is_pinned() {
+        let image: Reference = BASE_IMAGE.parse().expect("a reference");
+        assert!(
+            matches!(&image, Reference::Registry { registry, digest: Some(_), .. } if registry == "ghcr.io"),
+            "{image:?}"
+        );
+    }
 
     #[test]
     fn the_environment_of_the_agent() {

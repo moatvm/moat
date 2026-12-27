@@ -24,7 +24,7 @@ rights of the user ([vm-macos.md](vm-macos.md)). It refuses to run with `sudo`.
 
 1. **Before anything runs:** the repository, the policy and the credentials are checked, and the user is asked about a
    policy [that they have not agreed to](policy.md#whose-policy-it-is).
-2. **The image** becomes a file system ([rootfs.md](rootfs.md)), once per image.
+2. **The image** is downloaded and becomes a file system ([rootfs.md](rootfs.md)), once per image.
 3. **The network:** `moat-vmd` makes the VM's disk, namespace and firewall, and the first time also
    [its copy of the image](vm.md#disks). On macOS the session process makes [all of that](vm-macos.md). Then the resolver and the proxy start on its sockets.
    Everything the guest can reach is there before the guest is.
@@ -180,18 +180,16 @@ with SIGTERM.
 All of it belongs to the user, and nobody else can look into it. `XDG_STATE_HOME` moves it on Linux, as usual. There the
 disks of the VMs are with [`moat-vmd`](vmd.md#installing-it).
 
-`MOAT_LIB_DIR`, default `../lib/moat` next to the program, has `moat-init`, `mke2fs` and `images/`, and what
-`moat-vmd` needs. `make dist` makes it.
+`MOAT_LIB_DIR`, default `../lib/moat` next to the program, has `moat-init`, `mke2fs` and what `moat-vmd` needs. `make
+dist` makes it.
 
 ## The image
 
-[`images/Dockerfile`](../images/Dockerfile) makes ordinary images on Debian: `base` with Node, Python, a C compiler and
-Git, and `claude` and `codex` with the unmodified agent from npm as well, pinned by digest and version. `make images`
-builds them with Docker or Podman; they are in no registry and [not in a release](release.md#what-is-in-a-release). Go
-and Rust are not in them. Whoever needs them makes [an image of their own](agents.md#images); the presets `go` and
-`cargo` are there.
-
-`--image` takes another one, for example [one of your own](agents.md#images).
+`ghcr.io/moatvm/base` is an ordinary image on Debian with Node, Python, a C compiler and Git, and without an agent,
+which is [installed when a session starts](setup.md#installing-the-agent). Moat has its digest compiled in and downloads
+it the first time ([release.md](release.md#the-image-base) says how it is made). That is the only thing Moat itself gets
+from the network, apart from images that `--image` names. Go and Rust are not in it. Whoever needs them makes [an image
+of their own](agents.md#an-image-of-your-own); the presets `go` and `cargo` are there.
 
 ## How it is tested
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Packs what `make parts` has made into the bundle of a release, with the scripts that install it and the licenses of
+# Packs what `make dist` has made into the bundle of a release, with the scripts that install it and the licenses of
 # everything in it.
 #
 #   deploy/release/bundle.sh DIST SOURCES OUT_DIR
@@ -25,11 +25,11 @@ mkdir "$bundle"
 cp -R "$dist/bin" "$dist/lib" "$bundle/"
 cp "$root/LICENSE" "$root/NOTICE" "$root/CHANGELOG.md" "$bundle/"
 cp "$root/deploy/release/README.txt" "$bundle/README"
-# In the places they have in the repository, so that they work the same.
-mkdir "$bundle/deploy"
-cp -R "$root/images" "$bundle/"
-cp "$root/deploy/build-image.sh" "$root/deploy/build-images.sh" "$bundle/deploy/"
-[ "$system" != linux-x86_64 ] || cp -R "$root/deploy/install.sh" "$root/deploy/systemd" "$bundle/deploy/"
+# In the place it has in the repository, so that it works the same. On macOS there is nothing to install.
+if [ "$system" = linux-x86_64 ]; then
+  mkdir "$bundle/deploy"
+  cp -R "$root/deploy/install.sh" "$root/deploy/systemd" "$bundle/deploy/"
+fi
 
 licenses=$bundle/licenses
 mkdir "$licenses"

@@ -18,7 +18,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use common::{Project, Terminal, assert_clean, assert_hidden, from_env, moat};
+use common::{Project, Terminal, assert_clean, assert_hidden, from_env, get_image, moat};
 
 const KEY: &str = "sk-ant-api03-this-is-not-a-real-key";
 const PROBE: &str = include_str!("sleep.py");
@@ -193,6 +193,7 @@ fn a_session_survives_the_sleep_of_the_mac() {
         .map(|seconds| seconds.parse().expect("seconds"));
     let naps = watch_sleep();
     let project = Project::new("sleep");
+    get_image(&project);
     let mut command = Command::new(from_env("MOAT"));
     command
         .args(["run", "claude", "--policy", "npm,github-read"])

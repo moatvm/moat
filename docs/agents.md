@@ -18,7 +18,7 @@ moat run --image ./my-image --allow api.mistral.ai \
 
 | | `claude` | `codex` | `shell` | `-- <command>` |
 |---|---|---|---|---|
-| Image, unless `--image` names one | `claude` | `codex` | `base` | `base` |
+| Image, unless `--image` names one | [Moat's](#images) | the same | the same | the same |
 | If the image does not have it | [installed](#an-image-without-the-agent) from npm | the same | – | – |
 | Command | `claude` and what follows `--` | `codex` and what follows `--` | `bash`, or `sh` if there is none | what follows `--` |
 | API key, from the environment | `ANTHROPIC_API_KEY` | `OPENAI_API_KEY` | – | – |
@@ -113,8 +113,10 @@ A host that sends back what it got shows the guest the value ([proxy.md](proxy.m
 
 ## Images
 
-[`images/Dockerfile`](../images/Dockerfile) has three images on top of each other: `base` with Git, Node, Python and a C
-compiler, and `claude` and `codex`, which are `base` with the unmodified package from npm. `make dist` builds them.
+Without `--image` a session starts from `ghcr.io/moatvm/base`, made from [`images/Dockerfile`](../images/Dockerfile):
+Debian with Git, Node, Python and a C compiler, for x86_64 and arm64. Moat downloads it the first time, about 230 MB,
+and keeps it [as long as it is used](housekeeping.md#by-themselves). Its digest is part of the program, so the registry
+can only refuse to deliver it, and every version of Moat has one image. There is no agent in it.
 
 ### An image without the agent
 
@@ -145,21 +147,13 @@ it, is in [setup.md](setup.md).
 
 ### An image of your own
 
-is an ordinary image. It can be based on one of Moat's, which the build also leaves in the local Docker or Podman:
+is an ordinary image. It can be based on Moat's. This one has Go and a version of the agent that you choose, so nothing
+is installed when a session starts:
 
 ```dockerfile
-FROM localhost/moat-claude
+FROM ghcr.io/moatvm/base:20261227-2
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends golang
-USER agent
-```
-
-One with a version of the agent that you choose, on top of the image without one:
-
-```dockerfile
-FROM localhost/moat-base
-USER root
-RUN npm install -g @anthropic-ai/claude-code@2.1.352
+RUN apt-get update && apt-get install -y --no-install-recommends golang && npm install -g @anthropic-ai/claude-code@2.1.352
 USER agent
 ```
 
@@ -183,5 +177,5 @@ about Moat. Without `fallocate` no space on the disk is set aside for the result
 ## Not here yet
 
 - More agents with a profile of their own. OpenCode and others work as a command.
-- Images in a registry; private registries.
+- Private registries.
 - Signing in with a subscription for the length of more than one session: Moat keeps no tokens.

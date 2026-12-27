@@ -13,7 +13,7 @@ Not built yet, although this text describes it:
 - pass-through for hosts with certificate pinning (tools that pin a certificate do not work), and ports other than 80
   and 443;
 - the presets `github-push:<owner>/<repo>` and `apk`;
-- an image for OpenCode, and Go and Rust in the images;
+- a profile for OpenCode, and Go and Rust in the image;
 - secrets from the keychain, a file or a command: they come from the environment.
 
 Where this text differs from the German original:
@@ -239,10 +239,14 @@ other rules apply. For CI and unattended runs both providers recommend API keys.
 
 ### Images
 
-The root file system comes from an OCI image, plus a small init process as PID 1. The project ships maintained
-images: `claude` (Claude Code), `codex`, `opencode` and `base` for your own agents, each with Node, Python, Go, Rust
-and Git. An image of your own is a `FROM` one of them in a Dockerfile, which you build yourself: Moat runs no build,
-because the agent can change the Dockerfile and a build runs outside of the VM ([agents.md](agents.md#images)).
+There are two layers. The root file system comes from an OCI image, plus a small init process as PID 1. The project
+publishes one, `base`, with Node, Python and Git and without an agent. What comes on top is the [setup](setup.md), which
+runs in the VM when a session starts: it installs the agent if the image does not have it, and runs scripts of the
+project and of the user. Agents change much faster than images, and this way a package of Moat can work right after it
+is installed.
+
+An image of your own is a `FROM` that one in a Dockerfile, which you build yourself: Moat runs no build, because the
+agent can change the Dockerfile and a build runs outside of the VM ([agents.md](agents.md#images)).
 
 For a fast start (goal: under one second) all sessions read the image from one shared disk, and what a session writes goes
 to a disk of its own ([vm.md](vm.md#disks)). Then the VM boots.

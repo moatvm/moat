@@ -44,10 +44,11 @@ install and remove one is in [docs/release.md](docs/release.md#installing-a-rele
 
 From the source:
 
-On Linux on x86_64 with systemd, KVM, nftables, iproute2, a C compiler, CMake, and Docker or Podman to build the images:
+On Linux on x86_64 with systemd, KVM, nftables, iproute2, a C compiler, CMake, and Docker or Podman to build the guest
+kernel:
 
 ```bash
-make dist                       # moat, Firecracker, the guest kernel and the images
+make dist                       # moat, Firecracker and the guest kernel
 sudo make install               # to /usr/local, with the service that makes the VMs
 sudo usermod -aG moat "$USER"   # who may use it; then sign in again
 cd ~/my-project
@@ -61,6 +62,10 @@ On a Mac with Apple silicon and macOS 26 or newer nothing needs root, so there i
 after `make dist`, `target/dist/bin/moat` works as it is. That needs the Xcode Command Line Tools and Docker or Podman
 ([docs/vm-macos.md](docs/vm-macos.md)).
 
+The first session downloads Moat's image, `ghcr.io/moatvm/base`. Claude Code itself is installed in the VM each time,
+and the session may read packages from npm for that. An image with the agent in it starts faster
+([docs/agents.md](docs/agents.md#images)).
+
 Claude Code starts on a clone of the repository, and its commits come back as the branch `moat/<session>`. How that
 works is in [docs/run.md](docs/run.md).
 
@@ -71,9 +76,7 @@ Ctrl-Q and then `d` leaves Claude Code running, as does closing the window; `moa
 runs whatever you like. How to give it credentials that it never sees, and how to make an image, is in
 [docs/agents.md](docs/agents.md).
 
-If the image does not have the agent, Moat installs it in the VM at every start, and the session may read packages from
-npm then ([docs/agents.md](docs/agents.md#an-image-without-the-agent)). A script in `moat.toml` or with `--setup`
-prepares the VM before the agent starts ([docs/setup.md](docs/setup.md)).
+A script in `moat.toml` or with `--setup` prepares the VM before the agent starts ([docs/setup.md](docs/setup.md)).
 
 `moat ls` shows what each session takes of the CPUs and the memory, `moat images` which images Moat has converted, and
 `moat images prune` removes those that no session uses ([docs/housekeeping.md](docs/housekeeping.md)).
