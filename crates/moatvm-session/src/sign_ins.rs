@@ -32,6 +32,15 @@ const HAND_OVER: &str = r#"exec "$1" unseal "$2" "$file""#;
 /// Writes the file to the disk. Same user, variable and arguments.
 const TAKE_BACK: &str = r#"exec "$1" seal "$file" "$2""#;
 
+/// What [`SignIn::forget_all`] has done.
+#[derive(Debug)]
+pub struct Forgotten {
+    /// Those whose disks have to be removed.
+    pub sign_ins: Vec<SignIn>,
+    /// Whether the key is gone as well. Without the disks it is good for nothing, and the next one is another one.
+    pub key: Result<()>,
+}
+
 /// A sign-in that is kept for one repository.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignIn {
@@ -57,7 +66,7 @@ impl SignIn {
         let file = file(&git, provider, state)?;
         state::prepare(state)?;
         // The user can say yes at two terminals. Then both get the same one.
-        let _all = state::lock_all(state).map_err(|e| Error::io("lock the sign-ins", e))?;
+        let _sign_ins = lock(state)?;
         if let Some(sign_in) = Self::of(repository, provider, state)? {
             return Ok(sign_in);
         }
@@ -82,14 +91,25 @@ impl SignIn {
         Ok(all)
     }
 
-    /// Forgets that the user wants any to be kept, and returns what there was. The key and the disks have to be removed
-    /// after that: with [`forget_key`], and on macOS with `forget_disk`, on Linux by `moat-vmd`, which has them.
-    pub fn forget_all(state: &Path) -> Result<Vec<Self>> {
-        let all = Self::all(state)?;
+    /// Forgets that the user wants any to be kept, and the key for the disks. The disks have to be removed after that: on
+    /// macOS with `forget_disk`, on Linux by `moat-vmd`, which has them. A session that runs has its key already.
+    pub fn forget_all(state: &Path) -> Result<Forgotten> {
+        if !state::sign_ins(state)?.exists() {
+            return Ok(Forgotten {
+                sign_ins: Vec::new(),
+                key: Ok(()),
+            });
+        }
+        // Otherwise somebody who says yes now could get the old key.
+        let _sign_ins = lock(state)?;
+        let sign_ins = Self::all(state)?;
         for file in records(state)? {
             fs::remove_file(&file).map_err(|e| Error::io(&format!("remove {}", file.display()), e))?;
         }
-        Ok(all)
+        Ok(Forgotten {
+            sign_ins,
+            key: secret::forget(state).map_err(|e| Error::io("remove the key for the sign-ins", e)),
+        })
     }
 
     /// Whether the user still wants this one to be kept.
@@ -112,12 +132,6 @@ impl SignIn {
     }
 }
 
-/// Removes the key for the disks, so that nothing opens a copy of one either. A session that runs has its own already, and
-/// one that starts after this makes a new one.
-pub fn forget_key(state: &Path) -> Result<()> {
-    secret::forget(state).map_err(|e| Error::io("remove the key for the sign-ins", e))
-}
-
 /// Removes a disk. A VM that runs goes on with it, but then it is gone with the VM.
 #[cfg(target_os = "macos")]
 pub fn forget_disk(state: &Path, sign_in: &SignIn) -> Result<()> {
@@ -130,6 +144,10 @@ pub fn forget_disk(state: &Path, sign_in: &SignIn) -> Result<()> {
 #[cfg(target_os = "macos")]
 pub(crate) fn disks(state: &Path) -> Result<PathBuf> {
     Ok(state::sign_ins(state)?.join("disks"))
+}
+
+fn lock(state: &Path) -> Result<fs::File> {
+    state::lock_sign_ins(state).map_err(|e| Error::io("lock the sign-ins", e))
 }
 
 fn file(git: &Path, provider: Provider, state: &Path) -> Result<PathBuf> {
@@ -165,11 +183,11 @@ pub(crate) struct Keeper {
 }
 
 impl Keeper {
-    /// If `may_ask`, macOS can ask the user whether Moat may have the key.
-    pub fn new(sign_in: &SignIn, state: &Path, may_ask: bool) -> io::Result<Self> {
+    /// macOS may have to ask the user whether Moat can have the key. Then this calls `ask`, or fails if there is none.
+    pub fn new(sign_in: &SignIn, state: &Path, ask: Option<&dyn Fn()>) -> io::Result<Self> {
         Ok(Self {
             provider: sign_in.provider,
-            key: secret::for_disk(state, sign_in.disk.get(), may_ask)?,
+            key: secret::for_disk(state, sign_in.disk.get(), ask)?,
         })
     }
 
@@ -466,7 +484,10 @@ mod tests {
         let dir = state.join("sign-ins");
         assert_eq!(fs::metadata(&dir).expect("metadata").mode() & 0o777, 0o700);
 
-        assert_eq!(SignIn::forget_all(&state).expect("forget"), all);
+        let old = secret::for_disk(&state, 1, None).expect("key");
+        let forgotten = SignIn::forget_all(&state).expect("forget");
+        assert!(forgotten.sign_ins == all && forgotten.key.is_ok());
+        assert_ne!(secret::for_disk(&state, 1, None).expect("key"), old);
         assert!(!kept.is_wanted(&setup.repository("one"), &state));
         assert_eq!(of("one", Provider::Anthropic), None);
         // After that nobody comes back to a disk from before, even if it is still there.
@@ -488,6 +509,6 @@ mod tests {
             fs::write(&file, text).expect("write");
             assert!(SignIn::all(&setup.state()).expect("list").is_empty(), "{text}");
         }
-        assert!(SignIn::forget_all(&setup.state()).expect("forget").is_empty() && !file.exists());
+        assert!(SignIn::forget_all(&setup.state()).expect("forget").sign_ins.is_empty() && !file.exists());
     }
 }

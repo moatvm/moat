@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::Path;
 
 use moatvm_session::agent::Provider;
-use moatvm_session::sign_ins::{self, SignIn};
+use moatvm_session::sign_ins::{Forgotten, SignIn};
 use moatvm_session::{Error, Repository, User, printable};
 
 use crate::cli::{EXIT_MOAT, EXIT_OK};
@@ -48,16 +48,20 @@ pub fn list(out: &mut dyn Write) -> Result<u8, Error> {
 pub fn forget() -> Result<u8, Error> {
     let state = User::current()?.state()?;
     // First what leads to the disks: whatever happens then, no session gets one of them.
-    let forgotten = SignIn::forget_all(&state)?;
-    let key = sign_ins::forget_key(&state);
+    let Forgotten {
+        sign_ins: forgotten,
+        key,
+    } = SignIn::forget_all(&state)?;
     let removed = forgotten.iter().try_for_each(|sign_in| forget_disk(&state, sign_in));
     say(&match forgotten.len() {
         0 => "no sign-in was kept".to_owned(),
         1 => "1 sign-in forgotten".to_owned(),
         more => format!("{more} sign-ins forgotten"),
     });
-    if let Err(e) = &key {
-        say(&format!("the key for them is still there: {e}"));
+    if let Err(e) = key {
+        say(&format!(
+            "the key for them is still there, but Moat does not use it again: {e}"
+        ));
     }
     if let Err(e) = removed {
         say(&format!(
@@ -65,7 +69,7 @@ pub fn forget() -> Result<u8, Error> {
         ));
         return Ok(EXIT_MOAT);
     }
-    Ok(if key.is_ok() { EXIT_OK } else { EXIT_MOAT })
+    Ok(EXIT_OK)
 }
 
 /// Removes the disk, which `moat-vmd` has.
@@ -77,5 +81,5 @@ fn forget_disk(_: &Path, sign_in: &SignIn) -> Result<(), Error> {
 
 #[cfg(target_os = "macos")]
 fn forget_disk(state: &Path, sign_in: &SignIn) -> Result<(), Error> {
-    sign_ins::forget_disk(state, sign_in)
+    moatvm_session::sign_ins::forget_disk(state, sign_in)
 }

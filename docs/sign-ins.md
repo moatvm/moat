@@ -73,9 +73,13 @@ as an environment variable of that one program. No code on the host decrypts any
   one disk is SHA-256 of the secret and the number of the disk, so a VM does not learn the keys of others.
 - **On macOS the secret is in the user's login keychain**, as "Moat sign-ins". macOS gives it to the program that made
   it, and asks the user before another one gets it. `moat` has only an ad-hoc signature, so for macOS **every new
-  version is another program, and it asks once after an update**: "Always Allow" ends that. Without a terminal, macOS is
-  not allowed to ask, because the question would hold up a script. The session then goes on without the sign-in, and
-  says why.
+  version is another program, and it asks once after an update**: "Always Allow" ends that. The question is on the
+  screen of the Mac, so `moat run` says at the terminal that it waits for it. Without a terminal, macOS is not allowed
+  to ask, because that would hold up a script. The session then goes on without the sign-in, and says why.
+- **A new version cannot remove what an old one has put into the keychain** (measured on macOS 27.2). So each secret has a
+  random name, which is in `sign-ins/key-name` in the state directory. `moat sign-ins forget` removes the name first. If
+  the secret has to stay, it is good only for copies of the disks that are gone, the next one has another name, and the
+  user is told what to remove in Keychain Access.
 - **On Linux it is a file**, `sign-ins/key` in the state directory, with mode 0600. The disks are with `moat-vmd`, in a
   directory that only root can read. So whoever gets only one of the two, for example in a backup of `/var`, has
   nothing.

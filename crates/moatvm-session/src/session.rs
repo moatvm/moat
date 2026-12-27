@@ -246,16 +246,21 @@ impl Session {
         })
         .map_err(|e| Error::io("write the session log", e))?;
 
+        let ask = || {
+            progress(
+                "waiting for you: macOS asks on the screen of this Mac whether moat may use its key for the sign-in that is \
+                 kept (\"Always Allow\" is good until the next update)",
+            );
+        };
+        let ask = server.has_terminal().then_some(&ask as &dyn Fn());
         // Before the VM: without the key it needs no disk, and what is there stays as it is.
-        let sign_in = sign_in.and_then(
-            |sign_in| match Keeper::new(&sign_in, &machine.state, server.has_terminal()) {
-                Ok(keeper) => Some((sign_in, keeper)),
-                Err(e) => {
-                    server.say(&format!("this session goes on without the sign-in that is kept: {e}"));
-                    None
-                }
-            },
-        );
+        let sign_in = sign_in.and_then(|sign_in| match Keeper::new(&sign_in, &machine.state, ask) {
+            Ok(keeper) => Some((sign_in, keeper)),
+            Err(e) => {
+                server.say(&format!("this session goes on without the sign-in that is kept: {e}"));
+                None
+            }
+        });
         progress("starting the VM");
         let NewVm {
             vm,

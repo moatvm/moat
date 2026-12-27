@@ -193,6 +193,14 @@ pub(crate) fn lock_all(state: &Path) -> io::Result<File> {
     Ok(all)
 }
 
+/// Waits until nobody else changes which sign-ins are kept, or makes or removes the key for them. It is not
+/// [`lock_all`], because macOS may ask the user about the keychain meanwhile. The directory has to be there.
+pub(crate) fn lock_sign_ins(state: &Path) -> io::Result<File> {
+    let lock = lock_file(&state.join(SIGN_INS).join(".lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 /// Whoever can open a lock can also hold it.
 fn lock_file(path: &Path) -> io::Result<File> {
     OpenOptions::new()
