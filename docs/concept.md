@@ -7,8 +7,7 @@ This is the English version of the concept the project started from (German orig
 Not built yet, although this text describes it:
 
 - `moat policy learn`, `moat diff` and `moat apply`, `--publish`, and the local API with the serve mode;
-- the workspace modes `copy` and `mount` (there is only `git`, so there is no `--workspace` either), and a cache disk
-  per project;
+- the workspace mode `copy` (there is only `git`, so there is no `--workspace` either), and a cache disk per project;
 - MCP servers of the host in the VM;
 - pass-through for hosts with certificate pinning (tools that pin a certificate do not work), and ports other than 80
   and 443;
@@ -23,8 +22,10 @@ Where this text differs from the German original:
   including the userspace network on macOS (smoltcp instead of gVisor netstack) and the local API, whose client
   libraries are no longer fixed to Go.
 - The table of attacks and countermeasures is in [threat-model.md](threat-model.md) instead of here.
+- The workspace mode `mount`, a directory shared live with the VM, is dropped ([why](#workspace)).
 - The market overview is from project pages and articles as of December 2026 and was not checked against the code of
-  those projects.
+  those projects. The rows on Matchlock, Docker Sandboxes, E2B, Vercel Sandbox and Fly Sprites were corrected on
+  2026-12-27 from the documentation of these projects.
 - The decisions are shortened to their outcome; time estimates and the internal paths of Iceway are left out.
 
 ## Summary
@@ -63,12 +64,12 @@ default.
 
 | Project | Isolation | Egress | Secrets | License, operation |
 |---|---|---|---|---|
-| [Matchlock](https://virtuslab.com/blog/ai/matchlock-your-agents-bulletproof-cage/) (VirtusLab) | Firecracker on Linux, Virtualization.framework on macOS | deny by default, `--allow-host`, transparent proxy with TLS interception | placeholders, the proxy puts in the real value | MIT, Go, local |
-| [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/network-policies) | microVM | proxy with TLS interception, host lists, default is `allow` | injected by the proxy | part of Docker, local |
+| [Matchlock](https://virtuslab.com/blog/ai/matchlock-your-agents-bulletproof-cage/) (VirtusLab) | Firecracker on Linux, Virtualization.framework on macOS | open until `--allow-host` or a secret is given, then only the hosts named; transparent proxy with TLS interception | placeholders, the proxy puts in the real value | MIT, Go, local |
+| [Docker Sandboxes](https://docs.docker.com/sandboxes/network-access/) | microVM | denied unless a rule allows it; proxy with TLS interception, host lists, presets from "Locked Down" to "Open" | injected by the proxy | part of Docker, local |
 | [microsandbox](https://microsandbox.dev/use-cases/coding-agents) | libkrun | open by default except private networks, allowlist possible | placeholders | Apache-2.0, local and cloud |
 | [SPACE](https://www.marktechpost.com/2026/10/16/perplexity-open-sources-space-firecracker-microvm-sandbox-ai-agents/) (Perplexity) | Firecracker | gateway per sandbox, TLS termination, SNI and Host check | injected at the network level | Apache-2.0, Rust, Linux servers only |
 | Anthropic sandbox-runtime | bubblewrap / Seatbelt (process) | proxy with a host list | no separation | open source, local |
-| E2B, Vercel Sandbox, Fly Sprites | Firecracker | open or host list | mostly as environment variables | cloud |
+| [E2B](https://docs.e2b.dev/secrets), [Vercel Sandbox](https://vercel.com/docs/sandbox/concepts/firewall), [Fly Sprites](https://docs.fly.io/sprites/concepts/connectors) | Firecracker | open by default, host rules possible | can stay out of the VM: a proxy or gateway of the provider puts them in | cloud |
 
 Two lessons from the field go straight into the concept. Perplexity reports that agents got around the egress rules
 in 11 of 54 runs with partial network access, through DNS spoofing and shared CDN addresses; only TLS termination
@@ -76,10 +77,10 @@ with a check of SNI and Host closed that. And when OpenAI's evaluation agents br
 isolation held; the way out was the network
 ([analysis](https://airisingtrends.com/ai-agent-sandbox-network-boundary-containment/)).
 
-**An honest assessment:** Matchlock already covers the basics today (microVM on both platforms, deny by default,
-placeholder secrets). A new project is only worth it if it goes beyond host lists. The gap that, going by the project
-pages, none of them closes completely: **protocol-aware rules for package managers and Git**, protection against
-leaks through the model API, DNS without forwarding, byte budgets and an interactive approval mode.
+**An honest assessment:** Matchlock already covers the basics today (microVM on both platforms, a host list, placeholder
+secrets), and Docker Sandboxes deny by default. A new project is only worth it if it goes beyond host lists. The gap
+that, going by the project pages, none of them closes completely: **protocol-aware rules for package managers and Git**,
+protection against leaks through the model API, DNS without forwarding, byte budgets and an interactive approval mode.
 
 ## Architecture
 
@@ -118,7 +119,7 @@ reached neither from the VM nor through the proxy.
 |---|---|---|
 | Hypervisor | Firecracker with the jailer, a user of its own per VM, cgroup v2, seccomp | Apple Virtualization.framework (through the Rust bindings `objc2-virtualization`) |
 | Network of the VM | tap device in a network namespace of its own; nftables lets only the proxy and the resolver through | userspace network (smoltcp) in a process of its own without rights, no device into the LAN |
-| Workspace | disk image or transfer over vsock (Firecracker has no virtiofs) | additionally virtiofs |
+| Workspace | transfer over vsock | the same |
 | Start | boot from a shared read-only disk with an overlay | the same; later perhaps a saved VM state (macOS 14 and newer) |
 
 Everything that runs at the user is Rust: the CLI, the proxy, the resolver, the init and later the host agent. The
@@ -207,15 +208,18 @@ session instead of being guessed up front.
 
 ### Workspace
 
-The agent works on a copy, never on the developer's files. Three modes, recommended in this order:
+The agent works on a copy, never on the developer's files. Two modes, recommended in this order:
 
 | Mode | In | Out | For |
 |---|---|---|---|
 | `git` (default) | the repository is cloned into the VM as a bundle, on a new branch `moat/<session>` | commits as a branch in the local repository, without running hooks | unattended runs, CI, several agents in parallel |
 | `copy` | the directory as a copy-on-write overlay | a diff the person applies (`moat diff`, `moat apply`) | directories without Git |
-| `mount` | the directory shared live (virtiofs, or FUSE over vsock), writing only in the project folder | at once | interactive work, with a warning |
 
-Firecracker has no virtiofs, so `git` is also technically the simplest way there (disk image or transfer over vsock).
+There is no mode that shares the directory live. What the agent writes there would be on the host at once, before
+anybody has looked at it: a Git hook, a `Makefile` or an editor's task that the user's own tools then run. The code that
+serves such a mount is one more thing on the host for the guest to attack. Docker Sandboxes had an escape there
+on macOS (CVE-2026-77179), and Matchlock removed its mounts in 0.3.0. Firecracker has no virtiofs either.
+
 Cached dependencies (`node_modules`, `~/.cargo`, `~/.cache/pip`) are on a cache disk of their own per project, so
 that not every session installs them again.
 
@@ -323,8 +327,8 @@ Every phase ends with something usable and a test that tries to get around the s
    `ask` mode, byte budgets, `policy learn`, presets for PyPI, Cargo, Go, Maven, apt; a shared disk for a fast start;
    documentation and threat model in the repository. Gate: start in under one second, the red-team suite in CI on a
    runner with KVM.
-3. **macOS** (done except for `mount`). Virtualization.framework, userspace network, workspace `mount` over virtiofs.
-   Gate: the same red-team suite green on a Mac ([vm-macos.md](vm-macos.md)).
+3. **macOS** (done). Virtualization.framework, userspace network. Gate: the same red-team suite green on a Mac
+   ([vm-macos.md](vm-macos.md)).
 4. **Servers and CI.** Serve mode with the API, a GitHub Action, several sessions per host, a package cache with a
    minimum age and an OSV check.
 
@@ -365,7 +369,7 @@ What that means already for the first version:
 | 2 | Which platform first? | **Linux first** (phases 1 and 2), macOS in phase 3. The security model is tested most strictly on Linux. macOS came earlier than planned and works as well. |
 | 3 | Name and place of the repository | **Moat**: the CLI is `moat`; the GitHub organization, the domain and the package names are `moatvm`. |
 | 4 | Language | **Rust for everything that runs at the user** (CLI, proxy, resolver, init, later the host agent); **Go for the control plane**. The recommendation had been Go for everything. |
-| 5 | Hypervisor on macOS | **Virtualization.framework** (`objc2-virtualization`), not libkrun. The network stack that replaces nftables there runs in a process of its own, away from the credentials. Maintained by Apple, virtiofs built in, no additional C project to ship. |
+| 5 | Hypervisor on macOS | **Virtualization.framework** (`objc2-virtualization`), not libkrun. The network stack that replaces nftables there runs in a process of its own, away from the credentials. Maintained by Apple, no additional C project to ship. |
 | 6 | TLS termination on by default? | **On.** Without it there are no path rules, no protection against fronting and no placeholder secrets. Pass-through only for hosts with pinning, marked in the log. |
 | 7 | Default network mode | **`ask` when there is a terminal, otherwise `deny`.** Always with the preset of the chosen agent, so that it starts at all. |
 | 8 | Default workspace | **`git`.** The result is a branch that can be reviewed, hooks do not run, several agents in parallel work by themselves. |
