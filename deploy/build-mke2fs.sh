@@ -49,6 +49,8 @@ source_of e2fsprogs \
 
 jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 build() {
+  # Without the random name of this directory in the programs, so that the same source gives the same bytes.
+  export CFLAGS="-O2 -ffile-prefix-map=$work=/build"
   # Only what reads an archive that is not compressed, so no other library is needed.
   cd "$work/libarchive"
   ./configure --prefix="$work/lib" --disable-shared --enable-static --disable-bsdtar --disable-bsdcat \

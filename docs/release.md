@@ -128,8 +128,8 @@ MOAT_LIB_DIR=/usr/local/lib/moat MOAT=/usr/local/bin/moat MOAT_STATE_DIR=$HOME/.
   cargo test -p moatvm --test red_team --locked -- --ignored --test-threads=1
 ```
 
-`--test session` runs without the runner, as a user in the group `moat`. On macOS the paths are those of the unpacked
-bundle, and neither needs root.
+`--test session` runs without the runner, as a user in the group `moat`, and needs `MOAT_AS_ROOT=sudo` to stop the
+service. On macOS the paths are those of the unpacked bundle, and neither needs root.
 
 ## The crates
 
