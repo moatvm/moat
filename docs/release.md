@@ -110,6 +110,7 @@ Releases are signed with an SSH key that is used for nothing else and is only on
 releases are built. Made once, with a passphrase:
 
 ```bash
+mkdir -p ~/.config/moat
 ssh-keygen -t ed25519 -C "Moat releases" -f ~/.config/moat/release-key
 echo "releases@moatvm.dev namespaces=\"moat-release\" $(cut -d' ' -f1,2 ~/.config/moat/release-key.pub)" \
   > deploy/release/allowed_signers          # commit it

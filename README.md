@@ -3,8 +3,7 @@
 Moat runs coding agents (Claude Code, Codex or your own) in a microVM with egress and ingress you control.
 
 > **Status: early development.** `moat run` runs Claude Code, Codex, a shell or a program of yours in a microVM, on
-> Linux and on macOS. The first release, 0.1.0, is being prepared. What is still missing is in the
-> [phases](docs/concept.md#phases) of the concept.
+> Linux and on macOS. What is still missing is in the [phases](docs/concept.md#phases) of the concept.
 
 ## The idea
 

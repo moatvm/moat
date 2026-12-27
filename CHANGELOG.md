@@ -3,7 +3,7 @@
 What changes for somebody who uses Moat. The version is that of all crates and programs in this repository; before 1.0 a
 new minor version may break things, and says so here.
 
-## 0.1.0 (not released yet)
+## 0.1.0 (2026-12-27)
 
 The first release.
 
