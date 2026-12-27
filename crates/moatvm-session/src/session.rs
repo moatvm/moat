@@ -17,7 +17,7 @@ use moatvm_proto::host::{Dial, Guest};
 use moatvm_proto::{DEFAULT_PATH, Exec, Exit, PORT};
 use moatvm_proxy::{Proxy, Questions};
 use moatvm_rootfs::{Image, Reference, Store, StoreConfig};
-use moatvm_vm::{Denials, HOST_ADDRESS};
+use moatvm_vm::{Counters, Denials, HOST_ADDRESS};
 use rustix::process::{Resource, getrlimit, setrlimit};
 use tokio::net::unix::pipe;
 use tokio::runtime::Runtime;
@@ -368,17 +368,51 @@ impl Session {
     }
 
     /// Installs the agent if the image does not have it, and runs the scripts. It comes before [`Session::run`]. If it
-    /// fails, there is nothing to run.
-    pub fn set_up(&mut self) -> Result<()> {
-        let steps = std::mem::take(&mut self.setup);
+    /// fails, the session has ended: there is no agent, and so no work of it.
+    pub fn set_up(self) -> Result<Self> {
         let server = &self.server.0;
         self.signals.set_up(true);
-        let result = setup::run(&steps, &self.exec, server, &self.guest, &self.signals, &self.log);
+        let result = setup::run(&self.setup, &self.exec, server, &self.guest, &self.signals, &self.log);
         self.signals.set_up(false);
-        if result.is_err() {
-            server.end_terminal();
+        match result {
+            Ok(()) => Ok(self),
+            Err(e) => {
+                server.end_terminal();
+                self.abandon();
+                Err(e)
+            }
         }
-        result
+    }
+
+    /// Ends the VM without a look at what is in it. The log still says what the setup has tried.
+    fn abandon(self) {
+        let Self {
+            #[cfg(target_os = "macos")]
+            pulse,
+            guest,
+            vm,
+            denials,
+            runtime,
+            signals,
+            log,
+            server,
+            ..
+        } = self;
+        #[cfg(target_os = "macos")]
+        drop(pulse);
+        drop(server);
+        let (counters, _) = end_vm(guest, vm, denials);
+        drop(signals);
+        runtime.shutdown_timeout(Duration::from_secs(1));
+        if let Ok(counters) = counters {
+            let _ = log.record(&counters.event());
+        }
+        let _ = log.record(&Event::End {
+            exit: None,
+            branch: None,
+            commit: None,
+            failed: false,
+        });
     }
 
     /// Runs the agent until it ends: on the terminal of the [`Server`] if it has one, or else on the terminal and the
@@ -437,10 +471,7 @@ impl Session {
         drop(file);
 
         // The guest is not needed any more, so it is gone before anybody looks at what it sent.
-        let counters = vm.counters();
-        drop(guest);
-        let ended = last(vm).map_or(Ok(()), Vm::kill);
-        denials.stop();
+        let (counters, ended) = end_vm(guest, vm, denials);
 
         let mut left_behind = Vec::new();
         let imported = collected.and_then(|collected| {
@@ -480,6 +511,15 @@ impl Session {
         ended?;
         Ok(outcome)
     }
+}
+
+/// Ends the VM, and returns what its firewall has stopped and whether the VM could be ended.
+fn end_vm(guest: Arc<Guest<Dialer>>, vm: Arc<Vm>, denials: DenialLog) -> (io::Result<Counters>, moatvm_vm::Result<()>) {
+    let counters = vm.counters();
+    drop(guest);
+    let ended = last(vm).map_or(Ok(()), Vm::kill);
+    denials.stop();
+    (counters, ended)
 }
 
 /// Removes images that nobody needs any more. The session can go on without that.

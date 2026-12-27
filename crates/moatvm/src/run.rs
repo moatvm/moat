@@ -274,8 +274,7 @@ fn session(args: RunArgs, values: Values, file: Option<String>, server: &Arc<Ser
         session.branch(),
         session.log().display()
     ));
-    // If this fails there is no agent, and so no work of it. The VM ends with the session.
-    session.set_up()?;
+    session = session.set_up()?;
     let ended = session.run();
     // Also when the connection to the agent broke: what it has done so far may still be there.
     let outcome = session.finish()?;

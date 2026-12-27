@@ -58,7 +58,7 @@ the guest says makes the policy any wider, and what is missing is known before a
 because the policy opens no other registry. Its cache is removed at once. npm 12 and newer run the scripts of packages
 only if they are [allowed](https://docs.npmjs.com/cli/v12/commands/npm-install-scripts), and Claude Code needs its own
 to put its program into place. npm warns when it has left one out but does not fail, so Moat starts the agent once with
-`--version`, as the user who gets it.
+`--version` afterwards, as the user who gets it. The version is on the screen then.
 
 ## The network
 
@@ -82,11 +82,13 @@ nobody can be asked, the session ends before the VM starts and says so. Then the
 - **The project's script** runs as it is in the commit the agent starts from, in `/work`. It has to be an ordinary file
   that is executable (`git add --chmod=+x`). That is checked before the VM starts.
 - **The user's script** is read from the host before the VM starts, at most 1 MiB, and is executable in the VM whatever
-  it is on the host. It runs in `/work` as well.
+  it is on the host. It runs in `/work` as well. When it has ended it is removed, so that the agent does not find it.
+  Put no credentials into it all the same: what it does with them is in the VM, and [no real ones belong
+  there](threat-model.md).
 - **Both start with a line such as `#!/bin/bash`**, or else run with the `sh` of the image.
-- **A script that runs as root** leaves files of root's, which the agent can read but not change. Git refuses the
-  workspace there, because that belongs to the user of the image, until the script says
-  `git config --global --add safe.directory /work`.
+- **After a script with a user of its own**, everything in `/work` is given back to the user of the image. Otherwise a
+  script that uses Git as root would keep the agent from committing. While it runs, Git refuses the workspace to root,
+  because that belongs to somebody else, until the script says `git config --global --add safe.directory /work`.
 - **They have the [environment](run.md#the-agents-environment) of the agent**: the proxy, the certificate, placeholders
   instead of credentials.
 
@@ -104,9 +106,10 @@ moat: To skip this, use an image that has it: https://github.com/moatvm/moat/blo
 ```
 
 **At a terminal, the steps have the terminal of the agent**, one after the other: the same screen, the same
-[filter](run.md#terminal), the same keys. Ctrl-C goes to the script, which ends, and with it the session. Moat's menu
-works, so the user can [leave and come back](attach.md), and the questions of the mode `ask` can be answered. After each
-step the modes of the terminal are reset, so that a script does not leave its own to the agent.
+[filter](run.md#terminal), the same keys. Ctrl-C goes to the script, which ends, and with it the session. Between two
+steps, when no program would notice it, Ctrl-C ends the session itself. Moat's menu works, so the user can [leave and
+come back](attach.md), and the questions of the mode `ask` can be answered. After each step the modes of the terminal
+are reset, so that a script does not leave its own to the agent.
 
 **Without a terminal, what the steps print goes to standard error**, so that `moat run claude -- -p … | jq` gets only
 what the agent says. Standard input belongs to the agent; the steps have none.
@@ -115,7 +118,8 @@ what the agent says. Standard input belongs to the agent; the steps have none.
 takes notice of that only when what it runs has ended, and after 10 s SIGKILL. The agent does not start then, even if
 the step has ended well. Between two steps a signal ends everything at once, as while the VM starts.
 
-The [log](log.md) has a line for the end of each step. Requests before that line are those of the setup.
+The [log](log.md) has a line for the end of each step. Requests before that line are those of the setup. If a step
+fails, the log ends as that of any session, with what the firewall has stopped and without an exit code of an agent.
 
 ## How it is tested
 

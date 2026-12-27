@@ -368,7 +368,10 @@ fn an_agent_that_cannot_be_installed_ends_the_session() {
     fs::write(project.0.join("moat.toml"), rule).expect("write");
     let (code, out, err, _) = moat_run(&project, &["claude", "--image", &image], &key);
     assert_eq!((code, out.as_str()), (Some(125), ""), "{err}");
-    assert!(err.contains("rule 1 of the policy denies it"), "{err}");
+    assert!(
+        err.contains("rule 1 of the policy denies @anthropic-ai/claude-code"),
+        "{err}"
+    );
     assert_clean();
 }
 
@@ -423,11 +426,39 @@ fn scripts_prepare_the_vm() {
     let (code, out, err, log) = moat_run(&project, &["shell", "--", "-c", "echo agent"], &[]);
     assert_eq!((code, out.as_str()), (Some(125), ""), "{err}");
     assert!(err.contains("scripts/a.sh has failed with exit code 3"), "{err}");
-    assert!(
-        log.contains(r#""event":"setup","step":"scripts/a.sh","exit":3"#),
-        "{log}"
-    );
+    // The log has its end all the same, with what the firewall has stopped.
+    for part in [
+        r#""event":"setup","step":"scripts/a.sh","exit":3"#,
+        r#""event":"firewall","denied":"#,
+        r#""event":"end","exit":null,"branch":null"#,
+    ] {
+        assert!(log.contains(part), "{part} is not in the log:\n{log}");
+    }
     assert_eq!(project.sh(branches), before, "there is no work of an agent");
+    assert_clean();
+}
+
+/// A script that runs as root and uses Git does not keep the agent from committing, and leaves nothing of the user's own
+/// script to read.
+#[test]
+#[ignore = "needs more than cargo test: make test-session"]
+fn the_agent_can_commit_after_scripts_of_root() {
+    let project = Project::new("setup-root");
+    project.sh(
+        r#"printf '#!/bin/bash\nset -e\ngit config --global --add safe.directory /work\n' >root.sh
+        echo 'for i in $(seq 200); do echo $i >f$i; done; ln -s /etc/passwd link; git add .' >>root.sh
+        echo 'git -c user.name=R -c user.email=r@example.com commit -qm root' >>root.sh; chmod +x root.sh
+        printf '[setup]\nscript = "root.sh"\nuser = "root"\n' >moat.toml; git add .; git commit -qm setup"#,
+    );
+    let mine = project.0.join("mine.sh");
+    fs::write(&mine, "TOKEN=hunter2\n").expect("write");
+    let script = r#"find . ! -user agent | wc -l; stat -c %U /etc/passwd; ls /run/moat-setup 2>&1 | grep -c 'No such file'
+        for i in $(seq 50); do echo agent $i >g$i; done; git add g*; git commit -qm agent; git status --short"#;
+    let mine = mine.display().to_string();
+    let args = ["shell", "--setup", &mine, "--setup-user", "root", "--", "-c", script];
+    let (code, out, err, log) = moat_run(&project, &args, &[]);
+    assert_eq!((code, out.as_str()), (Some(0), "0\nroot\n1\n"), "{err}\n{log}");
+    assert!(err.contains("2 commits on the branch"), "{err}");
     assert_clean();
 }
 

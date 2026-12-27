@@ -45,6 +45,7 @@ const INPUT_PAUSE: Timespec = Timespec {
     tv_nsec: 50_000_000,
 };
 const MAX_CONNECTIONS: usize = 64;
+const CTRL_C: u8 = 3;
 
 /// What of a session can be reached from outside, and through which it speaks to the user.
 pub struct Server {
@@ -124,6 +125,8 @@ struct Terminal {
     attached: Option<Arc<Outbox>>,
     input: Arc<Input>,
     resize: Resize,
+    /// Whether a program has it just now. Between two steps of the setup nobody does.
+    in_use: bool,
 }
 
 /// What was typed and waits for the agent.
@@ -472,6 +475,7 @@ impl Shared {
         if let Some(terminal) = &mut inner.terminal {
             terminal.input = input;
             terminal.resize = resize;
+            terminal.in_use = true;
             let changed = terminal.screen.size() != started_with;
             drop(inner);
             if changed {
@@ -486,6 +490,7 @@ impl Shared {
             attached: None,
             input,
             resize,
+            in_use: true,
         };
         if let Some(outbox) = inner.first.take() {
             terminal.show_on(outbox, &inner.session.name);
@@ -521,6 +526,7 @@ impl Shared {
     fn settle(&self) {
         let mut inner = self.lock();
         let Some(terminal) = &mut inner.terminal else { return };
+        terminal.in_use = false;
         let mut out = Vec::new();
         terminal.screen.settle(&mut out);
         if let Some(outbox) = &terminal.attached {
@@ -830,8 +836,15 @@ impl Shared {
     fn type_in(&self, outbox: &Arc<Outbox>, bytes: &[u8]) {
         loop {
             let input = match &self.lock().terminal {
-                Some(terminal) if terminal.is_on(outbox) => Arc::clone(&terminal.input),
+                Some(terminal) if terminal.is_on(outbox) => terminal.in_use.then(|| Arc::clone(&terminal.input)),
                 _ => return,
+            };
+            let Some(input) = input else {
+                // No program would get the signal that the terminal makes of this key.
+                if bytes.contains(&CTRL_C) {
+                    self.terminate();
+                }
+                return;
             };
             if input.push(bytes) {
                 return;

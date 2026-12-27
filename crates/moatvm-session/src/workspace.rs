@@ -597,16 +597,6 @@ pub(crate) fn stop<D: Dial>(guest: &Guest<D>) -> Result<()> {
         .map_err(|e| Error::Guest(format!("stop what runs in the guest: {e}")))
 }
 
-/// Runs a shell script in the guest that finds something out. The error is what it says about that.
-pub(crate) fn check<D: Dial>(
-    guest: &Guest<D>,
-    agent: &Exec,
-    script: &str,
-    args: &[&str],
-) -> std::result::Result<(), String> {
-    run(guest, agent, "/", script, args, LONG).map(drop)
-}
-
 /// Runs a shell script in the guest that prepares something for the agent.
 pub(crate) fn prepare<D: Dial>(guest: &Guest<D>, agent: &Exec, script: &str, args: &[&str]) -> Result<()> {
     run(guest, agent, "/", script, args, LONG)

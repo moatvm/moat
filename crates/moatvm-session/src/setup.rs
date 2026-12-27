@@ -32,15 +32,25 @@ code=$?
 rm -rf "$cache"
 exit "$code""#;
 
-/// Whether a program starts. Arguments: the program.
-const STARTS: &str = r#"command -v "$1" >/dev/null || { echo "it is not in the PATH" >&2; exit 1; }
-"$1" --version >/dev/null"#;
+/// Shows that a program starts, and its version. Arguments: the program.
+const STARTS: &str = r#"command -v "$1" >/dev/null || { echo "$1 is not in the PATH" >&2; exit 1; }
+exec "$1" --version"#;
 
 /// Runs a script that is executable. A shell also takes one without a line that says what runs it. Arguments: the path.
 const RUN: &str = r#"exec "$1""#;
 
-/// Where the user's script is in the VM.
+/// Where the user's script is in the VM while it runs, and the directory for it.
 const USERS_SCRIPT: &str = "/run/moat-setup/script";
+const USERS_DIR: &str = "/run/moat-setup";
+/// Removes a directory. Arguments: the path.
+const REMOVE: &str = r#"rm -rf "$1""#;
+
+/// Gives the workspace back to the agent after a script of somebody else. What Git has written there as root would keep the
+/// agent from committing. Symlinks are not followed. Arguments: the directory, the user of the image.
+const GIVE_BACK: &str = r#"chown -hR "${2:-0}" "$1""#;
+
+/// The processor of the VM, which is that of this machine, as npm calls it.
+const PROCESSOR: &str = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
 /// How long it may take to get there.
 const COPY: Duration = Duration::from_secs(60);
 
@@ -56,6 +66,9 @@ pub struct Install {
     version: &'static str,
     /// Whether the package has a script of its own, without which it does not work.
     has_script: bool,
+    /// Whether the program is in packages of their own, one for each platform, such as `claude-code-linux-x64`. Codex has
+    /// them as versions of the same package.
+    has_platforms: bool,
 }
 
 impl Install {
@@ -66,6 +79,7 @@ impl Install {
         name: "claude-code",
         version: "stable",
         has_script: true,
+        has_platforms: true,
     };
     pub const CODEX: Self = Self {
         program: "codex",
@@ -73,6 +87,7 @@ impl Install {
         name: "codex",
         version: "latest",
         has_script: false,
+        has_platforms: false,
     };
     /// All programs that an image can have already.
     const ALL: [Self; 2] = [Self::CLAUDE, Self::CODEX];
@@ -97,6 +112,16 @@ impl Install {
         arguments
     }
 
+    /// What shows whether the agent works, as its user.
+    fn check(&self, agent: &Exec) -> Exec {
+        Exec {
+            args: ["sh", "-c", STARTS, "moat", self.program].map(str::to_owned).to_vec(),
+            cwd: "/".to_owned(),
+            tty: None,
+            ..agent.clone()
+        }
+    }
+
     /// Makes `policy` allow what this needs, or says why it cannot be installed. `has` says which programs the image
     /// has, and `asks` whether there is somebody to ask. Returns whether the policy allows more than before.
     pub(crate) fn open(&self, has: impl Fn(&str) -> bool, policy: &mut Policy, asks: bool) -> Result<bool> {
@@ -111,35 +136,58 @@ impl Install {
         if opens {
             policy.presets.push(Preset::Npm);
         }
-        // What the package is, and the package itself. Rules of the user come before the preset.
-        let paths = [
-            format!("/@{}/{}", self.scope, self.name),
-            format!("/@{}/{1}/-/{1}-1.0.0.tgz", self.scope, self.name),
-        ];
-        for path in &paths {
-            let (Some(host), Some(path)) = (HostName::parse(REGISTRY), RequestPath::parse(path)) else {
-                continue;
-            };
-            let decision = policy.decide(&Request {
-                host: &host,
-                encrypted: true,
-                method: "GET",
-                path: &path,
-                query: None,
-            });
-            let why = match decision {
-                Decision::Allow(_) => continue,
-                Decision::Ask(_) if asks => continue,
-                Decision::Ask(by) => format!("{} asks about it, and nobody can be asked without a terminal", Rule(by)),
-                Decision::Deny(by) => format!("{} denies it", Rule(by)),
-            };
-            return Err(Error::Invalid(format!(
+        let denied = |why: String| {
+            Err(Error::Invalid(format!(
                 "this image has no {program}, and Moat cannot install it in the VM: that needs to read packages from \
                  {REGISTRY}, and {why}. Change the rule, or use an image that has {program}: {HELP}"
-            )));
+            )))
+        };
+        if let Err(why) = readable(policy, asks, self.scope, self.name) {
+            return denied(why);
+        }
+        if self.has_platforms {
+            // Which C library the image has only npm finds out, so it is enough if one of them can be read. npm does not
+            // fail without the right one, but the agent does not start.
+            let of_platform = |end: &str| format!("{}-linux-{PROCESSOR}{end}", self.name);
+            let [gnu, musl] = ["", "-musl"].map(|end| readable(policy, asks, self.scope, &of_platform(end)));
+            if let (Err(why), Err(_)) = (gnu, musl) {
+                return denied(why);
+            }
         }
         Ok(opens)
     }
+}
+
+/// Whether npm may read this package: what is in it, and the package itself. The error says why not. Rules of the user come
+/// before the preset.
+fn readable(policy: &Policy, asks: bool, scope: &str, name: &str) -> std::result::Result<(), String> {
+    for path in [
+        format!("/@{scope}/{name}"),
+        format!("/@{scope}/{name}/-/{name}-1.0.0.tgz"),
+    ] {
+        let (Some(host), Some(path)) = (HostName::parse(REGISTRY), RequestPath::parse(&path)) else {
+            continue;
+        };
+        let decision = policy.decide(&Request {
+            host: &host,
+            encrypted: true,
+            method: "GET",
+            path: &path,
+            query: None,
+        });
+        match decision {
+            Decision::Allow(_) => {}
+            Decision::Ask(_) if asks => {}
+            Decision::Ask(by) => {
+                return Err(format!(
+                    "{} asks about it, and nobody can be asked without a terminal",
+                    Rule(by)
+                ));
+            }
+            Decision::Deny(by) => return Err(format!("{} denies @{scope}/{name}", Rule(by))),
+        }
+    }
+    Ok(())
 }
 
 /// What npm is told to install.
@@ -267,52 +315,75 @@ pub(crate) fn run<D: Dial + Send + Sync + 'static>(
     signals: &Signals,
     log: &Log,
 ) -> Result<()> {
-    for step in steps {
-        server.announce(&step.announcement());
-        let exec = step.exec(agent);
-        if let Step::Script(Script {
-            origin: Origin::Host { content, .. },
-            ..
-        }) = step
-        {
-            guest
-                .put_file(USERS_SCRIPT, 0o755, &exec.user, content.as_slice(), COPY)
-                .map_err(|e| Error::Guest(format!("copy the script of {step} into the VM: {e}")))?;
-        }
+    // Runs a program of the step, and fails if the session was stopped meanwhile, whatever has become of the program.
+    let run = |step: &Step, exec: &Exec, last: bool| {
         let result = if server.has_terminal() {
-            server.run_step(guest, &exec, signals)
+            server.run_step(guest, exec, signals)
         } else {
             server.runs();
-            terminal::attach(guest, &exec, signals, Streams::Aside)
+            terminal::attach(guest, exec, signals, Streams::Aside)
         };
         let stopped = signals.pause();
-        // As at the end of a session: what has happened does not change if this cannot be written.
-        let _ = log.record(&Event::Setup {
-            step: &step.to_string(),
-            exit: result.as_ref().ok().map(|exit| exit.code),
-        });
+        let code = result.as_ref().ok().map(|exit| exit.code);
+        if last || stopped || code != Some(0) {
+            // As at the end of a session: what has happened does not change if this cannot be written.
+            let _ = log.record(&Event::Setup {
+                step: &step.to_string(),
+                exit: code,
+            });
+        }
         if stopped {
             return Err(Error::Guest(format!(
                 "the session was stopped during its setup ({step}), so the agent was not started"
             )));
         }
-        let Exit { code, .. } = result.map_err(|e| Error::Guest(format!("setup: {step}: {e}")))?;
-        if code != 0 {
-            let how = match code {
-                INTERRUPTED => "was interrupted".to_owned(),
-                _ => format!("has failed with exit code {code}"),
-            };
-            return Err(Error::Guest(format!(
-                "setup: {step} {how}, so the session ends and the agent was not started"
-            )));
+        match result.map_err(|e| Error::Guest(format!("setup: {step}: {e}")))? {
+            Exit { code: INTERRUPTED, .. } => Err(Error::Guest(format!(
+                "setup: {step} was interrupted, so the session ends and the agent was not started"
+            ))),
+            Exit { code, .. } => Ok(code),
         }
-        if let Step::Install { install, .. } = step {
-            workspace::check(guest, agent, STARTS, &[install.program]).map_err(|e| {
-                Error::Guest(format!(
-                    "npm has installed {install}, but {} does not start in this image: {e}",
-                    install.program
-                ))
-            })?;
+    };
+    for step in steps {
+        server.announce(&step.announcement());
+        let exec = step.exec(agent);
+        let failed = |code| {
+            Err(Error::Guest(format!(
+                "setup: {step} has failed with exit code {code}, so the session ends and the agent was not started"
+            )))
+        };
+        match step {
+            Step::Install { install, .. } => {
+                match run(step, &exec, false)? {
+                    0 => {}
+                    code => return failed(code),
+                }
+                // On the terminal as well, so that the user can end it if it hangs.
+                if run(step, &install.check(agent), true)? != 0 {
+                    return Err(Error::Guest(format!(
+                        "npm has installed {install}, but {} does not start in this image, so the session ends",
+                        install.program
+                    )));
+                }
+            }
+            Step::Script(Script { origin, user }) => {
+                if let Origin::Host { content, .. } = origin {
+                    guest
+                        .put_file(USERS_SCRIPT, 0o700, &exec.user, content.as_slice(), COPY)
+                        .map_err(|e| Error::Guest(format!("copy the script of {step} into the VM: {e}")))?;
+                }
+                match run(step, &exec, true)? {
+                    0 => {}
+                    code => return failed(code),
+                }
+                if matches!(origin, Origin::Host { .. }) {
+                    // It is nothing for the agent to read.
+                    workspace::prepare(guest, &Exec::default(), REMOVE, &[USERS_DIR])?;
+                }
+                if user.is_some() {
+                    workspace::prepare(guest, &Exec::default(), GIVE_BACK, &[&agent.cwd, &agent.user])?;
+                }
+            }
         }
     }
     Ok(())
@@ -345,11 +416,35 @@ mod tests {
             // About something else.
             (rule("action = \"deny\"\nmethods = [\"PUT\"]"), false, Ok(true)),
             (rule("action = \"deny\"\npath = \"/left-pad/**\""), false, Ok(true)),
-            (rule("action = \"deny\""), true, Err("rule 1 of the policy denies it")),
+            (
+                rule("action = \"deny\""),
+                true,
+                Err("rule 1 of the policy denies @anthropic-ai/claude-code"),
+            ),
             (
                 rule("action = \"deny\"\npath = \"/@anthropic-ai/claude-code/**\""),
                 true,
-                Err("rule 1 of the policy denies it"),
+                Err("rule 1 of the policy denies @anthropic-ai/claude-code"),
+            ),
+            // The program is in packages of its own, without which npm would not even fail.
+            (
+                format!(
+                    "{}{}{}",
+                    rule("action = \"allow\"\npath = \"/@anthropic-ai/claude-code\""),
+                    rule("action = \"allow\"\npath = \"/@anthropic-ai/claude-code/**\""),
+                    rule("action = \"deny\"")
+                ),
+                true,
+                Err("rule 3 of the policy denies @anthropic-ai/claude-code-linux-"),
+            ),
+            (
+                format!(
+                    "{}{}",
+                    rule("action = \"deny\"\npath = \"/@anthropic-ai/claude-code-linux-x64-musl\""),
+                    rule("action = \"deny\"\npath = \"/@anthropic-ai/claude-code-linux-arm64-musl\"")
+                ),
+                false,
+                Ok(true),
             ),
             (rule("action = \"ask\""), true, Ok(true)),
             (rule("action = \"ask\""), false, Err("nobody can be asked")),
