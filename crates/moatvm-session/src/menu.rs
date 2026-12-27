@@ -7,6 +7,8 @@ use moatvm_proto::WinSize;
 use moatvm_proxy::{About, Answer, Question};
 use serde::Serialize;
 
+use unicode_width::UnicodeWidthStr;
+
 use crate::keys::Key;
 
 /// What a key means as an answer to `question`, if it means anything.
@@ -40,6 +42,21 @@ pub(crate) struct Menu {
     pub text: String,
     /// Whether the user can say yes to the question. Not if the terminal is too small to show all of it.
     pub takes_yes: bool,
+    /// The keys that are offered, from top to bottom. The last one only closes the menu.
+    pub keys: Vec<u8>,
+}
+
+/// Goes back to the agent.
+pub(crate) const BACK: u8 = 0x1b;
+
+impl Menu {
+    /// The key above or below `selected`.
+    pub fn next_to(keys: &[u8], selected: u8, up: bool) -> u8 {
+        let last = keys.len().saturating_sub(1);
+        let at = keys.iter().position(|&key| key == selected).unwrap_or(last);
+        let at = if up { at.saturating_sub(1) } else { (at + 1).min(last) };
+        keys.get(at).copied().unwrap_or(BACK)
+    }
 }
 
 /// How much of a question is shown.
@@ -56,13 +73,22 @@ struct Room {
 /// The agent chooses how long the URL and the host are, and must not push the question out of the terminal with them. So
 /// the URL gets the room that everything else leaves, and if that is not enough for its host and a bit of its path, there
 /// is no yes.
-pub(crate) fn draw(session: &str, key: Key, questions: &[Question], size: WinSize) -> Menu {
+///
+/// `selected` is the key that Enter stands for. If it is not offered, that is [`BACK`].
+pub(crate) fn draw(session: &str, key: Key, questions: &[Question], selected: u8, size: WinSize) -> Menu {
     let (rows, cols) = (usize::from(size.rows), usize::from(size.cols).max(1));
     let lay_out = |url, yes| {
-        let text = lay_out(session, key, questions, Room { url, yes });
+        let (text, keys) = lay_out(session, key, questions, selected, Room { url, yes });
         // After the last line the cursor needs one, too.
         let too_many = height(&text, cols).saturating_sub(rows);
-        (Menu { text, takes_yes: yes }, too_many)
+        (
+            Menu {
+                text,
+                takes_yes: yes,
+                keys,
+            },
+            too_many,
+        )
     };
     let (full, too_many) = lay_out(usize::MAX, true);
     let Some(question) = questions.first().filter(|_| too_many > 0) else {
@@ -84,6 +110,17 @@ pub(crate) fn draw(session: &str, key: Key, questions: &[Question], size: WinSiz
     }
 }
 
+/// The same without colors.
+pub(crate) fn without_colors(text: &str) -> String {
+    text.replace(YES, BOLD).replace(NO, BOLD)
+}
+
+/// The same for a terminal that has no characters for the signs. Nothing of the agent's is changed by this, because that
+/// is ASCII.
+pub(crate) fn without_signs(text: &str) -> String {
+    text.replace(HELP, "arrows and Enter, or a key").replace(SELECTED, ">")
+}
+
 /// Stands for the rest of a URL.
 fn cut(hidden: usize) -> String {
     match hidden {
@@ -93,37 +130,72 @@ fn cut(hidden: usize) -> String {
 }
 
 const INDENT: usize = 2;
+/// How keys look, and those that are a yes or a no.
+const BOLD: &str = "\x1b[1m";
+const YES: &str = "\x1b[1;32m";
+const NO: &str = "\x1b[1;31m";
+const FAINT: &str = "\x1b[2m";
+const HELP: &str = "↑ ↓ and Enter, or a key";
+const SELECTED: &str = "❯";
 /// How much of a path has to be on the screen, if there is that much.
 const LEAST_PATH: usize = 20;
 
 /// How many lines `menu` takes in a terminal that is `cols` wide.
 fn height(menu: &str, cols: usize) -> usize {
-    let plain = menu.replace("\x1b[H", "").replace("\x1b[1m", "").replace("\x1b[0m", "");
-    plain.split("\r\n").map(|line| line.len().div_ceil(cols).max(1)).sum()
+    let looks = ["\x1b[H", BOLD, YES, NO, FAINT, "\x1b[0m"];
+    let plain = looks.iter().fold(menu.to_owned(), |text, look| text.replace(look, ""));
+    plain.split("\r\n").map(|line| line.width().div_ceil(cols).max(1)).sum()
 }
 
-fn lay_out(session: &str, key: Key, questions: &[Question], room: Room) -> String {
-    let mut out = format!("\x1b[H\r\n  \x1b[1mMoat\x1b[0m  session {session}\r\n\r\n");
-    if let Some(question) = questions.first() {
-        ask(&mut out, question, questions.len(), room);
-    }
-    let key = key.to_string();
-    for (name, what) in [
+/// Returns the text and the keys in it.
+fn lay_out(session: &str, key: Key, questions: &[Question], selected: u8, room: Room) -> (String, Vec<u8>) {
+    let words = questions.first().map(Words::new);
+    let answers: Vec<_> = words
+        .iter()
+        .flat_map(|words| &words.choices)
+        .filter(|choice| room.yes || !choice.is_yes)
+        .collect();
+    let mut actions = vec![
         (
-            "d",
+            b'd',
+            "d".to_owned(),
             format!("leave: the agent goes on (back with moat attach {session})"),
         ),
-        ("s", "stop the agent and fetch its work".to_owned()),
-        (key.as_str(), format!("send {key} to the agent")),
-        ("Esc", "back to the agent".to_owned()),
-    ] {
-        choice(&mut out, name, &what);
+        (b's', "s".to_owned(), "stop the agent and fetch its work".to_owned()),
+    ];
+    if let Some(byte) = key.byte() {
+        actions.push((byte, key.to_string(), format!("send {key} to the agent")));
     }
-    out
+    actions.push((BACK, "Esc".to_owned(), "back to the agent".to_owned()));
+    let keys: Vec<_> = answers
+        .iter()
+        .map(|choice| choice.key as u8)
+        .chain(actions.iter().map(|(byte, ..)| *byte))
+        .collect();
+    let selected = if keys.contains(&selected) { selected } else { BACK };
+
+    let mut out = format!("\x1b[H\r\n  {BOLD}Moat\x1b[0m  session {session}  {FAINT}{HELP}\x1b[0m\r\n\r\n");
+    if let Some(words) = &words {
+        ask(&mut out, words, questions.len(), room);
+        for Choice { key, is_yes, text, .. } in answers {
+            let look = if *is_yes { YES } else { NO };
+            choice(&mut out, look, &key.to_string(), text, selected == *key as u8);
+        }
+        out.push_str("\r\n");
+    }
+    let widest = actions.iter().map(|(_, name, _)| name.len()).max().unwrap_or(0);
+    for (byte, name, what) in &actions {
+        choice(&mut out, BOLD, &format!("{name:widest$}"), what, selected == *byte);
+    }
+    (out, keys)
 }
 
-fn choice(out: &mut String, key: &str, what: &str) {
-    let _ = write!(out, "  \x1b[1m{key}\x1b[0m  {what}\r\n");
+fn choice(out: &mut String, look: &str, key: &str, what: &str, is_selected: bool) {
+    let _ = if is_selected {
+        write!(out, "  {look}{SELECTED} {key}  {what}\x1b[0m\r\n")
+    } else {
+        write!(out, "    {look}{key}\x1b[0m  {what}\r\n")
+    };
 }
 
 /// A question in words, for the menu and for the page of `moat web`.
@@ -225,8 +297,8 @@ impl Words {
     }
 }
 
-fn ask(out: &mut String, question: &Question, open: usize, room: Room) {
-    let words = Words::new(question);
+/// The question without its answers.
+fn ask(out: &mut String, words: &Words, open: usize, room: Room) {
     let count = if open > 1 {
         format!("  (1 of {open})")
     } else {
@@ -240,7 +312,7 @@ fn ask(out: &mut String, question: &Question, open: usize, room: Room) {
         after,
         method,
         ..
-    } = &words;
+    } = words;
     let _ = write!(
         out,
         "  {before}\x1b[1m{name}\x1b[0m{after}{count}\r\n\r\n  {method} {url}{rest}\r\n"
@@ -252,12 +324,6 @@ fn ask(out: &mut String, question: &Question, open: usize, room: Room) {
     if !room.yes {
         out.push_str("  To say yes, make the terminal larger\r\n");
     }
-    for Choice { key, is_yes, text, .. } in &words.choices {
-        if room.yes || !is_yes {
-            choice(out, &key.to_string(), text);
-        }
-    }
-    out.push_str("\r\n");
 }
 
 #[cfg(test)]
@@ -291,9 +357,12 @@ mod tests {
     }
 
     fn text_on(rows: u16, questions: &[Question]) -> String {
-        draw("3f9a2c", Key::default(), questions, WinSize { rows, cols: 80 })
+        draw("3f9a2c", Key::default(), questions, BACK, WinSize { rows, cols: 80 })
             .text
-            .replace("\x1b[1m", "")
+            .replace(YES, "")
+            .replace(NO, "")
+            .replace(BOLD, "")
+            .replace(FAINT, "")
             .replace("\x1b[0m", "")
     }
 
@@ -326,7 +395,7 @@ mod tests {
             let menu = text(std::slice::from_ref(&question));
             for key in "yopnx".chars() {
                 assert_eq!(
-                    menu.contains(&format!("\n  {key}  ")),
+                    menu.contains(&format!("\n    {key}  ")),
                     keys.contains(&key),
                     "{key}: {menu}"
                 );
@@ -339,6 +408,43 @@ mod tests {
                 assert_eq!(answer(&question, key), None);
             }
         }
+    }
+
+    #[test]
+    fn enter_stands_for_what_is_selected() {
+        let size = |rows| WinSize { rows, cols: 80 };
+        let menu =
+            |selected, rows, questions: &[Question]| draw("3f9a2c", Key::default(), questions, selected, size(rows));
+        let asks = [destination(false, None)];
+        assert_eq!(menu(BACK, 24, &asks).keys, *b"yopnxds\x11\x1b");
+        assert_eq!(menu(BACK, 24, &[]).keys, *b"ds\x11\x1b");
+        // What is not there is not selected, such as an answer when nothing is asked any more.
+        for (selected, questions, shown) in [
+            (b'y', asks.as_slice(), "❯ y  yes, for this"),
+            (b'n', &asks, "❯ n  no, not"),
+            (BACK, &asks, "❯ Esc     back"),
+            (b'y', &[], "❯ Esc     back"),
+            (0x11, &[], "❯ Ctrl-Q  send"),
+        ] {
+            let menu = menu(selected, 24, questions).text;
+            assert!(menu.contains(shown) && menu.matches(SELECTED).count() == 1, "{menu}");
+            let plain = without_signs(&without_colors(&menu));
+            assert!(plain.is_ascii() && !plain.contains("\x1b[1;3"), "{plain}");
+        }
+        // Where there is no room for a yes, none can be selected.
+        let small = menu(b'y', 12, &asks);
+        assert!(!small.takes_yes && small.keys == *b"nxds\x11\x1b", "{}", small.text);
+
+        for (selected, up, want) in [
+            (b'y', true, b'y'),
+            (b'y', false, b'o'),
+            (BACK, true, 0x11),
+            (BACK, false, BACK),
+            (b'?', false, BACK),
+        ] {
+            assert_eq!(Menu::next_to(b"yopnxds\x11\x1b", selected, up), want);
+        }
+        assert_eq!(Menu::next_to(b"", b'y', true), BACK);
     }
 
     #[test]
@@ -355,7 +461,7 @@ mod tests {
             assert!(send.contains(want), "{want}: {send}");
         }
         let nothing = text(&[]);
-        assert!(!nothing.contains('?') && nothing.contains("d  leave"), "{nothing}");
+        assert!(!nothing.contains('?') && nothing.contains("d       leave"), "{nothing}");
     }
 
     #[test]
@@ -380,14 +486,14 @@ mod tests {
             assert!(height(&menu, 80) <= rows.into(), "{menu}");
             assert!(menu.contains(&format!("send data to {host}?")), "{menu}");
             assert!(
-                menu.contains(" more characters)\r\n  with data") && menu.contains("\n  n  no"),
+                menu.contains(" more characters)\r\n  with data") && menu.contains("\n    n  no"),
                 "{menu}"
             );
         }
         // With one row less there is no yes, instead of a yes to a URL without its host and the start of its path.
         for (rows, takes_yes) in [(26, true), (25, false), (15, false)] {
             let size = WinSize { rows, cols: 80 };
-            let menu = draw("3f9a2c", Key::default(), &[longest(None)], size);
+            let menu = draw("3f9a2c", Key::default(), &[longest(None)], BACK, size);
             assert_eq!(menu.takes_yes, takes_yes, "{rows}: {}", menu.text);
             assert_eq!(menu.text.contains("  yes, "), takes_yes, "{rows}: {}", menu.text);
             let path = menu.text.contains(&format!("{start}{}", "y".repeat(LEAST_PATH - 1)));
@@ -401,7 +507,7 @@ mod tests {
             ..destination(true, None)
         };
         let size = WinSize { rows: 24, cols: 80 };
-        assert!(draw("3f9a2c", Key::default(), &[long], size).takes_yes);
+        assert!(draw("3f9a2c", Key::default(), &[long], BACK, size).takes_yes);
         let wide = text_on(60, &[longest(None)]);
         assert!(wide.contains("yyy... (99000 more characters)\r\n"), "{wide}");
         let usual = text(&[destination(false, None)]);

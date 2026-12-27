@@ -23,6 +23,8 @@ While the agent has the terminal, one key belongs to Moat: **Ctrl-Q**. It opens 
 | Ctrl-Q | send Ctrl-Q to the agent |
 | Esc | back to the agent |
 
+The arrows select one of these and Enter takes it, starting at Esc.
+
 If the agent wants to go somewhere the policy says nothing about, the menu also shows that question, and the terminal
 rings: [ask.md](ask.md).
 

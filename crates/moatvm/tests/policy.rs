@@ -8,11 +8,14 @@
 mod common;
 
 use std::fs;
+use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use common::Terminal;
+use rustix::process::Signal;
+use rustix::termios::tcgetattr;
 
 const OPEN: &str = "[network]\nmode = \"allow\"\n";
 /// What Moat says once it has gone on after the question.
@@ -49,7 +52,9 @@ impl Cloned {
             .args(args)
             .current_dir(self.0.join("repository"))
             .env("MOAT_STATE_DIR", self.0.join("state"))
-            .env("MOAT_LIB_DIR", self.0.join("no-parts"));
+            .env("MOAT_LIB_DIR", self.0.join("no-parts"))
+            .env("TERM", "xterm-256color")
+            .env_remove("NO_COLOR");
         command
     }
 
@@ -73,8 +78,13 @@ impl Cloned {
             user.type_in(answer.as_bytes());
         }
         assert_eq!(user.finish(LIMIT).code(), Some(125), "{:?}", user.text());
-        user.text()
+        said(&user)
     }
+}
+
+/// What Moat has said, with long lines in one piece again.
+fn said(user: &Terminal) -> String {
+    user.text().replace("\r\n    ", " ")
 }
 
 impl Drop for Cloned {
@@ -126,6 +136,95 @@ fn the_user_is_asked_once_for_each_policy() {
         said.contains("has changed") && said.contains("+  preset  npm"),
         "{said}"
     );
+}
+
+/// The same questions, one line each.
+#[test]
+fn a_terminal_that_can_only_print_gets_plain_lines() {
+    let cloned = Cloned::new("dumb");
+    cloned.policy(OPEN);
+    let moat = || {
+        let mut command = cloned.moat(&[]);
+        command.env("TERM", "dumb");
+        command
+    };
+    for no in ["\r", "yw\r", "\u{4}"] {
+        let said = Cloned::answered(moat(), &[(QUESTION, no)]);
+        assert!(said.contains(STOPPED) && !said.contains(WENT_ON), "{no:?}: {said}");
+        let question = "moat: Use it? y yes, w go on without the file, Enter stop";
+        assert!(said.contains(question) && !said.contains('\u{1b}'), "{said:?}");
+    }
+    let said = Cloned::answered(moat(), &[(QUESTION, "y\r")]);
+    assert!(said.contains(WENT_ON), "{said}");
+}
+
+#[test]
+fn a_key_selects_and_enter_confirms() {
+    let cloned = Cloned::new("menu");
+    cloned.policy(OPEN);
+    let ends_with = |keys: &[&str]| {
+        let mut user = Terminal::new(24, 80, cloned.moat(&[])).beside_sessions();
+        user.wait_for("Enter confirms");
+        for key in keys {
+            user.type_in(key.as_bytes());
+            // A person is not faster, and what comes at once was pasted.
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        assert_eq!(user.finish(LIMIT).code(), Some(125), "{:?}", user.text());
+        said(&user)
+    };
+    for no in [
+        ["y", "\x1b"].as_slice(),
+        &["y", "x", "\r"],
+        &["ls -y\r", "\r"],
+        &["\x1b[A", "\x1b[B", "\r"],
+    ] {
+        let said = ends_with(no);
+        assert!(said.contains(STOPPED), "{no:?}: {said}");
+    }
+    // Up once is the way without the file, which agrees to nothing. So the next one asks again.
+    let said = ends_with(&["\x1b[A", "\r"]);
+    assert!(said.contains(WENT_ON), "{said}");
+    let said = ends_with(&["w", "i", "t", "h", "o", "u", "t", "\r"]);
+    assert!(said.contains(WENT_ON), "{said}");
+    let said = ends_with(&["\x1b[A\x1b[A", "\r"]);
+    assert!(said.contains(WENT_ON), "{said}");
+    assert!(!cloned.at_a_terminal(None).contains(QUESTION));
+}
+
+/// Ctrl-C ends `moat` as it does without a menu, and the terminal is as it was.
+#[test]
+fn ctrl_c_ends_the_question() {
+    let cloned = Cloned::new("interrupt");
+    cloned.policy(OPEN);
+    let mut user = Terminal::new(24, 80, cloned.moat(&[])).beside_sessions();
+    let before = tcgetattr(&user.screen).expect("the modes").local_modes;
+    user.wait_for("Enter confirms");
+    user.type_in(b"y");
+    user.type_in(b"\x03");
+    let ended = user.finish(LIMIT);
+    // In a job that ignores the signal it still stops.
+    let stopped = ended.signal() == Some(2) || ended.code() == Some(125) && said(&user).contains(STOPPED);
+    assert!(stopped, "{ended}: {:?}", user.text());
+    assert!(!said(&user).contains(WENT_ON), "{:?}", user.text());
+    assert_eq!(tcgetattr(&user.screen).expect("the modes").local_modes, before);
+}
+
+/// The shell that has started `moat` goes on with this terminal.
+#[test]
+fn a_signal_gives_the_terminal_back() {
+    let cloned = Cloned::new("signal");
+    cloned.policy(OPEN);
+    for signal in [Signal::TERM, Signal::INT] {
+        let mut user = Terminal::new(24, 80, cloned.moat(&[])).beside_sessions();
+        let before = tcgetattr(&user.screen).expect("the modes").local_modes;
+        user.wait_for("Enter confirms");
+        assert_ne!(tcgetattr(&user.screen).expect("the modes").local_modes, before);
+        user.signal(signal);
+        let ended = user.finish(LIMIT);
+        assert_eq!(ended.signal(), Some(signal.as_raw()), "{ended}: {:?}", user.text());
+        assert_eq!(tcgetattr(&user.screen).expect("the modes").local_modes, before);
+    }
 }
 
 /// Keys that were meant for the shell, or that somebody was made to type ahead.

@@ -296,6 +296,25 @@ impl Server {
 
     /// Tells the user something: whoever is connected, and the file for those who come later.
     pub fn say(&self, text: &str) {
+        self.tell(text, &Event::Say { text: text.to_owned() });
+    }
+
+    /// Tells the user what takes time now, while the session starts.
+    pub fn step(&self, text: &str) {
+        self.tell(text, &Event::Step { text: text.to_owned() });
+    }
+
+    /// Nothing takes time any more. That is only something to see, so there are no words for it.
+    pub fn step_done(&self) {
+        self.tell("", &Event::StepDone);
+    }
+
+    /// Tells the user why the session has failed.
+    pub fn fail(&self, text: &str) {
+        self.tell(text, &Event::Failed { text: text.to_owned() });
+    }
+
+    fn tell(&self, text: &str, event: &Event) {
         let mut inner = self.shared.lock();
         for line in text.lines() {
             if let Some(words) = &mut inner.words {
@@ -306,7 +325,7 @@ impl Server {
                 let _ = writeln!(io::stderr(), "moat: {line}");
             }
         }
-        let event = wire::encode(&Event::Say { text: text.to_owned() });
+        let event = wire::encode(event);
         for follower in &inner.followers {
             follower.push(event.clone());
         }

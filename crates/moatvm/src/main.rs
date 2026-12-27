@@ -3,6 +3,7 @@
 use std::io;
 use std::process::ExitCode;
 
+mod ask;
 mod cli;
 mod images;
 mod log;

@@ -1,6 +1,6 @@
 //! Shows a session on the user's terminal, until the session ends or the user goes away.
 
-use std::io::{self, Write};
+use std::io;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,9 +16,10 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
 
 use crate::filter::Filter;
-use crate::keys::{Key, Keys};
-use crate::menu;
+use crate::keys::{Arrows, Key, Keys};
+use crate::menu::{self, BACK, Menu};
 use crate::outbox::Outbox;
+use crate::tell::{Style, Teller, plain};
 use crate::terminal::{self, INPUT_PAUSE, RawMode, Sink};
 use crate::wire::{self, Control, Event};
 use crate::{Error, Result};
@@ -80,7 +81,7 @@ impl Answered {
 
 /// The user's terminal.
 struct Display {
-    sink: Sink<io::Stdout>,
+    sink: Sink<Box<dyn io::Write + Send>>,
     raw: Option<RawMode>,
     session: String,
     /// The menu is shown instead of the agent.
@@ -92,6 +93,9 @@ struct Display {
     answered: Answered,
     /// Whether all of the question is on the screen.
     takes_yes: bool,
+    /// The keys that the menu offers, and the one that Enter stands for.
+    keys: Vec<u8>,
+    selected: u8,
     /// Since when the menu shows the first question as it is.
     since: Instant,
     /// Since when it is the first one, whatever request it shows.
@@ -101,12 +105,12 @@ struct Display {
 }
 
 /// Shows what comes from `stream` until the session is over or the user leaves.
-pub(crate) fn view(stream: UnixStream, key: Key) -> Result<Viewed> {
+pub(crate) fn view(stream: UnixStream, key: Key, mut teller: Teller) -> Result<Viewed> {
     let failed = |e| Error::io("show the session", e);
     let view = Arc::new(View {
         outbox: Outbox::start(stream, None).map_err(failed)?,
         display: Mutex::new(Display {
-            sink: Sink::new(io::stdout(), Some(Filter::default())),
+            sink: Sink::new(Box::new(io::stdout()), Some(Filter::default())),
             raw: None,
             session: String::new(),
             menu: false,
@@ -114,6 +118,8 @@ pub(crate) fn view(stream: UnixStream, key: Key) -> Result<Viewed> {
             questions: Vec::new(),
             answered: Answered::default(),
             takes_yes: false,
+            keys: Vec::new(),
+            selected: BACK,
             since: Instant::now(),
             first_since: Instant::now(),
             rung: 0,
@@ -124,7 +130,9 @@ pub(crate) fn view(stream: UnixStream, key: Key) -> Result<Viewed> {
     });
     let _signals = Signals::start(&view)?;
     let mut input = None;
-    let result = view.show(&mut input);
+    let result = view.show(&mut input, &mut teller);
+    // What it says about a step that has not come to its end comes before everything else.
+    drop(teller);
     view.outbox.give_up();
     view.leave(&mut input, true);
     let left = *view.left.lock().unwrap_or_else(PoisonError::into_inner);
@@ -132,7 +140,7 @@ pub(crate) fn view(stream: UnixStream, key: Key) -> Result<Viewed> {
     match (result, left) {
         (Ok(None), Some(left)) => {
             if !name.is_empty() {
-                say(&format!("the session goes on. Come back with: moat attach {name}"));
+                plain(&format!("the session goes on. Come back with: moat attach {name}"));
             }
             Ok(left)
         }
@@ -144,21 +152,13 @@ pub(crate) fn view(stream: UnixStream, key: Key) -> Result<Viewed> {
     }
 }
 
-/// Everything Moat itself says goes to standard error.
-pub(crate) fn say(text: &str) {
-    for line in text.lines() {
-        // Not eprintln!, which panics when the terminal is gone.
-        let _ = writeln!(io::stderr(), "moat: {line}");
-    }
-}
-
 impl View {
     fn display(&self) -> MutexGuard<'_, Display> {
         self.display.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Returns `None` if the connection has ended before the session.
-    fn show(self: &Arc<Self>, input: &mut Option<JoinHandle<()>>) -> Result<Option<Viewed>> {
+    fn show(self: &Arc<Self>, input: &mut Option<JoinHandle<()>>, teller: &mut Teller) -> Result<Option<Viewed>> {
         loop {
             let Ok(Some(frame)) = frame::read(self.outbox.stream()) else {
                 return Ok(None);
@@ -178,8 +178,12 @@ impl View {
                 _ => {}
             }
             match frame::decode(&frame).map_err(failed)? {
-                Event::Say { text } => say(&text),
+                Event::Say { text } => teller.say(&text),
+                Event::Step { text } => teller.step(&text),
+                Event::StepDone => teller.done(),
+                Event::Failed { text } => teller.fail(&text),
                 Event::Started { session } => {
+                    teller.hand_over();
                     let mut display = self.display();
                     display.session = session;
                     if input.is_none() {
@@ -193,7 +197,7 @@ impl View {
                 Event::Ended => self.leave(input, false),
                 Event::Detached { why } => {
                     self.leave(input, true);
-                    say(&why);
+                    teller.say(&why);
                     return Ok(Some(Viewed::Left(None)));
                 }
                 Event::Error { message } => return Err(Error::Session(message)),
@@ -222,6 +226,8 @@ impl View {
 
     fn read_keys(&self) {
         let mut keys = Keys::new(self.key);
+        // In the menu.
+        let mut arrows = Arrows::default();
         let mut buf = [0; 16 << 10];
         while !self.done.load(Ordering::Relaxed) {
             let stdin = io::stdin();
@@ -236,6 +242,11 @@ impl View {
                         keys.flush(&mut out);
                         self.outbox.push_data(&out);
                     }
+                    if let Some(key) = arrows.flush()
+                        && !self.choose(&key)
+                    {
+                        return;
+                    }
                     continue;
                 }
                 // Not through the standard library, which reads ahead.
@@ -247,7 +258,7 @@ impl View {
                 },
             };
             if self.display().menu {
-                if !self.choose(typed) {
+                if !arrows.read(typed).iter().all(|key| self.choose(key)) {
                     return;
                 }
                 continue;
@@ -266,6 +277,24 @@ impl View {
 
     /// Something was typed while the menu is shown. Returns false if the user leaves.
     fn choose(&self, typed: &[u8]) -> bool {
+        let up = match typed {
+            b"\x1b[A" | b"\x1bOA" => Some(true),
+            b"\x1b[B" | b"\x1bOB" => Some(false),
+            _ => None,
+        };
+        if let Some(up) = up {
+            let mut display = self.display();
+            display.selected = Menu::next_to(&display.keys, display.selected, up);
+            display.draw_menu(self.key);
+            return true;
+        }
+        // Enter is the key that is selected, with all that holds for it. If the question changes just now, that is too soon
+        // for an answer.
+        let selected = [self.display().selected];
+        let typed = match typed {
+            b"\r" => &selected,
+            _ => typed,
+        };
         if let [key] = *typed {
             let mut display = self.display();
             if let Some(answer) = display.questions.first().and_then(|first| menu::answer(first, key)) {
@@ -326,18 +355,31 @@ impl Display {
         if !self.menu {
             return;
         }
-        let menu = menu::draw(&self.session, key, &self.questions, terminal::size());
+        let menu = menu::draw(&self.session, key, &self.questions, self.selected, terminal::size());
         if menu.takes_yes && !self.takes_yes {
             // All of the question is there only now.
             self.since = Instant::now();
         }
         self.takes_yes = menu.takes_yes;
-        self.sink.write_plain(format!("\x1b[2J{}", menu.text).as_bytes());
+        if !menu.keys.contains(&self.selected) {
+            self.selected = BACK;
+        }
+        self.keys = menu.keys;
+        let text = match std::env::var("NO_COLOR") {
+            Ok(set) if !set.is_empty() => menu::without_colors(&menu.text),
+            _ => menu.text,
+        };
+        let text = match Style::of_stderr() {
+            Some(_) => text,
+            None => menu::without_signs(&text),
+        };
+        self.sink.write_plain(format!("\x1b[2J{text}").as_bytes());
     }
 
     fn shows_another(&mut self) {
         self.since = Instant::now();
         self.first_since = self.since;
+        self.selected = BACK;
     }
 
     /// The session has other questions now.
@@ -355,6 +397,14 @@ impl Display {
                 self.shows_another();
             } else if first_changed {
                 self.since = Instant::now();
+                // A yes was for the request before. A no holds whatever is shown, so it stays.
+                let answer = self
+                    .questions
+                    .first()
+                    .and_then(|first| menu::answer(first, self.selected));
+                if answer.is_some_and(Answer::is_yes) {
+                    self.selected = BACK;
+                }
             }
             self.draw_menu(key);
         }
@@ -466,6 +516,58 @@ impl Drop for Signals {
         drop(self.stop.take());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use moatvm_proxy::About;
+
+    use super::*;
+
+    fn question(request: u64) -> Question {
+        Question {
+            id: 1,
+            request: Some(request),
+            method: "GET".to_owned(),
+            url: "https://docs.rs/serde/".to_owned(),
+            hidden: 0,
+            length: None,
+            about: About::Destination {
+                host: "docs.rs".to_owned(),
+                encrypted: true,
+                sends: false,
+                rule: None,
+            },
+        }
+    }
+
+    /// The agent changes its request while the user has a yes selected, and waits until an answer counts again.
+    #[test]
+    fn a_selected_answer_is_not_for_another_request() {
+        for (key, stays) in [(b'y', false), (b'o', false), (b'p', false), (b'n', true), (b'x', true)] {
+            let long_ago = Instant::now().checked_sub(READING * 2).expect("a time");
+            let mut display = Display {
+                sink: Sink::new(Box::new(io::sink()), None),
+                raw: None,
+                session: "3f9a2c".to_owned(),
+                menu: true,
+                stale: false,
+                questions: vec![question(1)],
+                answered: Answered::default(),
+                takes_yes: true,
+                keys: Vec::new(),
+                selected: key,
+                since: long_ago,
+                first_since: long_ago,
+                rung: 0,
+            };
+            display.ask(vec![question(1)], Key::default());
+            assert_eq!(display.selected, key, "nothing has changed");
+            display.ask(vec![question(2)], Key::default());
+            assert_eq!(display.selected, if stays { key } else { BACK }, "{}", key as char);
+            assert!(display.answer(Answer::Once).is_none(), "too soon");
         }
     }
 }

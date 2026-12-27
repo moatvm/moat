@@ -518,11 +518,11 @@ fn only_the_user_gets_in_and_nonsense_does_no_harm() {
         frame::write(&mut out, Kind::Request, json.as_bytes()).expect("write");
         out
     };
-    let info = raw(r#"{"version":4,"op":"info"}"#);
+    let info = raw(r#"{"version":5,"op":"info"}"#);
     assert!(ask(&info).contains(r#""state":"attached""#));
-    assert!(ask(&raw(r#"{"version":5,"op":"fly"}"#)).contains("another version"));
+    assert!(ask(&raw(r#"{"version":6,"op":"fly"}"#)).contains("another version"));
     for nonsense in [
-        raw(r#"{"version":4,"op":"fly"}"#),
+        raw(r#"{"version":5,"op":"fly"}"#),
         raw("{"),
         vec![0xff; 100],
         vec![1, 0xff, 0xff, 0xff, 0xff],
@@ -531,7 +531,7 @@ fn only_the_user_gets_in_and_nonsense_does_no_harm() {
         assert_eq!(ask(&nonsense), "");
     }
     // Attached, but then something that is no control message.
-    let attach = raw(r#"{"version":4,"op":"attach","size":{"rows":0,"cols":65535}}"#);
+    let attach = raw(r#"{"version":5,"op":"attach","size":{"rows":0,"cols":65535}}"#);
     let mut stream = UnixStream::connect(&path).expect("connect");
     stream.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
     stream.write_all(&attach).expect("write");
@@ -658,10 +658,17 @@ fn the_user_is_asked_in_the_menu_and_nowhere_else() {
     pty.forget();
     pty.type_in(b"n");
     pty.wait_for("read from \x1b[1mother.invalid");
+    // Enter means the answer that is selected, but not sooner than its key.
+    for _ in 0..6 {
+        pty.type_in(b"\x1b[A");
+        thread::sleep(Duration::from_millis(20));
+    }
+    pty.type_in(b"\r");
     pty.type_in(b"n");
     read();
     assert_eq!(setup.session().info().expect("info").questions, 1);
-    pty.type_in(b"o");
+    // It is still "yes, but only this request".
+    pty.type_in(b"\r");
     pty.wait_for("<GET /four 502>");
     assert!(pty.seen.contains("<POST /three 403>"), "{:?}", pty.seen);
     assert_eq!(setup.session().info().expect("info").questions, 0);

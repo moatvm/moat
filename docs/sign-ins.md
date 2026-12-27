@@ -96,10 +96,13 @@ lets that VM read the file; and the agent in the VM, which needs the tokens as t
 ## The question
 
 ```
-moat: you sign in to Anthropic inside the VM. Moat can keep that for the later sessions of this repository, on an
-encrypted disk that it does not read. A hostile agent in one of them could use it too, or leave you signed in to an account of somebody else.
-moat sign-ins forget removes it
-moat: Keep the sign-in for this repository? y yes, Enter no
+  • you sign in to Anthropic inside the VM. Moat can keep that for the later sessions of this repository, on
+    an encrypted disk that it does not read. A hostile agent in one of them could use it too, or leave you
+    signed in to an account of somebody else. moat sign-ins forget removes it
+
+  ? Keep the sign-in for this repository?
+    y  yes
+  ❯ n  no
 ```
 
 - **It is asked at a terminal**, when an agent runs with a subscription and nothing is kept for this repository and this

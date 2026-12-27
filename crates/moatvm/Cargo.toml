@@ -20,8 +20,10 @@ moatvm-log.workspace = true
 moatvm-policy.workspace = true
 moatvm-rootfs.workspace = true
 moatvm-session.workspace = true
-# Forgets what was typed before a question.
-rustix = { version = "1.1", features = ["termios"] }
+# Waits for the signals that end a question, to give the terminal back before: rustix cannot do that.
+nix = { version = "0.32.0", default-features = false, features = ["pthread", "signal"] }
+# Reads the answer to a question, and forgets what was typed before it.
+rustix = { version = "1.1", features = ["event", "process", "termios"] }
 # Passes the arguments on to the session process.
 serde.workspace = true
 

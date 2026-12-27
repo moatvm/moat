@@ -1,11 +1,12 @@
 //! The commands for sessions that run already: `moat ls`, `attach`, `exec`, `pull` and `stop`. They talk to the session
 //! process.
 
-use std::io::{self, Write};
+use std::io::Write;
 use std::time::Duration;
 
 use moatvm_session::client::{self, Found, Running};
 use moatvm_session::logs::{self, Logged};
+use moatvm_session::tell;
 use moatvm_session::{Error, Info, Key, Usage, User, Viewed, printable, units};
 
 use crate::cli::{EXIT_MOAT, EXIT_OK};
@@ -19,10 +20,7 @@ const LOOK: Duration = Duration::from_millis(250);
 
 /// Everything Moat itself says goes to standard error: standard output belongs to programs in the VM.
 pub fn say(text: &str) {
-    for line in text.lines() {
-        // Not eprintln!, which panics when the terminal is gone.
-        let _ = writeln!(io::stderr(), "moat: {line}");
-    }
+    tell::plain(text);
 }
 
 /// The key that opens Moat's menu while the agent has the terminal.

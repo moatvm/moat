@@ -5,6 +5,10 @@ new minor version may break things, and says so here.
 
 ## Unreleased
 
+- `moat run` shows what it does while a session starts, with the time each step takes. Its questions are small menus: a
+  key or the arrows select, Enter confirms, and what is pasted is no answer. The menu behind Ctrl-Q looks
+  the same and takes the arrows and Enter as well; its keys work as before. `NO_COLOR` turns the colors off. Without a
+  terminal everything is as before ([docs/run.md](docs/run.md#what-moat-says)).
 - `--agent-version` and `[agents]` in `moat.toml` say which version of Claude Code or Codex is installed when the image
   has none ([docs/setup.md](docs/setup.md#the-version)). An older `moat` refuses a `moat.toml` with `[agents]`.
 - Without one, Claude Code is now `latest`, as Codex is, and no longer `stable`. `claude = "stable"` brings that back.

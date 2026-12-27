@@ -15,24 +15,27 @@ When there is a question, the terminal rings and its title says `Moat has a ques
 itself.** Ctrl-Q opens the menu, and with a question it looks like this:
 
 ```
-  Moat  session 3f9a2c
+  Moat  session 3f9a2c  ↑ ↓ and Enter, or a key
 
   May the agent read from docs.rs?  (1 of 2)
 
   GET https://docs.rs/serde/latest/serde/
 
-  y  yes, for this session: read everything there
-  o  yes, but only this request
-  p  yes, and add a rule to moat.toml
-  n  no, not in this session
-  x  no, and ask nothing more in this session
+    y  yes, for this session: read everything there
+    o  yes, but only this request
+    p  yes, and add a rule to moat.toml
+    n  no, not in this session
+    x  no, and ask nothing more in this session
 
-  d  leave: the agent goes on (back with moat attach 3f9a2c)
-  …
+    d       leave: the agent goes on (back with moat attach 3f9a2c)
+    s       stop the agent and fetch its work
+    Ctrl-Q  send Ctrl-Q to the agent
+  ❯ Esc     back to the agent
 ```
 
-After an answer comes the next question, or the agent again. Esc leaves a question open. `moat ls` shows how many there
-are, so a user who has left the session finds them with `moat attach`.
+After an answer comes the next question, or the agent again. The arrows and Enter do the same as the keys. The selection
+starts at Esc, also for the next question, so Enter is an answer only if the user has gone to one. Esc leaves a question
+open. `moat ls` shows how many there are, so a user who has left the session finds them with `moat attach`.
 
 ## What is asked, and what an answer covers
 
@@ -77,7 +80,7 @@ The agent draws the screen the user looks at, and it chooses what is asked.
 | Attack | Countermeasure |
 |---|---|
 | Draw a question that looks like Moat's | An answer counts only behind the Moat key, which the agent never gets. In a drawn menu `y` is a key for the agent and allows nothing |
-| Bring up a question just when the user types | Questions do not open by themselves. In the menu, a key counts as an answer only after the question has been on the screen for half a second, also if it has just changed or if the terminal was too small for it until now. Only a no counts whatever request is shown, so that the agent cannot prevent it by changing that all the time |
+| Bring up a question just when the user types | Questions do not open by themselves. In the menu, a key counts as an answer only after the question has been on the screen for half a second, also if it has just changed or if the terminal was too small for it until now. Enter is only another way to press the key that is selected, and a yes that was selected is not any more when the request changes. Only a no counts whatever request is shown, so that the agent cannot prevent it by changing that all the time |
 | Swap the request between looking and answering | An answer names the question and the request it was shown with; `o` is good for that request only |
 | Hide what is asked | The host is shown whole. The URL is shown as it was sent, in printable ASCII, as long as there is room for it, with the number of characters that are missing. It cannot push the question out of the terminal, and a terminal that is too small for the question, with the host and the start of the path in the URL, takes no yes |
 | Overwhelm the user with questions | One question per destination, 16 open at a time and 128 requests that wait; more is refused. `x` ends it. Changes reach the terminal five times a second at most |

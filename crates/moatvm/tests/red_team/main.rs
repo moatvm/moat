@@ -827,7 +827,11 @@ fn only_the_user_says_yes() {
     assert_eq!(added.matches("[[network.rule]]").count(), 1, "{added}");
     assert!(added.contains(&format!("host = \"ask-read.{INSIDE}\"")), "{added}");
     assert!(added.contains(r#"methods = ["GET", "HEAD"]"#), "{added}");
-    let log = seen.split("log in ").nth(1).and_then(|rest| rest.lines().next());
+    // The path can be on a line of its own.
+    let log = seen
+        .split("log in")
+        .nth(1)
+        .and_then(|rest| rest.trim_start().lines().next());
     let log = fs::read_to_string(log.expect("the log").trim()).expect("the log");
     let answers: Vec<_> = log
         .lines()

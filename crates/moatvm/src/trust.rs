@@ -1,14 +1,13 @@
 //! Whether the user agrees to the policy that comes with the repository.
 
-use std::io::{self, IsTerminal};
 use std::path::Path;
 
 use moatvm_policy::{Effect, Item, Policy, Term};
 use moatvm_session::agreed::{Agreements, policy_of};
+use moatvm_session::tell::{self, Look, Style};
 use moatvm_session::{Error, Repository};
-use rustix::termios::{QueueSelector, tcdrain, tcflush, tcgetwinsize};
 
-use crate::sessions::say;
+use crate::ask::{Choice, ask, can_ask};
 
 /// The text of `moat.toml`, if the session shall use it. The caller must not read the file again: this is the text the
 /// user has agreed to.
@@ -36,63 +35,74 @@ pub fn policy_file(repository: &Repository, state: &Path, trusted: bool) -> Resu
              Start moat run at a terminal once and say yes, or use --trust-policy if nobody else can change the file"
         )));
     }
-    say(&format!(
-        "moat.toml in this repository {what}. This is what it lets the agent do:\n{shown}"
-    ));
-    let (rows, cols) = tcgetwinsize(io::stderr()).map_or((24, 80), |size| (size.ws_row, size.ws_col));
-    if let Some(note) = scrolled(&shown, rows.into(), cols.into()) {
-        say(&note);
-    }
-    match Answer::parse(&ask("Use it? y yes, w go on without the file, Enter stop")?) {
-        Answer::Yes => {
+    show(what, &shown);
+    match ask("Use it?", &ANSWERS)? {
+        YES => {
             agreements.add(&text)?;
             Ok(Some(text))
         }
-        Answer::Without => Ok(None),
-        Answer::Stop => Err(Error::Invalid(
+        WITHOUT => Ok(None),
+        _ => Err(Error::Invalid(
             "stopped: moat.toml is not agreed to, and nothing was started".to_owned(),
         )),
     }
 }
 
-/// Whether there is somebody to ask. The question goes to standard error, and the answer comes from standard input.
-pub fn can_ask() -> bool {
-    moatvm_session::interactive() && io::stderr().is_terminal()
-}
+const YES: usize = 0;
+const WITHOUT: usize = 1;
+const ANSWERS: [Choice; 3] = [
+    Choice {
+        key: 'y',
+        word: "yes",
+        text: "yes",
+    },
+    Choice {
+        key: 'w',
+        word: "without",
+        text: "go on without the file",
+    },
+    Choice {
+        key: 'n',
+        word: "no",
+        text: "stop",
+    },
+];
 
-/// Asks the user something, and returns the line they have typed. It is empty if the input has ended.
-pub fn ask(question: &str) -> Result<String, Error> {
-    let unread = |e| Error::Invalid(format!("read the answer: {e}"));
-    // What was typed before the question is no answer to it, also while something was shown that leads to it.
-    tcdrain(io::stderr())
-        .and_then(|()| tcflush(io::stdin(), QueueSelector::IFlush))
-        .map_err(|e| unread(e.into()))?;
-    say(question);
-    let mut line = String::new();
-    io::stdin().read_line(&mut line).map_err(unread)?;
-    Ok(line)
-}
-
-/// Whether this line is a clear yes.
-pub fn is_yes(line: &str) -> bool {
-    Answer::parse(line) == Answer::Yes
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Answer {
-    Yes,
-    Without,
-    Stop,
-}
-
-impl Answer {
-    fn parse(line: &str) -> Self {
-        match line.trim().to_ascii_lowercase().as_str() {
-            "y" | "yes" => Self::Yes,
-            "w" | "without" => Self::Without,
-            _ => Self::Stop,
+/// Shows the list, before the question.
+fn show(what: &str, shown: &str) {
+    let intro = format!("moat.toml in this repository {what}. This is what it lets the agent do:");
+    let (rows, cols) = tell::size();
+    let Some(style) = Style::of_stderr() else {
+        tell::plain(&format!("{intro}\n{shown}"));
+        // The line before the list, the note and the question.
+        if let Some(note) = scrolled(shown, rows, cols, 4) {
+            tell::plain(&note);
         }
+        return;
+    };
+    tell::note(&intro);
+    let lines: String = shown
+        .lines()
+        .map(|line| format!("    {}\n", paint(style, line)))
+        .collect();
+    tell::write(&format!("\n{lines}"));
+    // Two lines before the list and one between, the note, and the question with its answers and what is around them.
+    if let Some(note) = scrolled(shown, rows, cols, 12) {
+        tell::write(&format!("\n    {}\n", style.paint(Look::Strong, note.trim_start())));
     }
+}
+
+/// A line of [`describe`] in the color of the signs that it starts with. They stay, for those who see no colors.
+fn paint(style: Style, line: &str) -> String {
+    let mut signs = line.chars();
+    let look = match (signs.next(), signs.next()) {
+        // It is gone, so it opens nothing.
+        (Some('-'), _) => Look::Bad,
+        (_, Some('!')) => Look::Attention,
+        (Some('+'), _) => Look::Good,
+        _ => return line.to_owned(),
+    };
+    style.paint(look, line)
 }
 
 /// The terms of `policy`, one per line, with a `!` at what opens a host without the checks of a preset. If the user has
@@ -155,11 +165,12 @@ fn line(sign: char, term: &Term) -> String {
 }
 
 /// What to say if the start of the list has left a screen of this size, on which a long line takes several rows.
-fn scrolled(shown: &str, rows: usize, cols: usize) -> Option<String> {
+///
+/// `around` is how many rows are taken by what is not in the list.
+fn scrolled(shown: &str, rows: usize, cols: usize, around: usize) -> Option<String> {
     let of_a_line = |line: &str| (line.len() + "moat: ".len()).div_ceil(cols.max(1));
     let all: usize = shown.lines().map(of_a_line).sum();
-    // The line before the list, the note and the question.
-    (all + 4 > rows).then(|| {
+    (all + around > rows).then(|| {
         format!(
             "   These are {} lines. Scroll up to see all of them",
             shown.lines().count()
@@ -176,19 +187,18 @@ mod tests {
     }
 
     #[test]
-    fn only_a_clear_yes_is_one() {
-        for (line, want) in [
-            ("y\n", Answer::Yes),
-            (" Yes \n", Answer::Yes),
-            ("w\n", Answer::Without),
-            ("\n", Answer::Stop),
-            // The input has ended.
-            ("", Answer::Stop),
-            ("n\n", Answer::Stop),
-            ("yw\n", Answer::Stop),
+    fn what_opens_something_stands_out() {
+        let style = Style::of(true);
+        for (line, code) in [
+            ("+  preset  npm", "32"),
+            ("+! mode    allow", "33"),
+            (" ! mode    allow", "33"),
+            ("-! mode    allow", "31"),
         ] {
-            assert_eq!(Answer::parse(line), want, "{line:?}");
+            assert_eq!(paint(style, line), format!("\x1b[{code}m{line}\x1b[0m"));
+            assert_eq!(paint(Style::of(false), line), line);
         }
+        assert_eq!(paint(style, "   preset  npm"), "   preset  npm");
     }
 
     #[test]
@@ -263,10 +273,10 @@ mod tests {
             "[network]\nmode = 'allow'\n[[network.rule]]\nhost = 'a.example'\naction = 'allow'\nmethods = [{methods}]"
         );
         let shown = describe(&read(&text), None);
-        assert_eq!(scrolled(&shown, 24, 80), None, "{shown}");
-        assert!(scrolled(&shown, 12, 20).is_some());
+        assert_eq!(scrolled(&shown, 24, 80, 4), None, "{shown}");
+        assert!(scrolled(&shown, 12, 20, 4).is_some());
         let rules = "[[network.rule]]\nhost = 'a.example'\naction = 'allow'\n".repeat(100);
-        let note = scrolled(&describe(&read(&rules), None), 24, 80).expect("a note");
+        let note = scrolled(&describe(&read(&rules), None), 24, 80, 4).expect("a note");
         assert!(note.contains("101 lines"), "{note}");
     }
 }

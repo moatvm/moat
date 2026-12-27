@@ -275,7 +275,7 @@ impl Shared {
         };
         let mut inner = self.lock();
         match event {
-            Event::Say { text } => inner.say(&text),
+            Event::Say { text } | Event::Step { text } | Event::Failed { text } => inner.say(&text),
             Event::Redraw => {
                 let size = inner.screen.size();
                 inner.screen = Screen::new(size);
@@ -287,7 +287,7 @@ impl Shared {
             }
             Event::Detached { why } => return Some(End::Displaced(why)),
             Event::Error { message } => inner.say(&message),
-            Event::Started { .. } | Event::Info(_) | Event::Dialed => {}
+            Event::Started { .. } | Event::StepDone | Event::Info(_) | Event::Dialed => {}
         }
         None
     }
