@@ -8,6 +8,7 @@ mod path;
 mod preset;
 mod remember;
 mod request;
+mod terms;
 mod upload;
 
 pub use file::Error;
@@ -16,6 +17,7 @@ pub use path::PathPattern;
 pub use preset::Preset;
 pub use remember::with_rule;
 pub use request::{Request, RequestPath};
+pub use terms::{Effect, Item, Term};
 pub use upload::{Limit, Size, Uploads};
 
 use std::fmt;

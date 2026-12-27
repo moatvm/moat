@@ -9,6 +9,7 @@ mod log;
 mod run;
 mod sessions;
 mod table;
+mod trust;
 
 fn main() -> ExitCode {
     // Not locked: during a session other threads write to these streams as well.

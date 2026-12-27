@@ -150,13 +150,55 @@ path. Credentials of the session are never sent without encryption.
 ## Whose policy it is
 
 Moat reads `moat.toml` before the VM starts, from the user's checkout and never from the VM. But the file is part of the
-repository, and Moat does not ask whether the user agrees with it:
+repository. In one that the user has cloned it is somebody else's, and in the user's own the agent can change it on its
+branch, which is merged some day. A policy with `mode = "allow"`, or with a rule for a host of the attacker's, opens the
+way out for everything in the VM. A rule for a host of a preset is enough for that, because it
+[replaces what the preset checks](#order), so no host in the file has to look strange.
 
-- **A repository of somebody else brings their policy.** A `moat.toml` with `mode = "allow"`, or with a rule for a host
-  of theirs, opens the way out for everything in the VM, and `moat run` does not say so. Look at the file before the
-  first session in a repository you have cloned. A rule for a host of a preset also
-  [replaces what the preset checks](#order), so no host in the file has to look strange. The file can choose a
-  subscription instead of the API key as well, and `moat run` does say that. Addresses in private networks stay closed,
-  and a key still goes only to the host it belongs to.
-- **The agent can change it on its branch:** whoever merges that branch gives the next session the new policy. Look at
-  changes to `moat.toml` in a review.
+**So the file counts only once the user has agreed to it.** At a terminal, `moat run` shows what it does and asks,
+before anything is started:
+
+```
+moat: moat.toml in this repository has changed. This is what it lets the agent do:
+moat:    preset  npm
+moat: +  preset  pypi
+moat: -  deny    everything at api.github.com
+moat: +! allow   everything at api.anthropic.com, without the checks of the preset anthropic
+moat:  ! 1 line opens something without the checks of a preset
+moat: Use it? y yes, w go on without the file, Enter stop
+```
+
+- `+` is new and `-` is gone since the last policy the user has agreed to here. The rules are in the order of the file,
+  because the first one that matches decides, and a rule that has moved is marked as well.
+- `!` marks what opens a host without the checks of a preset: the mode `allow`, the presets for subscriptions, and rules
+  for hosts of a preset. The end of the list says how many there are, and whether its start has left the screen.
+- Names of hosts are ASCII, and paths are shown as in a URL, cut in the middle if they are long. So nothing in the file
+  can draw something else on the terminal. A file of more than 256 KiB is refused.
+- **A yes is for this policy in this repository**, with all its worktrees. A file with other comments is the same policy.
+  Moat remembers the last 16 of them, so going back to another branch does not ask again.
+- **What opens nothing is not asked about:** a file that has only `deny` rules, upload limits and the modes `deny` and
+  `ask`.
+- **`w` goes on without the file**, also without what it denies or limits. `moat.toml` stays as it is.
+- **What was typed before the question** does not answer it, not even while the list was shown. Everything but `y` and
+  `w` stops.
+- **Without a terminal nobody can be asked.** `moat run` then ends with an error that shows the same list, unless the
+  user has agreed at a terminal before. `--trust-policy` uses the file without a question, this time only. In CI that
+  means: whoever can change `moat.toml` decides what the agent may reach. So do not use it for pull requests of
+  strangers.
+- **A rule that `p` adds** ([ask.md](ask.md#what-is-asked-and-what-an-answer-covers)) is one the user has just agreed to.
+  It needs no further question, if the rest of the file needed none.
+
+The session uses the very text the user has seen; the file is not read a second time. The answers are in `policies/` in
+the [state directory](run.md#files-on-the-host), where nothing in a VM gets to. If others can write to that directory,
+Moat refuses to run.
+
+It does not help against a yes without reading, and other programs of the user can write there as the user can.
+
+## How it is tested
+
+| Test | Needs | Command |
+|---|---|---|
+| Rules, presets, paths, and how a policy is shown to the user | nothing | `make test` |
+| Which policy a yes is for, with real repositories | Git | `make test` |
+| The question of the real `moat run`: at a terminal, in a script, with keys typed ahead | Git | `make test` |
+| A repository that brings an open policy ([red-team.md](red-team.md)) | see there | `make test-red-team` |

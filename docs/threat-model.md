@@ -27,10 +27,10 @@ tries to break out.
 Inside the VM the adversary can do everything: run any code as root, send any packet on the VM's network interface,
 ask any DNS question, write any bytes to the vsock channel and put any content into the workspace that comes back.
 
-Trusted are the user, the [policy](policy.md#whose-policy-it-is), the host's operating system and the hypervisor. The
-session process belongs to the user, but it reads what the adversary sends. So the part of Moat with root,
-[`moat-vmd`](vmd.md), trusts neither it nor any other process of the user. A second layer (on Linux the jailer, a user
-of its own per VM and seccomp, on macOS Apple's sandbox) limits the damage if the hypervisor fails.
+Trusted are the user, a [policy the user has agreed to](policy.md#whose-policy-it-is), the host's operating system and
+the hypervisor. The session process belongs to the user, but it reads what the adversary sends. So the part of Moat with
+root, [`moat-vmd`](vmd.md), trusts neither it nor any other process of the user. A second layer (on Linux the jailer, a
+user of its own per VM and seccomp, on macOS Apple's sandbox) limits the damage if the hypervisor fails.
 
 ## Boundaries
 
@@ -64,6 +64,7 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | 13 | Become root on the host | somebody has taken over the session process through a bug in a parser, or a program of the user talks to the service that makes the VMs | the session process has only the user's rights; [`moat-vmd`](vmd.md#attacks) takes numbers within limits and an open file, no path, command or bytes of a guest, runs only what is root's, and is in a sandbox of systemd's |
 | 14 | Get a yes the user did not mean | a drawn copy of Moat's menu, a question that comes up while the user types, a request that is swapped before the answer, so many questions that the user gives in | an answer counts only [behind the Moat key](ask.md#against-a-hostile-agent), after all of the question has been on the screen for a moment (a terminal that is too small takes no yes), and for the request it was shown with; one question per destination, few at a time, and one key that ends them; nothing leaves before the answer, no DNS query either |
 | 15 | Leave something for the next session | root in the VM changes the agent's program on the disk that other sessions start from | that disk is [read-only](vm.md#disks) for the guest, for Firecracker and for the VM's user, and each user has copies of their own; what a session writes is on a disk that is gone with the VM |
+| 16 | Bring a policy | a `moat.toml` in a repository that the user clones, or on a branch of the agent's that is merged, with `mode = "allow"` or a rule that turns off the checks of a preset | a policy that opens something counts only [once the user has agreed to it](policy.md#whose-policy-it-is), after Moat has shown what it opens; that is asked again for each other policy, and without a terminal nothing starts |
 
 **On macOS** six things differ, and four of them are weaker ([vm-macos.md](vm-macos.md#what-holds-the-vm)).
 The [red-team suite](red-team.md#on-macos) runs there as well, with the same attacks.
@@ -86,12 +87,10 @@ the log or only counted ([log.md](log.md#the-events)).
 What Moat does not protect against:
 
 - **The model provider sees what the agent sends.** That is the purpose of the connection.
-- **The policy is trusted, and it comes with the repository.** `moat run` takes `moat.toml` from the user's checkout and
-  does not say what it opens. In a repository of somebody else that file is theirs, and it can turn off the
-  countermeasures to attacks 1 and 2: with `mode = "allow"`, or a rule for a host of theirs, whatever steers the agent
-  can send the workspace there. A rule for `api.anthropic.com` is enough, because it [replaces the
-  checks](policy.md#order) of the preset. Private networks stay closed, and a key goes only to its host. Look at the
-  file first ([policy.md](policy.md#whose-policy-it-is)).
+- **A yes without reading.** Moat shows what the `moat.toml` of a repository opens before it uses it. Whoever agrees to a
+  policy of somebody else without a look can give the workspace away: `mode = "allow"`, or a rule for a host of a preset,
+  turns off the countermeasures to attacks 1 and 2. With `--trust-policy` nobody is asked. Private networks stay closed
+  in any case, and a key goes only to its host ([policy.md](policy.md#whose-policy-it-is)).
 - **The agent gets the history, not only the files.** Everything `HEAD` can reach is in the VM, so also a password that
   was committed and removed again. So are the user's name and email from Git and the time zone
   ([run.md](run.md#workspace)).
