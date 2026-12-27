@@ -112,16 +112,16 @@ pub fn forget(socket: &Path) -> Result<Forgotten> {
     Ok(Forgotten { copies, freed })
 }
 
-/// Removes all disks that VMs of this user pass on to each other, and returns how many there were.
-pub fn forget_kept(socket: &Path) -> Result<u64> {
+/// Removes the disk with this number that VMs of this user pass on to each other, and returns whether there was one.
+pub fn forget_kept(socket: &Path, number: u64) -> Result<bool> {
     check(socket)?;
     let context = |source| Error::Io {
         what: "moat-vmd".to_owned(),
         source,
     };
     let connection = Connection(Mutex::new(dial(socket).map_err(context)?));
-    let ([removed, _], _) = connection.ask(Request::ForgetKept, &[]).map_err(context)?;
-    Ok(removed)
+    let ([removed, _], _) = connection.ask(Request::ForgetKept(number), &[]).map_err(context)?;
+    Ok(removed != 0)
 }
 
 fn dial(socket: &Path) -> io::Result<OwnedFd> {

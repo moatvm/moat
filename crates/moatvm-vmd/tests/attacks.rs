@@ -176,7 +176,9 @@ fn noise_does_no_harm() {
     eprintln!("{connections} connections");
     wait_until("VMs of nobody", 20, || vms().is_empty());
     wait_until("no VM any more", 20, || vm().is_ok());
-    client::forget_kept(Path::new(SOCKET)).expect("remove the disks it has asked for");
+    for number in 1..3 {
+        client::forget_kept(Path::new(SOCKET), number).expect("remove the disks it has asked for");
+    }
 }
 
 #[test]
@@ -187,7 +189,7 @@ fn a_connection_is_one_vm() {
         ("another VM", PREPARE),
         ("a connection before it runs", [4, 3, 0, 0, 0, 0]),
         ("its copies away", [4, 6, 0, 0, 0, 0]),
-        ("its sign-ins away", [4, 7, 0, 0, 0, 0]),
+        ("a sign-in away", [4, 7, 1, 0, 0, 0]),
         ("another version", [1, 2, 0, 0, 0, 0]),
     ] {
         let socket = dial().expect("connect");
@@ -351,14 +353,14 @@ fn copies_go_while_vms_start_and_run() {
     });
     wait_until("VMs without a connection", 10, || vms().is_empty());
 
-    nobody_else(6);
+    refused([4, 6, 1, 0, 0, 0], [4, 6, 0, 0, 0, 0]);
 }
 
 /// Nobody can ask for anything together with a request that only removes something, and not for somebody else.
-fn nobody_else(operation: u64) {
-    for (what, user, files) in [("another user", 1, 0), ("a file", 0, 1)] {
+fn refused(with_a_user: [u64; 6], with_a_file: [u64; 6]) {
+    for (what, request, files) in [("another user", with_a_user, 0), ("a file", with_a_file, 1)] {
         let socket = dial().expect("connect");
-        send(&socket, &bytes(&[4, operation, user, 0, 0, 0]), &image(), files).expect("send");
+        send(&socket, &bytes(&request), &image(), files).expect("send");
         assert_eq!(answer(&socket).expect("an answer").0, 1, "{what}");
         assert_eq!(answer(&socket), None, "{what}: it goes on");
     }
@@ -368,9 +370,9 @@ fn nobody_else(operation: u64) {
 #[test]
 #[ignore = "needs KVM, make dist and make install: make test-vmd"]
 fn a_sign_in_is_for_one_vm_at_a_time() {
-    let forget = || client::forget_kept(Path::new(SOCKET)).expect("forget");
-    forget();
-    assert_eq!(forget(), 0);
+    let forget = |number| client::forget_kept(Path::new(SOCKET), number).expect("forget");
+    forget(1);
+    assert!(!forget(1));
     let first = vm_with(Some(1)).expect("a VM");
     assert!(first.kept);
     let without = vm_with(Some(1)).expect("a VM without it");
@@ -383,27 +385,14 @@ fn a_sign_in_is_for_one_vm_at_a_time() {
     let again = vm_with(Some(1)).expect("a VM");
     assert!(again.kept, "it is free again");
 
-    assert_eq!(forget(), 2);
+    assert!(forget(1) && forget(u64::MAX));
     let runs = again.vm.boot().expect("it still has its disk");
     assert!(vm_with(Some(1)).expect("a VM with a new one").kept);
     runs.kill().expect("end the VM");
     drop(without);
-    assert_eq!(forget(), 1);
+    assert!(forget(1) && !forget(1));
     wait_until("VMs without a connection", 10, || vms().is_empty());
-    nobody_else(7);
-}
-
-/// Whoever asks for many takes no more room than for as many as there may be.
-#[test]
-#[ignore = "needs KVM, make dist and make install: make test-vmd"]
-fn a_user_has_so_many_sign_ins() {
-    let forget = || client::forget_kept(Path::new(SOCKET)).expect("forget");
-    forget();
-    for number in 1..=70 {
-        assert!(vm_with(Some(number)).expect("a VM").kept);
-    }
-    assert_eq!(forget(), 64);
-    wait_until("VMs without a connection", 10, || vms().is_empty());
+    refused([4, 7, 1, 1, 0, 0], [4, 7, 1, 0, 0, 0]);
 }
 
 /// Neither a VM that is told to end nor one whose user is killed leaves anything, booted or not.

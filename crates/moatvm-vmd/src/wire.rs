@@ -43,8 +43,8 @@ pub enum Request {
     End,
     /// Removes the copies of images that the user has. It comes instead of [`Request::Prepare`], and nothing after it.
     Forget,
-    /// The same for the disks that VMs of the user pass on.
-    ForgetKept,
+    /// Removes one of the disks that VMs of the user pass on, by its number.
+    ForgetKept(u64),
 }
 
 /// What it gets.
@@ -73,7 +73,7 @@ impl Request {
             Self::Counters => [VERSION, 4, 0, 0, 0, 0],
             Self::End => [VERSION, 5, 0, 0, 0, 0],
             Self::Forget => [VERSION, 6, 0, 0, 0, 0],
-            Self::ForgetKept => [VERSION, 7, 0, 0, 0, 0],
+            Self::ForgetKept(kept) => [VERSION, 7, kept, 0, 0, 0],
         }
     }
 
@@ -90,7 +90,7 @@ impl Request {
             [VERSION, 4, 0, 0, 0, 0] => Ok(Self::Counters),
             [VERSION, 5, 0, 0, 0, 0] => Ok(Self::End),
             [VERSION, 6, 0, 0, 0, 0] => Ok(Self::Forget),
-            [VERSION, 7, 0, 0, 0, 0] => Ok(Self::ForgetKept),
+            [VERSION, 7, kept, 0, 0, 0] => Ok(Self::ForgetKept(kept)),
             [VERSION, ..] => Err("moat-vmd does not know this request"),
             _ => Err(OTHER_VERSION),
         }
@@ -228,7 +228,7 @@ mod tests {
             Request::Counters,
             Request::End,
             Request::Forget,
-            Request::ForgetKept,
+            Request::ForgetKept(u64::MAX),
         ] {
             request.send(&ours, &[null.as_fd()]).expect("send");
             let (got, files) = Request::receive(&theirs).expect("receive").expect("a message");
@@ -264,7 +264,7 @@ mod tests {
             ("no operation", &[VERSION, 0, 0, 0, 0, 0]),
             ("a value that nobody asked for", &[VERSION, 2, 0, 1, 0, 0]),
             ("the copies of somebody else", &[VERSION, 6, 1000, 0, 0, 0]),
-            ("the sign-ins of somebody else", &[VERSION, 7, 1000, 0, 0, 0]),
+            ("the sign-in of somebody else", &[VERSION, 7, 1, 1000, 0, 0]),
             ("too short", &[VERSION, 2, 0, 0, 0]),
         ] {
             send(&ours, &bytes(words), &[]).expect("send");

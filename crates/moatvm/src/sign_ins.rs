@@ -49,28 +49,29 @@ pub fn forget() -> Result<u8, Error> {
     let state = User::current()?.state()?;
     // First what leads to the disks: whatever happens then, no session gets one of them.
     let forgotten = SignIn::forget_all(&state)?;
-    let removed = forget_disks(&state);
-    say(&match forgotten {
+    let removed = forgotten.iter().try_for_each(|sign_in| forget_disk(&state, sign_in));
+    say(&match forgotten.len() {
         0 => "no sign-in was kept".to_owned(),
         1 => "1 sign-in forgotten".to_owned(),
         more => format!("{more} sign-ins forgotten"),
     });
     if let Err(e) = removed {
         say(&format!(
-            "no session gets them any more, but the disks are still there: {e}"
+            "no session gets them any more, but there are still disks. They go after 30 days without use: {e}"
         ));
         return Ok(EXIT_MOAT);
     }
     Ok(EXIT_OK)
 }
 
-/// Removes the disks, which `moat-vmd` has.
+/// Removes the disk, which `moat-vmd` has.
 #[cfg(not(target_os = "macos"))]
-fn forget_disks(_: &Path) -> Result<u64, Error> {
-    Ok(moatvm_vmd::client::forget_kept(Path::new(moatvm_vmd::SOCKET))?)
+fn forget_disk(_: &Path, sign_in: &SignIn) -> Result<(), Error> {
+    let number = sign_in.number().get();
+    Ok(moatvm_vmd::client::forget_kept(Path::new(moatvm_vmd::SOCKET), number).map(drop)?)
 }
 
 #[cfg(target_os = "macos")]
-fn forget_disks(state: &Path) -> Result<u64, Error> {
-    moatvm_session::sign_ins::forget_disks(state)
+fn forget_disk(state: &Path, sign_in: &SignIn) -> Result<(), Error> {
+    moatvm_session::sign_ins::forget_disk(state, sign_in)
 }

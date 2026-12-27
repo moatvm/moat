@@ -61,19 +61,19 @@ pub fn take(dir: &Path, number: u64) -> io::Result<Option<Kept>> {
     Ok(Some(Kept { path, _lock: lock }))
 }
 
-/// Removes all disks in `dir`, and returns how many there were. A VM that runs goes on with its own, but that is gone with
-/// the VM.
-pub fn forget(dir: &Path) -> io::Result<u64> {
+/// Removes the disk with this number in `dir`, and returns whether there was one. A VM that runs goes on with it, but then
+/// it is gone with the VM.
+pub fn forget(dir: &Path, number: u64) -> io::Result<bool> {
     if !dir.exists() {
-        return Ok(0);
+        return Ok(false);
     }
     let _changing = lock(dir)?;
-    let mut removed = 0;
-    for (_, path) in disks(dir)? {
+    let path = dir.join(name(number));
+    let is_there = path.exists();
+    if is_there {
         remove(&path)?;
-        removed += 1;
     }
-    Ok(removed)
+    Ok(is_there)
 }
 
 /// Removes the disks in `dir` that no VM had for a long time.
@@ -128,11 +128,18 @@ fn remove(disk: &Path) -> io::Result<()> {
     }
 }
 
-/// Leaves room for one more.
+/// Leaves room for one more. One that a VM has stays, because what the VM writes to it would be lost.
 fn make_room(dir: &Path) -> io::Result<()> {
     let disks = disks(dir)?;
-    for (_, path) in disks.iter().take((disks.len() + 1).saturating_sub(MAX)) {
-        remove(path)?;
+    let mut too_many = (disks.len() + 1).saturating_sub(MAX);
+    for (_, path) in &disks {
+        if too_many == 0 {
+            break;
+        }
+        if let Some(_lock) = lock_of(path)? {
+            remove(path)?;
+            too_many -= 1;
+        }
     }
     Ok(())
 }
@@ -262,25 +269,30 @@ mod tests {
         for number in 0..MAX as u64 {
             drop(dir.take(number));
         }
+        // The oldest one is in use.
+        let runs = dir.take(3);
+        dir.age(3, 5);
         dir.age(5, 2);
         // One that is there already takes no room.
         drop(dir.take(7));
         assert!(dir.has(5));
         drop(dir.take(1000));
-        assert!(!dir.has(5) && dir.has(1000));
+        assert!(!dir.has(5) && dir.has(3) && dir.has(1000));
+        drop(runs);
         assert_eq!(disks(&dir.0).expect("list").len(), MAX);
     }
 
     #[test]
-    fn all_are_forgotten_also_one_that_a_vm_has() {
+    fn one_is_forgotten_even_if_a_vm_has_it() {
         let dir = Dir::new();
-        assert_eq!(forget(&dir.0).expect("nothing there"), 0);
+        let forget = |number| forget(&dir.0, number).expect("forget");
+        assert!(!forget(1));
         remove_old(&dir.0).expect("nothing there");
         assert!(!dir.0.exists());
         let runs = dir.take(1).expect("a disk");
         drop(dir.take(2));
-        assert_eq!(forget(&dir.0).expect("forget"), 2);
-        assert!(!dir.has(1) && !dir.has(2));
+        assert!(forget(1) && !forget(1));
+        assert!(!dir.has(1) && dir.has(2));
         // The next VM gets a new one, whatever the first one still writes.
         assert_eq!(read(&dir.take(1).expect("a new disk")), "");
         drop(runs);

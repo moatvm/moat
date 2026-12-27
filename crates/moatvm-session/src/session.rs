@@ -260,6 +260,9 @@ impl Session {
             sign_in.as_ref().map(SignIn::number),
             &|files| signals.also_remove(files.to_owned()),
         )?;
+        // The image can have taken minutes. Not before the VM has the disk: whoever forgets the sign-in from now on finds
+        // the disk and removes it.
+        let sign_in = sign_in.filter(|sign_in| sign_in.is_wanted(&repository, &machine.state));
         if sign_in.is_some() {
             server.say(if kept.is_some() {
                 "the sign-in is kept for this repository. moat sign-ins forget removes it"

@@ -115,9 +115,9 @@ impl Host {
         kept::take(&dir, number).context(|| "open the disk for the sign-in".to_owned())
     }
 
-    /// Removes all of those disks of `user`, in the directory `dir` of a [`HostConfig`], and returns how many there were.
-    pub fn forget_kept(dir: &Path, user: u32) -> Result<u64> {
-        kept::forget(&kept_of(dir, user)).context(|| "remove the sign-ins".to_owned())
+    /// Removes one of those disks of `user`, in the directory `dir` of a [`HostConfig`], and returns whether there was one.
+    pub fn forget_kept(dir: &Path, user: u32, number: u64) -> Result<bool> {
+        kept::forget(&kept_of(dir, user), number).context(|| "remove the sign-in".to_owned())
     }
 
     /// Removes the copies of images that there are for the VMs of `user`, in the directory `dir` of a [`HostConfig`]. VMs

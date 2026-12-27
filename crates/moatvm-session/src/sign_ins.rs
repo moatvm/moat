@@ -25,15 +25,18 @@ const MAX: u32 = 64 << 10;
 const TIME: Duration = Duration::from_secs(10);
 /// Exit code of [`TAKE_BACK`] if the file is larger than [`MAX`].
 const TOO_LARGE: u8 = 3;
+/// Exit code of [`HAND_OVER`] if there is a file already.
+const HAS_ITS_OWN: u8 = 4;
 
 /// Lets the agent use the disk, as root. In the VM that keeps nobody from anything: root there may be the attacker too.
 const OPEN: &str = r#"chmod 666 "$1""#;
 
-/// Writes the file with what is on the disk, unless there is nothing on it, or the image has a file of its own. As the
-/// agent's user; `$file` is set. Arguments: the disk, the size of what is on it.
+/// Writes the file with what is on the disk, unless there is nothing on it. If the image has a file of its own, the disk is
+/// not for that one. As the agent's user; `$file` is set. Arguments: the disk, the size of what is on it.
 const HAND_OVER: &str = r#"set -eu
 umask 077
-if [ -e "$file" ] || [ -z "$(head -c 1 "$1" | tr -d '\0')" ]; then exit 0; fi
+if [ -e "$file" ]; then exit 4; fi
+if [ -z "$(head -c 1 "$1" | tr -d '\0')" ]; then exit 0; fi
 mkdir -p "${file%/*}"
 head -c "$2" "$1" | tr -d '\0' >"$file"
 "#;
@@ -70,6 +73,12 @@ impl SignIn {
     pub fn keep(repository: &Repository, provider: Provider, state: &Path) -> Result<Self> {
         let git = repository.common_dir()?;
         let file = file(&git, provider, state)?;
+        state::prepare(state)?;
+        // The user can say yes at two terminals. Then both get the same one.
+        let _all = state::lock_all(state).map_err(|e| Error::io("lock the sign-ins", e))?;
+        if let Some(sign_in) = Self::of(repository, provider, state)? {
+            return Ok(sign_in);
+        }
         let failed = |e| Error::io(&format!("remember the sign-in in {}", file.display()), e);
         let sign_in = Self {
             repository: git.display().to_string(),
@@ -77,7 +86,6 @@ impl SignIn {
             // Zero would be no disk.
             disk: NonZeroU64::MIN.saturating_add(u64::from_ne_bytes(state::random().map_err(failed)?)),
         };
-        state::prepare(state)?;
         state::write(&file, &sign_in).map_err(failed)?;
         Ok(sign_in)
     }
@@ -92,14 +100,19 @@ impl SignIn {
         Ok(all)
     }
 
-    /// Forgets that the user wants any to be kept, and returns how many there were. The disks have to be removed as well:
-    /// on macOS with `forget_disks`, on Linux by `moat-vmd`, which has them. But without this nobody finds them any more.
-    pub fn forget_all(state: &Path) -> Result<usize> {
-        let records = records(state)?;
-        for file in &records {
-            fs::remove_file(file).map_err(|e| Error::io(&format!("remove {}", file.display()), e))?;
+    /// Forgets that the user wants any to be kept, and returns what there was. The disks have to be removed after that: on
+    /// macOS with `forget_disk`, on Linux by `moat-vmd`, which has them.
+    pub fn forget_all(state: &Path) -> Result<Vec<Self>> {
+        let all = Self::all(state)?;
+        for file in records(state)? {
+            fs::remove_file(&file).map_err(|e| Error::io(&format!("remove {}", file.display()), e))?;
         }
-        Ok(records.len())
+        Ok(all)
+    }
+
+    /// Whether the user still wants this one to be kept.
+    pub(crate) fn is_wanted(&self, repository: &Repository, state: &Path) -> bool {
+        Self::of(repository, self.provider, state).is_ok_and(|kept| kept.as_ref() == Some(self))
     }
 
     /// The directory of Git in the repository.
@@ -111,15 +124,18 @@ impl SignIn {
         self.provider
     }
 
-    pub(crate) fn number(&self) -> NonZeroU64 {
+    /// What the disk is called.
+    pub fn number(&self) -> NonZeroU64 {
         self.disk
     }
 }
 
-/// Removes the disks. A VM that runs goes on with its own, which is gone with the VM.
+/// Removes a disk. A VM that runs goes on with it, but then it is gone with the VM.
 #[cfg(target_os = "macos")]
-pub fn forget_disks(state: &Path) -> Result<u64> {
-    moatvm_vm::kept::forget(&disks(state)?).map_err(|e| Error::io("remove the sign-ins", e))
+pub fn forget_disk(state: &Path, sign_in: &SignIn) -> Result<()> {
+    moatvm_vm::kept::forget(&disks(state)?, sign_in.disk.get())
+        .map(drop)
+        .map_err(|e| Error::io("remove a sign-in", e))
 }
 
 /// Where the disks are. It fails if others could have put some there.
@@ -192,6 +208,9 @@ fn run<D: Dial>(guest: &Guest<D>, like: &Exec, script: &str, disk: &str) -> io::
     match guest.run(&exec, limits).map_err(io::Error::other)?.exit.code {
         0 => Ok(()),
         TOO_LARGE => Err(io::Error::other(format!("it is larger than {} KiB", MAX >> 10))),
+        HAS_ITS_OWN => Err(io::Error::other(
+            "the image or the setup has brought one. The kept one stays as it is",
+        )),
         code => Err(io::Error::other(format!("exit code {code} in the guest"))),
     }
 }
@@ -326,7 +345,11 @@ mod tests {
         let file = setup.0.join("home/.claude/.credentials.json");
         fs::create_dir(file.parent().expect("a directory")).expect("mkdir");
         fs::write(&file, "from the image").expect("write");
-        setup.copy(Provider::Anthropic, &agent, HAND_OVER).expect("hand over");
+        // An error, so that the image's does not come to the disk at the end.
+        let error = setup
+            .copy(Provider::Anthropic, &agent, HAND_OVER)
+            .expect_err("there is one");
+        assert!(error.to_string().contains("the image or the setup"), "{error}");
         assert_eq!(fs::read_to_string(&file).expect("read"), "from the image");
     }
 
@@ -375,13 +398,20 @@ mod tests {
         assert_eq!(of("one", Provider::OpenAi), None);
         assert_eq!(of("two", Provider::Anthropic), None);
 
+        // Somebody has said yes at another terminal meanwhile.
+        let twice = SignIn::keep(&setup.repository("tree"), Provider::Anthropic, &state).expect("keep");
+        assert_eq!(twice, kept);
+        assert!(kept.is_wanted(&setup.repository("one"), &state));
+
         let other = SignIn::keep(&setup.repository("two"), Provider::OpenAi, &state).expect("keep");
         assert_ne!(other.number(), kept.number());
-        assert_eq!(SignIn::all(&state).expect("list"), [kept.clone(), other]);
+        let all = [kept.clone(), other];
+        assert_eq!(SignIn::all(&state).expect("list"), all);
         let dir = state.join("sign-ins");
         assert_eq!(fs::metadata(&dir).expect("metadata").mode() & 0o777, 0o700);
 
-        assert_eq!(SignIn::forget_all(&state).expect("forget"), 2);
+        assert_eq!(SignIn::forget_all(&state).expect("forget"), all);
+        assert!(!kept.is_wanted(&setup.repository("one"), &state));
         assert_eq!(of("one", Provider::Anthropic), None);
         // After that nobody comes back to a disk from before, even if it is still there.
         let again = SignIn::keep(&setup.repository("one"), Provider::Anthropic, &state).expect("keep");
@@ -402,6 +432,6 @@ mod tests {
             fs::write(&file, text).expect("write");
             assert!(SignIn::all(&setup.state()).expect("list").is_empty(), "{text}");
         }
-        assert_eq!(SignIn::forget_all(&setup.state()).expect("forget"), 1);
+        assert!(SignIn::forget_all(&setup.state()).expect("forget").is_empty() && !file.exists());
     }
 }

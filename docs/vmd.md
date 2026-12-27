@@ -64,11 +64,11 @@ the operation and up to four values. An answer is three numbers, a text if somet
 | `counters` | | | how many packets the firewall has stopped |
 | `end` | | | after everything is removed |
 | `forget` | | | how many copies of images it has removed, and how many bytes that has freed |
-| `forget-kept` | | | how many disks with sign-ins it has removed |
+| `forget-kept` | the number of a disk with a sign-in | | whether there was one, which is removed now |
 
 They come in this order: one `prepare`, one `boot`, then the others. Only these two come instead of all of them: `forget`,
 for [`moat images prune`](housekeeping.md#the-copies-of-moat-vmd), removes the copies of whoever asks, and `forget-kept`, for
-[`moat sign-ins forget`](sign-ins.md#the-disk), their disks. Anything else ends the connection, and so does the first request if it takes longer than 10 s.
+[`moat sign-ins forget`](sign-ins.md#the-disk), a disk of theirs. Anything else ends the connection, and so does the first request if it takes longer than 10 s.
 
 **Why numbers:** there is nothing in them to parse and nothing that could mean something else to a program they are passed
 on to. The host name is `moat-` and the number as six hexadecimal digits.

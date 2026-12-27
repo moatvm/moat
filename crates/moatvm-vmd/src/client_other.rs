@@ -41,8 +41,8 @@ pub fn forget(socket: &Path) -> Result<Forgotten> {
 }
 
 /// Returns an error: there is no `moat-vmd` for this system.
-pub fn forget_kept(socket: &Path) -> Result<u64> {
-    check(socket).map(|()| 0)
+pub fn forget_kept(socket: &Path, _: u64) -> Result<bool> {
+    check(socket).map(|()| false)
 }
 
 /// See the Linux version.

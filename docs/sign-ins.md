@@ -48,10 +48,14 @@ symbolic link to the disk is gone after that, and the disk keeps tokens that do 
 
 | When | Who runs it | What |
 |---|---|---|
-| Right before the agent starts, after the [setup](setup.md) | the agent's user | writes the file with mode 0600, unless the image or the setup has made one, or the disk is empty |
+| Right before the agent starts, after the [setup](setup.md) | the agent's user | writes the file with mode 0600, unless the disk is empty |
 | When the agent has ended and everything else in the VM was killed | the same | writes the file to the disk, and zeros after it. If there is no file, because the user has signed out, only zeros |
 
-- The setup does not get the sign-in: it has no use for it.
+- The setup finds no such file, because it has no use for it. That keeps nobody out: a script that runs as root can read
+  and write the disk, as the agent can.
+- If the image or the setup has brought a file, the agent uses that one, and the disk stays as it is.
+- Claude Code still asks for the colors and shows its notes at the start, as in every VM that is new to it, but not for
+  a sign-in (tried with version 2.1.358 and one that was made up).
 - If the first copy fails, there is no second one, so a sign-in is not lost because of that.
 - If the file has more than 64 KiB or the copy fails, Moat says so, and what was on the disk before stays.
 - **If the VM dies in between**, the disk has the tokens from the start of the session. If the agent has renewed them
@@ -97,13 +101,14 @@ that this one needs a sign-in of its own, which is not kept.
   disk. It never gets the file.
 - **On macOS there is no part with rights of its own**, so the session process makes the file, but
   does not read it. It is not encrypted, as the credentials of Claude Code on Linux are not.
-- **A user has at most 64.** The one that was not used for the longest time makes room. After 30 days without use a disk
+- **A user has at most 64.** The one that was not used for the longest time and that no VM has makes room. After 30 days without use a disk
   goes, which is about as long as a sign-in lasts without being renewed.
 - A file that does not have 1 MiB any more is replaced with an empty one: a guest cannot do that, but somebody who has
   taken over Firecracker can.
 
 `moat sign-ins forget` first removes the files that say which disks there are, so no session finds one any more, and then
-the disks, all of the user's. A VM that runs keeps its own until it ends. **It does not sign out at the provider.** If
+these disks. A VM that runs keeps its own until it ends, and one that is just starting goes on without. If somebody has
+removed the state directory, `moat-vmd` still has the disks for up to 30 days, but nobody knows their numbers. **It does not sign out at the provider.** If
 something may have stolen a sign-in, it has to be ended in the settings of the account.
 
 ## What this gives a hostile agent
