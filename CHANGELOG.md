@@ -3,6 +3,14 @@
 What changes for somebody who uses Moat. The version is that of all crates and programs in this repository; before 1.0 a
 new minor version may break things, and says so here.
 
+## Unreleased
+
+- `moat run claude` and `moat run codex` work with images that do not have the agent: Moat installs it in the VM with
+  npm, in every session. The session may read packages from npm then, and `moat run` says so.
+- A script can prepare the VM before the agent starts: `[setup]` in `moat.toml` for the project, `--setup` and
+  `--setup-user` for one of your own ([docs/setup.md](docs/setup.md)).
+- The images are converted once more, because Moat now has to know whether the agent is in them.
+
 ## 0.1.0 (2026-12-27)
 
 The first release.

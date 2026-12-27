@@ -30,11 +30,13 @@ rights of the user ([vm-macos.md](vm-macos.md)). It refuses to run with `sudo`.
    Everything the guest can reach is there before the guest is.
 4. **The VM boots.** Over vsock it gets the certificate of the session's certificate authority, the
    [workspace](#workspace) and the first settings of the agent.
-5. **The agent runs** as the user of the image, on the user's [terminal](#terminal). From there the user can
+5. **The setup:** if the image does not have the agent, it is installed, and then the scripts of the project and of the
+   user run ([setup.md](setup.md)). If that fails, the session ends here.
+6. **The agent runs** as the user of the image, on the user's [terminal](#terminal). From there the user can
    [leave it and come back](attach.md).
-6. **The result:** when the agent ends, however it ends, everything else in the VM is killed, and its work is packed
+7. **The result:** when the agent ends, however it ends, everything else in the VM is killed, and its work is packed
    and fetched. Then the VM is ended. Only after that does the host look at what it got.
-7. **The branch** `moat/<session>` appears in the user's repository, if there is something new.
+8. **The branch** `moat/<session>` appears in the user's repository, if there is something new.
 
 `moat` exits with the code of the agent, or with 125 if Moat itself failed. What Moat says goes to standard error, so
 `moat run claude -- -p … | jq` works.
@@ -119,9 +121,9 @@ The environment of the image, and:
   keeps its own, and if the user's has no name, it is UTC.
 - **Claude Code:** `CLAUDE_CODE_GZIP_REQUEST_BODIES=0`, because the proxy has to read a body to check it;
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` and
-  `DISABLE_UPDATES=1`, because the policy denies that traffic anyway. `~/.claude.json` answers the questions of the
-  first start: the folder is trusted, since it is the user's own repository and everything it can start runs in the VM,
-  and the placeholder may be used.
+  `DISABLE_UPDATES=1`, because the policy denies that traffic anyway or the version is that of the image.
+  `~/.claude.json` answers the questions of the first start: the folder is trusted, since it is the user's own
+  repository and everything it can start runs in the VM, and the placeholder may be used.
 - **Codex:** the settings in [agents.md](agents.md#codex).
 
 Moat does not add `--dangerously-skip-permissions`. Whether the agent asks is up to the user.
@@ -151,6 +153,7 @@ Lines of Moat itself start with `moat:`, but the agent can print that as well.
 | When | SIGINT | SIGTERM, SIGHUP |
 |---|---|---|
 | The VM starts | ends everything at once | the same |
+| The [setup](setup.md#what-the-user-sees) runs | the step gets SIGTERM, after 10 s SIGKILL, and the session ends | the same |
 | The agent runs on a terminal | ends only the [view](attach.md#two-processes) | the same |
 | The agent runs without one | goes to the agent | the agent gets SIGTERM, after 10 s SIGKILL; its work is still fetched |
 | The result is fetched | first a warning, the second one gives the work up | the same |
@@ -197,6 +200,7 @@ and Rust are not in them. Whoever needs them makes [an image of their own](agent
 | Arguments, policy, environment, terminal filter, clean-up | nothing | `make test` |
 | The [question about the policy](policy.md#how-it-is-tested) | Git | `make test` |
 | The workspace, against the real `moat-init` server without a VM: the way in and out, and bundles an attacker made | Git, Linux | `make test` |
+| The [setup](setup.md#how-it-is-tested) | Linux, for a part of it nothing | `make test` |
 | Whole sessions against npm, GitHub, and the Anthropic and OpenAI APIs, as a user without root | the internet, Docker or Podman, on Linux also [`moat-vmd`](vmd.md#installing-it) and KVM | `make test-session` |
 | Attacks on whole sessions, as root in the VM ([red-team.md](red-team.md)) | the same without the internet, on Linux also root for the networks around it | `make test-red-team` |
 

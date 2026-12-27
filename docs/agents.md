@@ -8,6 +8,7 @@ is the command, the environment, the image, and which credentials the proxy puts
 moat run claude                                   # Claude Code
 moat run codex                                    # Codex
 moat run shell                                    # a shell, to look around or to try a policy
+moat run claude --setup ./my-setup.sh             # with a script of your own before the agent starts
 moat run --policy npm -- npm test                 # any program, without an agent
 moat run --image ./my-image --allow api.mistral.ai \
     --secret MISTRAL_API_KEY=api.mistral.ai -- vibe   # another agent, with its key outside of the VM
@@ -18,6 +19,7 @@ moat run --image ./my-image --allow api.mistral.ai \
 | | `claude` | `codex` | `shell` | `-- <command>` |
 |---|---|---|---|---|
 | Image, unless `--image` names one | `claude` | `codex` | `base` | `base` |
+| If the image does not have it | [installed](#an-image-without-the-agent) from npm | the same | – | – |
 | Command | `claude` and what follows `--` | `codex` and what follows `--` | `bash`, or `sh` if there is none | what follows `--` |
 | API key, from the environment | `ANTHROPIC_API_KEY` | `OPENAI_API_KEY` | – | – |
 | Preset that is always there | `anthropic` | `openai` | – | – |
@@ -114,6 +116,33 @@ A host that sends back what it got shows the guest the value ([proxy.md](proxy.m
 [`images/Dockerfile`](../images/Dockerfile) has three images on top of each other: `base` with Git, Node, Python and a C
 compiler, and `claude` and `codex`, which are `base` with the unmodified package from npm. `make dist` builds them.
 
+### An image without the agent
+
+Then Moat installs the agent in the VM, with `npm install -g`, in every session:
+
+| Started with | Image has the agent | Image has npm | What happens |
+|---|---|---|---|
+| `moat run claude` or `codex` | yes | does not matter | the agent of the image runs, nothing is installed, npm stays closed |
+| | no | yes | Moat installs it in the VM, in every session |
+| | no | no | the session ends before the VM starts, and says that the image needs the agent or npm |
+| `moat run shell`, `moat run -- <command>` | does not matter | does not matter | nothing is installed |
+
+- **The version** is `@anthropic-ai/claude-code@stable`, which is about a week old, or `@openai/codex@latest`.
+- **It costs a download at every start**, and nothing of it is kept:
+
+  | | Download | On the VM's disk |
+  |---|---|---|
+  | Claude Code 2.1.352 | 162 MB | 306 MB |
+  | Codex 0.180.0 | about 163 MB | 417 MB |
+
+  With a fast connection that takes 5 s, with 100 Mbit/s about 15 s.
+- **The session may read packages from npm then**, to its end and also without a `moat.toml`: the preset
+  [`npm`](policy.md#presets) is on, which `moat run` says. Publishing stays closed. If a rule in `moat.toml` denies
+  reading from `registry.npmjs.org`, that rule wins, and the session does not start.
+
+To avoid all of this, use an image that has the agent. How the installation works, and how scripts of your own run after
+it, is in [setup.md](setup.md).
+
 ### An image of your own
 
 is an ordinary image. It can be based on one of Moat's, which the build also leaves in the local Docker or Podman:
@@ -122,6 +151,15 @@ is an ordinary image. It can be based on one of Moat's, which the build also lea
 FROM localhost/moat-claude
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends golang
+USER agent
+```
+
+One with a version of the agent that you choose, on top of the image without one:
+
+```dockerfile
+FROM localhost/moat-base
+USER root
+RUN npm install -g @anthropic-ai/claude-code@2.1.352
 USER agent
 ```
 
@@ -138,9 +176,9 @@ it. A directory begins with `.` or `/`; `oci:my-image` is the same. An image in 
 machine of the user, in Docker's containers with Docker's network, outside of everything Moat protects. Whoever builds
 one looks at it first.
 
-The image needs a shell with the usual tools (`find`, `sed`), Git 2.28 or newer, and the program. Its user may be root,
-but Claude Code does not run without permission prompts then. Nothing in it has to know about Moat. Without `fallocate`
-no space on the disk is set aside for the result.
+The image needs a shell with the usual tools (`find`, `sed`), Git 2.28 or newer, and the program, or npm if that is an
+agent. Its user may be root, but Claude Code does not run without permission prompts then. Nothing in it has to know
+about Moat. Without `fallocate` no space on the disk is set aside for the result.
 
 ## Not here yet
 

@@ -26,6 +26,10 @@ pub enum Error {
     Upload(String),
     /// A rule cannot be added to this file: see [`crate::with_rule`].
     NotAppended,
+    /// A `script` that is not a path in the repository.
+    Script(String),
+    /// A `user` that cannot be the name or the number of one.
+    User(String),
 }
 
 impl fmt::Display for Error {
@@ -63,6 +67,11 @@ impl fmt::Display for Error {
                 "policy: {size:?} is not a size such as 500 kB, 10 MB or 2 GB, or none"
             ),
             Self::NotAppended => f.write_str("policy: the file has its rules in a form that nothing can be added to"),
+            Self::Script(script) => write!(
+                f,
+                "setup: {script:?} is not the path of a file in the repository, such as scripts/setup.sh"
+            ),
+            Self::User(user) => write!(f, "setup: {user:?} is not a user such as root, 1000 or name:group"),
         }
     }
 }
@@ -106,6 +115,14 @@ const METHODS: [&str; 17] = [
 struct File {
     #[serde(default)]
     network: Network,
+    setup: Option<SetupTable>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetupTable {
+    script: String,
+    user: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -186,6 +203,55 @@ impl Policy {
             presets,
             uploads,
         })
+    }
+}
+
+/// The `[setup]` table: a script of the repository that prepares the VM for the agent (`docs/setup.md`).
+///
+/// It is not part of the [`Policy`], because it opens nothing: the script has the network of the agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Setup {
+    /// Its path, relative to the root of the repository.
+    pub script: String,
+    /// Who runs it in the VM, as [`is_user`] knows it. `None`: the user of the image.
+    pub user: Option<String>,
+}
+
+impl Setup {
+    /// Reads the `[setup]` table of a `moat.toml`, if there is one.
+    pub fn from_toml(text: &str) -> Result<Option<Self>, Error> {
+        let Some(SetupTable { script, user }) = toml::from_str::<File>(text).map_err(Error::Syntax)?.setup else {
+            return Ok(None);
+        };
+        // The script runs in the VM, where it does no harm. This is for whoever has mistyped it.
+        let path = script.strip_prefix("./").unwrap_or(&script);
+        let is_name = |part: &str| !matches!(part, "" | "." | "..") && !part.contains(char::is_control);
+        if path.len() > MAX_SCRIPT || !path.split('/').all(is_name) {
+            return Err(Error::Script(script));
+        }
+        if let Some(user) = user.as_ref().filter(|user| !is_user(user)) {
+            return Err(Error::User(user.clone()));
+        }
+        Ok(Some(Self {
+            script: path.to_owned(),
+            user,
+        }))
+    }
+}
+
+/// The longest path of a script.
+const MAX_SCRIPT: usize = 1024;
+
+/// Whether this can be a user of the VM: a name or a number, or two of them for the user and the group.
+pub fn is_user(user: &str) -> bool {
+    let is_name = |name: &str| {
+        (1..=64).contains(&name.len())
+            && !name.starts_with('-')
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    match user.split_once(':') {
+        Some((user, group)) => is_name(user) && is_name(group),
+        None => is_name(user),
     }
 }
 
@@ -332,6 +398,61 @@ mod tests {
         ] {
             let err = Policy::from_toml(&text, Mode::Deny).expect_err(&text).to_string();
             assert!(err.contains(want), "{text:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn reads_a_setup() {
+        let setup = |script: &str, user: Option<&str>| {
+            Some(Setup {
+                script: script.to_owned(),
+                user: user.map(str::to_owned),
+            })
+        };
+        for (text, want) in [
+            ("", None),
+            ("[network]\npresets = [\"npm\"]", None),
+            ("[setup]\nscript = \"setup.sh\"", setup("setup.sh", None)),
+            (
+                "[setup]\nscript = \"./a b/c.sh\"\nuser = \"root\"",
+                setup("a b/c.sh", Some("root")),
+            ),
+            ("[setup]\nscript = \"a\"\nuser = \"0:adm\"", setup("a", Some("0:adm"))),
+        ] {
+            assert_eq!(Setup::from_toml(text).expect(text), want, "{text:?}");
+            // It says nothing about the network.
+            let policy = Policy::from_toml(text, Mode::Deny).expect(text);
+            assert_eq!(policy.opens(), text.contains("npm"));
+        }
+        let long = "x".repeat(MAX_SCRIPT + 1);
+        for script in [
+            "",
+            "/etc/profile",
+            "../setup.sh",
+            "a/../../b",
+            "a//b",
+            "a/",
+            ".",
+            "a\\u001bb",
+            &long,
+        ] {
+            let text = format!("[setup]\nscript = \"{script}\"");
+            let err = Setup::from_toml(&text).expect_err(script).to_string();
+            assert!(err.contains("not the path of a file in the repository"), "{err}");
+            assert!(!err.contains(char::is_control), "{err:?}");
+        }
+        for user in ["", ":", "root:", "a b", "-u", "a:b:c", "\\u009b"] {
+            let text = format!("[setup]\nscript = \"a\"\nuser = \"{user}\"");
+            let err = Setup::from_toml(&text).expect_err(user).to_string();
+            assert!(err.contains("is not a user"), "{err}");
+        }
+        for text in [
+            "[setup]",
+            "[setup]\nscript = \"a\"\nscripts = \"b\"",
+            "[setup]\nscript = 1",
+        ] {
+            assert!(Setup::from_toml(text).is_err(), "{text:?}");
+            assert!(Policy::from_toml(text, Mode::Deny).is_err(), "{text:?}");
         }
     }
 

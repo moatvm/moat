@@ -488,6 +488,33 @@ fn the_policy_file_is_not_followed() {
     );
 }
 
+/// Whether the guest can run it shows before there is one.
+#[test]
+fn a_setup_script_is_an_executable_file_of_the_last_commit() {
+    let setup = Setup::new("script");
+    setup.user(
+        r#"mkdir scripts; for f in ok 'with space' -x '*' text; do echo true >"scripts/$f"; done
+        cp scripts/ok -- "-x"; chmod +x scripts/ok 'scripts/with space' scripts/-x scripts/'*' ./-x; ln -s ok scripts/link
+        git add .; git reset -q draft; git commit -qm scripts; echo true >scripts/new; chmod +x scripts/new"#,
+    );
+    let user = User::current().expect("user");
+    let repository = Repository::open(&setup.dir.join("user/scripts"), user).expect("open");
+    for path in ["scripts/ok", "scripts/with space", "scripts/-x", "-x", "scripts/*"] {
+        repository.check_script(path).expect(path);
+    }
+    for (path, why) in [
+        ("scripts/text", "is not executable: git add --chmod=+x"),
+        ("scripts/new", "is not in the last commit"),
+        ("scripts/o*", "is not in the last commit"),
+        ("ok", "is not in the last commit"),
+        ("scripts", "is not an ordinary file"),
+        ("scripts/link", "is not an ordinary file"),
+    ] {
+        let err = repository.check_script(path).expect_err(path).to_string();
+        assert!(err.contains(why), "{path}: {err}");
+    }
+}
+
 // From here on the guest is hostile.
 
 #[test]

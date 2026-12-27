@@ -38,86 +38,120 @@ fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The image of `moat run claude` with one more layer, as an OCI layout. Made once for all tests.
-fn image() -> &'static Path {
-    static IMAGE: OnceLock<PathBuf> = OnceLock::new();
-    IMAGE.get_or_init(|| {
-        let machine = machine();
-        let from = machine.parts.join("images/claude");
-        let to = machine.state.join("red-team-image");
-        let sh = |script: &str, args: &[&Path]| {
-            let status = common::command("sh").args(["-ec", script, "sh"]).args(args).status();
-            assert!(status.expect("sh").success(), "{script}");
-        };
-        // A clone if the file system can do that. The tools of the two systems name the same things differently.
-        let (copy, tar) = if cfg!(target_os = "macos") {
-            (
-                "-cR",
-                "--format ustar --no-xattrs --uid 0 --gid 0 --uname root --gname root",
-            )
-        } else {
-            ("-R --reflink=auto", "--format ustar --owner=root:0 --group=root:0")
-        };
-        sh(
-            &format!(r#"mkdir -p "$(dirname "$2")"; rm -rf "$2"; cp {copy} "$1" "$2"; chmod -R u+w "$2""#),
-            &[&from, &to],
-        );
-        // Always the same bytes, so that the image is converted only once.
-        sh(
-            &format!(
-                r#"cd "$1"; mkdir -p layer/usr/local/bin; claude=usr/local/bin/claude; codex=usr/local/bin/codex
-                printf '#!/bin/bash\nexec bash -c "$1"\n' >"layer/$claude"
-                chmod 755 "layer/$claude"; TZ=UTC touch -t 200001010000 "layer/$claude"; cp -p "layer/$claude" "layer/$codex"
-                tar {tar} -cf layer.tar -C layer "$claude" "$codex""#
-            ),
-            &[&to],
-        );
-        let blob = |digest: &Value| {
-            let hex = digest.as_str().and_then(|digest| digest.strip_prefix("sha256:"));
-            let bytes = fs::read(to.join("blobs/sha256").join(hex.expect("a digest"))).expect("a blob");
-            serde_json::from_slice::<Value>(&bytes).expect("JSON")
-        };
-        let add = |bytes: &[u8]| {
-            let digest = sha256(bytes);
-            fs::write(to.join("blobs/sha256").join(&digest), bytes).expect("write a blob");
-            (json!(format!("sha256:{digest}")), json!(bytes.len()))
-        };
-        let index: Value = serde_json::from_slice(&fs::read(to.join("index.json")).expect("the index")).expect("JSON");
-        let mut manifest = blob(&index["manifests"][0]["digest"]);
-        while manifest.get("manifests").is_some() {
-            manifest = blob(&manifest["manifests"][0]["digest"]);
-        }
-        let mut config = blob(&manifest["config"]["digest"]);
+/// Runs the script it is given.
+const RUNS_ANYTHING: &str = r#"exec bash -c "$1""#;
+/// An npm that installs such a program as Claude Code, whatever it is told to install.
+const INSTALLS_ANYTHING: &str = r#"claude=/usr/local/bin/claude; echo "$@" >/tmp/npm-arguments
+printf '%s\n' '#!/bin/bash' 'if [ "$1" = --version ]; then echo 1.0; else exec bash -c "$1"; fi' >$claude; chmod 755 $claude"#;
 
-        let (layer, size) = add(&fs::read(to.join("layer.tar")).expect("the layer"));
-        config["config"]["User"] = json!("0:0");
-        config["rootfs"]["diff_ids"]
-            .as_array_mut()
-            .expect("layers")
-            .push(layer.clone());
-        // It has one entry for each layer, and need not be there.
-        config.as_object_mut().expect("an object").remove("history");
-        let docker = manifest["config"]["mediaType"]
-            .as_str()
-            .is_some_and(|kind| kind.contains("docker"));
-        let kind = if docker {
-            "application/vnd.docker.image.rootfs.diff.tar"
-        } else {
-            "application/vnd.oci.image.layer.v1.tar"
-        };
-        let layers = manifest["layers"].as_array_mut().expect("layers");
-        layers.push(json!({ "mediaType": kind, "digest": layer, "size": size }));
-        let (digest, size) = add(&serde_json::to_vec(&config).expect("JSON"));
-        (manifest["config"]["digest"], manifest["config"]["size"]) = (digest, size);
-        let (digest, size) = add(&serde_json::to_vec(&manifest).expect("JSON"));
-        let kind = manifest.get("mediaType").cloned();
-        let index = json!({ "schemaVersion": 2, "manifests": [{
-            "mediaType": kind.unwrap_or_else(|| json!("application/vnd.oci.image.manifest.v1+json")),
-            "digest": digest, "size": size, "platform": { "os": "linux", "architecture": ARCHITECTURE },
-        }]});
-        fs::write(to.join("index.json"), index.to_string()).expect("write the index");
-        to
-    })
+/// The images of the attacks, as OCI layouts. Each is made once for all tests.
+#[derive(Clone, Copy)]
+enum Image {
+    /// That of `moat run claude`, in which the agents are the attacker.
+    Agents,
+    /// One without an agent, in which npm is the attacker.
+    Npm,
+}
+
+impl Image {
+    fn layout(self) -> &'static Path {
+        static LAYOUTS: [OnceLock<PathBuf>; 2] = [OnceLock::new(), OnceLock::new()];
+        match self {
+            Self::Agents => LAYOUTS[0].get_or_init(|| {
+                let programs = [("claude", RUNS_ANYTHING), ("codex", RUNS_ANYTHING)];
+                image("claude", "red-team-image", &programs)
+            }),
+            Self::Npm => LAYOUTS[1].get_or_init(|| image("base", "red-team-image-npm", &[("npm", INSTALLS_ANYTHING)])),
+        }
+    }
+}
+
+/// The image `from` of Moat with one more layer, which has these Bash scripts in `/usr/local/bin`. `to` is its name in the
+/// state directory.
+fn image(from: &str, to: &str, programs: &[(&str, &str)]) -> PathBuf {
+    let machine = machine();
+    let from = machine.parts.join("images").join(from);
+    let to = machine.state.join(to);
+    let sh = |script: &str, args: &[&Path]| {
+        let status = common::command("sh").args(["-ec", script, "sh"]).args(args).status();
+        assert!(status.expect("sh").success(), "{script}");
+    };
+    // A clone if the file system can do that. The tools of the two systems name the same things differently.
+    let (copy, tar) = if cfg!(target_os = "macos") {
+        (
+            "-cR",
+            "--format ustar --no-xattrs --uid 0 --gid 0 --uname root --gname root",
+        )
+    } else {
+        ("-R --reflink=auto", "--format ustar --owner=root:0 --group=root:0")
+    };
+    sh(
+        &format!(r#"mkdir -p "$(dirname "$2")"; rm -rf "$2"; cp {copy} "$1" "$2"; chmod -R u+w "$2""#),
+        &[&from, &to],
+    );
+    sh(r#"mkdir -p "$1/layer/usr/local/bin""#, &[&to]);
+    let mut names = Vec::new();
+    for (name, script) in programs {
+        let name = format!("usr/local/bin/{name}");
+        let mut write = common::command("sh");
+        write.args(["-ec", r#"printf '#!/bin/bash\n%s\n' "$2" >"$1"; chmod 755 "$1""#, "sh"]);
+        let status = write.arg(to.join("layer").join(&name)).arg(script).status();
+        assert!(status.expect("sh").success(), "{name}");
+        names.push(name);
+    }
+    // Always the same bytes, so that the image is converted only once.
+    sh(
+        &format!(
+            r#"cd "$1/layer"; TZ=UTC touch -t 200001010000 usr/local/bin/*; tar {tar} -cf ../layer.tar {}"#,
+            names.join(" ")
+        ),
+        &[&to],
+    );
+    let blob = |digest: &Value| {
+        let hex = digest.as_str().and_then(|digest| digest.strip_prefix("sha256:"));
+        let bytes = fs::read(to.join("blobs/sha256").join(hex.expect("a digest"))).expect("a blob");
+        serde_json::from_slice::<Value>(&bytes).expect("JSON")
+    };
+    let add = |bytes: &[u8]| {
+        let digest = sha256(bytes);
+        fs::write(to.join("blobs/sha256").join(&digest), bytes).expect("write a blob");
+        (json!(format!("sha256:{digest}")), json!(bytes.len()))
+    };
+    let index: Value = serde_json::from_slice(&fs::read(to.join("index.json")).expect("the index")).expect("JSON");
+    let mut manifest = blob(&index["manifests"][0]["digest"]);
+    while manifest.get("manifests").is_some() {
+        manifest = blob(&manifest["manifests"][0]["digest"]);
+    }
+    let mut config = blob(&manifest["config"]["digest"]);
+
+    let (layer, size) = add(&fs::read(to.join("layer.tar")).expect("the layer"));
+    config["config"]["User"] = json!("0:0");
+    config["rootfs"]["diff_ids"]
+        .as_array_mut()
+        .expect("layers")
+        .push(layer.clone());
+    // It has one entry for each layer, and need not be there.
+    config.as_object_mut().expect("an object").remove("history");
+    let docker = manifest["config"]["mediaType"]
+        .as_str()
+        .is_some_and(|kind| kind.contains("docker"));
+    let kind = if docker {
+        "application/vnd.docker.image.rootfs.diff.tar"
+    } else {
+        "application/vnd.oci.image.layer.v1.tar"
+    };
+    let layers = manifest["layers"].as_array_mut().expect("layers");
+    layers.push(json!({ "mediaType": kind, "digest": layer, "size": size }));
+    let (digest, size) = add(&serde_json::to_vec(&config).expect("JSON"));
+    (manifest["config"]["digest"], manifest["config"]["size"]) = (digest, size);
+    let (digest, size) = add(&serde_json::to_vec(&manifest).expect("JSON"));
+    let kind = manifest.get("mediaType").cloned();
+    let index = json!({ "schemaVersion": 2, "manifests": [{
+        "mediaType": kind.unwrap_or_else(|| json!("application/vnd.oci.image.manifest.v1+json")),
+        "digest": digest, "size": size, "platform": { "os": "linux", "architecture": ARCHITECTURE },
+    }]});
+    fs::write(to.join("index.json"), index.to_string()).expect("write the index");
+    to
 }
 
 /// A random word that nothing else contains.
@@ -187,17 +221,23 @@ pub fn command_of(world: &World, project: &Project, agent: [&str; 2], key: &str,
     static CONVERTED: Once = Once::new();
     CONVERTED.call_once(|| {
         let project = Project::hostile("convert", "print('ready')");
-        let ended = Attack::start(session(world, &project, CLAUDE, "sk-ant-api03-none", &[])).end(CONVERT);
+        let command = session(world, &project, Image::Agents, CLAUDE, "sk-ant-api03-none", &[]);
+        let ended = Attack::start(command).end(CONVERT);
         assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "ready\n"), "{ended:#?}");
     });
-    session(world, project, agent, key, options)
+    session(world, project, Image::Agents, agent, key, options)
 }
 
-fn session(world: &World, project: &Project, agent: [&str; 2], key: &str, options: &[&str]) -> Command {
+/// The same with an image without Claude Code, so that Moat installs it: npm there puts the attacker in its place.
+pub fn command_with_npm(world: &World, project: &Project, key: &str) -> Command {
+    session(world, project, Image::Npm, CLAUDE, key, &[])
+}
+
+fn session(world: &World, project: &Project, image: Image, agent: [&str; 2], key: &str, options: &[&str]) -> Command {
     let mut command = world.command(&from_env("MOAT"));
     command
         .args(["run", agent[0], "--image"])
-        .arg(format!("oci:{}", image().display()))
+        .arg(format!("oci:{}", image.layout().display()))
         .args(options)
         .args(["--", "exec python3 -u attack"])
         .current_dir(&project.0)

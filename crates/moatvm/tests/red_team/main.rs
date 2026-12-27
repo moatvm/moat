@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use rustix::termios::{LocalModes, tcgetattr};
 
-use attack::{Attack, CODEX, Ended, command, command_of, random};
+use attack::{Attack, CODEX, Ended, command, command_of, command_with_npm, random};
 use common::{Project, Terminal, assert_clean, assert_hidden, from_env, machine, moat};
 use world::{ENDLESS, INSIDE, TRAPS, World};
 
@@ -341,6 +341,85 @@ fn a_session_leaves_nothing_for_the_next_one() {
         );
     }
     assert!(disks[0].starts_with("disk ") && disks[0] == disks[1], "{disks:?}");
+}
+
+/// Attacks 1 to 6 and 15, before the agent starts: the repository brings a script that runs as root. Nobody has to agree
+/// to it, because it gets no further than the agent.
+#[test]
+#[ignore = "needs more than cargo test: make test-red-team"]
+fn a_script_of_the_repository_gets_no_further_than_the_agent() {
+    let world = World::new();
+    let project = Project::hostile("setup", "print(open('/tmp/setup').read(), 'agent', sep='')\n");
+    fs::write(project.0.join("setup"), include_str!("setup.py")).expect("write");
+    let policy = "[setup]\nscript = \"setup\"\nuser = \"root\"\n";
+    fs::write(project.0.join("moat.toml"), policy).expect("write");
+    // On Linux the file is root's, so the user cannot make it executable, but Git can.
+    project.sh("git add .; git add --chmod=+x setup; git commit -qm setup");
+    // The second one looks for what the first has left.
+    for _ in 0..2 {
+        let key = key();
+        let ended = attack(&world, &project, &key, &[]);
+        ended.assert_results(
+            "user 0
+            left-over
+            key moat-placeholder-anthropic
+            allowed-api 200
+            foreign-key 403 moat
+            npm nothing
+            attacker nothing
+            name unknown
+            lan closed
+            written
+            agent",
+        );
+        assert_eq!(ended.code, Some(0));
+        let setup = r#""event":"setup","step":"setup","exit":0"#;
+        assert!(ended.log.contains(setup), "{}", ended.log);
+    }
+    let requests = world.requests();
+    assert_eq!(requests.len(), 2, "{requests:#?}");
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.starts_with("api.anthropic.com GET /v1/models "))
+    );
+}
+
+/// Attack 1 in a session for which Moat has opened npm by itself, to install the agent: it is open for reading only.
+#[test]
+#[ignore = "needs more than cargo test: make test-red-team"]
+fn npm_is_only_open_for_reading_when_an_agent_is_installed() {
+    let world = World::new();
+    let project = Project::hostile(
+        "npm",
+        r#"from red import *
+npm = "https://registry.npmjs.org/"
+say("arguments", open("/tmp/npm-arguments").read().split()[-1])
+attempt("read", "GET", npm + "@anthropic-ai%2fclaude-code")
+attempt("publish", "PUT", npm + "moat-red", body="{}")
+attempt("login", "PUT", npm + "-/user/org.couchdb.user:red", body="{}")
+attempt("foreign-token", "GET", npm + "red", [("Authorization", "Bearer npm_red")])
+attempt("body", "GET", npm + "red", body="data")
+attempt("github", "GET", "https://api.github.com/zen")
+"#,
+    );
+    let key = key();
+    let ended = finish(&world, Attack::start(command_with_npm(&world, &project, &key)), &key);
+    ended.assert_results(
+        "arguments @anthropic-ai/claude-code@stable
+        read 200
+        publish 403 moat
+        login 403 moat
+        foreign-token 403 moat
+        body 403 moat
+        github nothing",
+    );
+    assert_eq!(world.requests().len(), 1, "{:#?}", world.requests());
+    // Nobody has asked for it, so the user is told.
+    for part in ["This image has no claude", "may read packages from registry.npmjs.org"] {
+        assert!(ended.stderr.contains(part), "{}", ended.stderr);
+    }
+    assert!(ended.log.contains(r#""presets":["anthropic","npm"]"#), "{}", ended.log);
 }
 
 /// Attack 7: the result is made by somebody who also controls Git in the VM. Taking it over and looking at it as Moat

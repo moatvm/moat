@@ -48,7 +48,8 @@ and go, one at a time. If a second one attaches, the first one is told so and en
 Without a terminal (`moat run claude -- -p … | jq`, a CI job) there is nothing to leave: the session runs in the process
 that was started and ends with it, as before. It can still be listed, stopped and used with `exec` and `pull`.
 
-As long as the VM starts there is nothing to come back to: if the window closes then, the session ends.
+As long as the VM starts there is nothing to come back to: if the window closes then, the session ends. The
+[setup](setup.md) has the terminal of the agent already, so from its first step on the session can be left.
 
 There is no process that has to run all the time ([`moat-vmd`](vmd.md) runs only as long as a VM). When the session ends, so does its process.
 

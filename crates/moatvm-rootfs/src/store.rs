@@ -36,6 +36,10 @@ pub struct StoreConfig {
     pub init: PathBuf,
     /// The program that makes the file systems, from e2fsprogs 1.47.4 or newer and with libarchive: `make mke2fs`.
     pub mke2fs: PathBuf,
+    /// The programs that [`Image::has`] knows about.
+    pub programs: Vec<String>,
+    /// Where they are looked for in an image that sets no `PATH`.
+    pub default_path: String,
 }
 
 impl StoreConfig {
@@ -45,7 +49,18 @@ impl StoreConfig {
             dir: dir.into(),
             init: init.into(),
             mke2fs: mke2fs.into(),
+            programs: Vec::new(),
+            default_path: String::new(),
         }
+    }
+
+    /// Finds out which of `programs` an image has. It is part of the cache key: an image that was converted without that
+    /// is converted again.
+    #[must_use]
+    pub fn looking_for(mut self, programs: &[&str], default_path: &str) -> Self {
+        self.programs = programs.iter().map(|&program| program.to_owned()).collect();
+        default_path.clone_into(&mut self.default_path);
+        self
     }
 }
 
@@ -67,6 +82,8 @@ pub struct Image {
     pub config: RunConfig,
     /// The size of the file system in bytes.
     pub size: u64,
+    /// Those of [`StoreConfig::programs`] that it has.
+    programs: Vec<String>,
     /// The file system. It is shared and read-only: what a VM writes has to go elsewhere.
     path: PathBuf,
     /// A shared lock on the image.
@@ -79,17 +96,31 @@ struct Info {
     digest: Digest,
     config: RunConfig,
     size: u64,
+    #[serde(default)]
+    programs: Vec<String>,
 }
 
 impl Image {
-    fn new(Info { digest, config, size }: Info, path: PathBuf, held: Lock) -> Self {
+    fn new(info: Info, path: PathBuf, held: Lock) -> Self {
+        let Info {
+            digest,
+            config,
+            size,
+            programs,
+        } = info;
         Self {
             digest,
             config,
             size,
+            programs,
             path,
             _held: held,
         }
+    }
+
+    /// Whether the image has this program, one of [`StoreConfig::programs`], in its `PATH`.
+    pub fn has(&self, program: &str) -> bool {
+        self.programs.iter().any(|other| other == program)
     }
 
     /// Opens the file system for reading.
@@ -150,7 +181,11 @@ impl Store {
     }
 
     fn key(&self, digest: &Digest) -> Digest {
-        Digest::of(format!("moat-rootfs/{FORMAT}\n{digest}\n{}\n", self.init).as_bytes())
+        let mut key = format!("moat-rootfs/{FORMAT}\n{digest}\n{}\n", self.init);
+        if !self.config.programs.is_empty() {
+            key += &format!("{}\n{}\n", self.config.programs.join(" "), self.config.default_path);
+        }
+        Digest::of(key.as_bytes())
     }
 
     /// The image, if the store has it whole. What a crash or a full disk damaged is made again.
@@ -200,13 +235,21 @@ impl Store {
             tree.apply(number, Bounded { inner, left: &mut left })?;
         }
         self.add_ours(&mut tree, &config)?;
+        let search = config.variable("PATH").unwrap_or(&self.config.default_path);
+        let mut programs = self.config.programs.clone();
+        programs.retain(|program| tree.has_program(search, program));
 
         let (size, inodes) = dimensions(&tree);
         let rootfs = out.join(ROOTFS);
         disk::make_ext4(&self.config.mke2fs, &rootfs, size, inodes, &key.hex()[..32], |out| {
             pack::write(&tree, &layers, out)
         })?;
-        let image = Info { digest, config, size };
+        let image = Info {
+            digest,
+            config,
+            size,
+            programs,
+        };
         let write = || -> io::Result<Lock> {
             let mut permissions = fs::metadata(&rootfs)?.permissions();
             permissions.set_readonly(true);
@@ -480,6 +523,27 @@ mod tests {
             let link = debugfs(&image.path, &format!("stat /link{length}"));
             assert!(link.contains(&format!("Size: {length}")), "{link}");
         }
+    }
+
+    /// Whoever asks for other programs gets the image converted again, and not an answer that nobody has looked up.
+    #[test]
+    fn an_image_knows_which_programs_it_has() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        layout(&dir.path().join("layout"));
+        let reference = Reference::Layout(dir.path().join("layout"));
+        let get = |programs: &[&str], path: &str| {
+            let mut store = store(dir.path());
+            store.config = store.config.looking_for(programs, path);
+            store.get(&reference).expect("convert")
+        };
+        // The image sets no PATH.
+        let first = get(&["ping", "tool"], "/bin:/");
+        assert!(first.has("ping") && !first.has("tool"), "tool is not executable");
+        let again = get(&["ping", "tool"], "/bin:/");
+        assert!(again.has("ping") && again.path == first.path, "it is remembered");
+        let elsewhere = get(&["ping", "tool"], "/bin");
+        assert!(!elsewhere.has("ping") && elsewhere.path != first.path);
+        assert!(!get(&[], "").has("ping"), "nobody has asked for it");
     }
 
     #[test]

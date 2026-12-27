@@ -6,10 +6,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
-use moatvm_proto::Exec;
-
-/// The search path when the environment has none, as in container runtimes.
-const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+use moatvm_proto::{DEFAULT_PATH, Exec};
 
 /// A user of the guest.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,7 +76,8 @@ fn inside(root: &Path, path: &Path) -> PathBuf {
     root.join(path.strip_prefix("/").unwrap_or(path))
 }
 
-/// Finds the executable for `name` as a shell would.
+/// Finds the executable for `name` as a shell would. `Tree::has_program` in `moatvm-rootfs` says before that whether an
+/// image has it, and goes by the same rules.
 fn find(root: &Path, name: &str, cwd: &Path, search: &str) -> Result<PathBuf, String> {
     if name.contains('/') {
         let path = cwd.join(name);

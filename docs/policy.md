@@ -6,6 +6,9 @@ same `Policy` value, so that they cannot disagree.
 
 **Status:** implemented.
 
+`moat.toml` has a second table, `[setup]`, with a script that prepares the VM. It is no part of the policy, because it
+opens nothing: [setup.md](setup.md).
+
 ```toml
 [network]
 mode = "deny"           # deny | ask | allow
@@ -116,6 +119,11 @@ host = "static.rust-lang.org"
 methods = ["GET", "HEAD"]
 action = "allow"
 ```
+
+**`npm` can be on without being in `moat.toml`:** `moat run claude` and `moat run codex` need it when the image does not
+have the agent, because Moat [installs it in the VM](setup.md#installing-the-agent) then. `moat run` says so, and nobody
+is asked: it could not work otherwise. It is the preset as above, for the whole session. The rules of the file come
+first as always, so one that denies it ends the session before it starts.
 
 The presets for a subscription are presets of their own because they give up a countermeasure
 ([threat-model.md](threat-model.md#limits)); it should be visible in the policy that one is on. The two of a provider

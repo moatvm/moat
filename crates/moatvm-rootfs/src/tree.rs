@@ -374,6 +374,38 @@ impl Tree {
         Ok(Some(at))
     }
 
+    /// Whether the program `name` is in one of the directories of `search`, the value of a `PATH`, as `moat-init` finds
+    /// it: a file that somebody may execute, and no directory that is relative or has `..` in it.
+    pub fn has_program(&mut self, search: &str, name: &str) -> bool {
+        search
+            .split(':')
+            .filter(|dir| dir.starts_with('/') && !dir.split('/').any(|part| part == ".."))
+            .any(|dir| {
+                let file = self.file(format!("{dir}/{name}").into_bytes());
+                file.is_some_and(|file| file.mode & 0o111 != 0)
+            })
+    }
+
+    /// The ordinary file at `path`, also if that is a symlink to it. `None` if there is something else, or nothing.
+    fn file(&mut self, mut path: Vec<u8>) -> Option<&Inode> {
+        let (mut at, mut links) = (ROOT, 0);
+        loop {
+            // With the slash, because a link can lead to the root of the image.
+            let start = path.iter().rposition(|&b| b == b'/').map_or(0, |slash| slash + 1);
+            at = self.walk(at, &path[..start], None, &mut links).ok()??;
+            let node = *self.nodes[at].children.get(&path[start..])?;
+            let inode = self.nodes[node].inode;
+            match &self.inodes[inode].kind {
+                Kind::File { .. } => return Some(&self.inodes[inode]),
+                Kind::Symlink(target) if links < MAX_SYMLINKS => {
+                    links += 1;
+                    path = target.clone();
+                }
+                _ => return None,
+            }
+        }
+    }
+
     /// Makes sure there is something at `path`: a directory with `mode`, unless the image has something there.
     pub fn add_directory(&mut self, path: &str, mode: u32) -> Result<()> {
         self.add(path, |tree, dir, name| {
@@ -660,6 +692,53 @@ pub mod tests {
         let whole = archive(&[File("a", "content")]);
         assert!(Tree::default().apply(0, &whole[..515]).is_err(), "a cut-off archive");
         assert!(Tree::default().apply(0, &[7; 1024][..]).is_err(), "not an archive");
+    }
+
+    #[test]
+    fn programs_are_found_as_the_guest_finds_them() {
+        // The only files that somebody may execute are those with capabilities.
+        let program = |name| Capability(name, b"\x01\0\0\x02\0\x20\0\0\0\0\0\0\0\0\0\0\0\0\0\0");
+        let mut tree = flatten(&[
+            &[
+                program("usr/lib/node_modules/npm/bin/npm-cli.js"),
+                Symlink("usr/bin/npm", "../lib/node_modules/npm/bin/npm-cli.js"),
+                Symlink("bin", "usr/bin"),
+                program("usr/bin/old"),
+                program("usr/bin/dir/x"),
+                File("usr/bin/text", ""),
+                Symlink("usr/bin/nowhere", "/opt/nothing"),
+                Symlink("usr/bin/loop", "loop"),
+                Symlink("usr/bin/slash", "npm/"),
+            ],
+            &[
+                File("usr/bin/.wh.old", ""),
+                program("opt/tool"),
+                Symlink("usr/bin/tool", "/opt/tool"),
+                program("top"),
+                Symlink("usr/bin/top", "/top"),
+            ],
+        ])
+        .expect("a tree");
+        for (search, name, want) in [
+            ("/usr/bin", "npm", true),
+            ("/nothing:/bin", "npm", true),
+            ("/usr/bin/", "tool", true),
+            ("/usr/bin", "top", true),
+            ("/", "top", true),
+            ("/usr/bin", "old", false),
+            ("/usr/bin", "dir", false),
+            ("/usr/bin", "text", false),
+            ("/usr/bin", "nowhere", false),
+            ("/usr/bin", "loop", false),
+            ("/usr/bin", "slash", false),
+            ("/usr/bin", "", false),
+            // The guest does not look there.
+            ("usr/bin", "npm", false),
+            ("/opt/../usr/bin", "npm", false),
+            ("", "top", false),
+        ] {
+            assert_eq!(tree.has_program(search, name), want, "{name} in {search:?}");
+        }
     }
 
     /// Short names in the archive that lead through symlinks to long paths.

@@ -9,6 +9,7 @@ use moatvm_proto::printable;
 use moatvm_proxy::Secret;
 use serde_json::json;
 
+use crate::setup::Install;
 use crate::workspace::GUEST_DIR;
 use crate::{Error, Result};
 
@@ -16,7 +17,7 @@ use crate::{Error, Result};
 const KEY_END: usize = 20;
 
 /// Writes the first settings of Claude Code, unless the image has some. Arguments: the content.
-const CLAUDE_SETUP: &str =
+const CLAUDE_SETTINGS: &str =
     r#"umask 077; if [ ! -e "$HOME/.claude.json" ]; then printf '%s\n' "$1" >"$HOME/.claude.json"; fi"#;
 
 /// The settings of Codex for the whole system. Those of the user in the image and the arguments win over them.
@@ -160,8 +161,10 @@ pub struct Agent {
     pub files: Vec<(&'static str, String)>,
     /// The same, but the image keeps its own.
     pub defaults: Vec<(&'static str, String)>,
-    /// A shell script that runs before the agent, as its user, and the arguments for it.
-    pub setup: Option<(&'static str, Vec<String>)>,
+    /// A shell script that writes the first settings of the agent, as its user, and the arguments for it.
+    pub settings: Option<(&'static str, Vec<String>)>,
+    /// How the agent gets into the VM if the image does not have it.
+    pub install: Option<Install>,
 }
 
 impl Agent {
@@ -176,7 +179,8 @@ impl Agent {
             secrets: Vec::new(),
             files: Vec::new(),
             defaults: Vec::new(),
-            setup: None,
+            settings: None,
+            install: None,
         }
     }
 
@@ -198,7 +202,7 @@ impl Agent {
             ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
             // Otherwise it fetches a list of plugins in every session.
             ("CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL", "1"),
-            // The version is that of the image.
+            // The version is that of the image, or the one that was installed just now.
             ("DISABLE_UPDATES", "1"),
         ]
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
@@ -216,7 +220,8 @@ impl Agent {
             settings["customApiKeyResponses"] =
                 json!({ "approved": [&placeholder[placeholder.len() - KEY_END..]], "rejected": [] });
         }
-        agent.setup = Some((CLAUDE_SETUP, vec![settings.to_string()]));
+        agent.settings = Some((CLAUDE_SETTINGS, vec![settings.to_string()]));
+        agent.install = Some(Install::CLAUDE);
         Ok(agent)
     }
 
@@ -229,6 +234,7 @@ impl Agent {
         agent.files = vec![(CODEX_SETTINGS, codex_settings(access))];
         // An organization can have limits of its own there, which nobody should lose without knowing it.
         agent.defaults = vec![(CODEX_REQUIREMENTS, CODEX_REQUIRED.to_owned())];
+        agent.install = Some(Install::CODEX);
         Ok(agent)
     }
 
@@ -421,12 +427,13 @@ mod tests {
         ] {
             assert_eq!(agent.name, name);
             assert_eq!(agent.command, [name, "-p", "hi"]);
+            assert_eq!(agent.install.map(|install| install.program), Some(name));
             assert_eq!(agent.env[variable], placeholder);
             assert_eq!(agent.secrets.len(), secrets);
             assert!(!format!("{agent:?}").contains("sk-ant-secret"), "{agent:?}");
         }
         // The end of the placeholder is among the answers for the first start.
-        let (_, args) = claude.setup.expect("setup");
+        let (_, args) = claude.settings.expect("settings");
         assert!(args[0].contains(r#""laceholder-anthropic""#), "{args:?}");
         assert!(!format!("{:?}", key()).contains("sk-ant-secret"));
     }
@@ -461,6 +468,7 @@ mod tests {
         ] {
             let agent = Agent::command(command.into_iter().map(str::to_owned).collect());
             assert_eq!(agent.name, name);
+            assert_eq!(agent.install, None);
         }
         let shell = Agent::shell(["-c".to_owned(), "true".to_owned()]);
         assert_eq!(

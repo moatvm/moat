@@ -11,7 +11,7 @@ mod request;
 mod terms;
 mod upload;
 
-pub use file::Error;
+pub use file::{Error, Setup, is_user};
 pub use host::{HostName, HostPattern};
 pub use path::PathPattern;
 pub use preset::Preset;
