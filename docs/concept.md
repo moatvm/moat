@@ -1,8 +1,20 @@
 # Moat: concept
 
 This is the English version of the concept the project started from (German original of 2026-12-26). All ten
-[decisions](#decisions) at the end are made. The [phases](#phases) say in which order it is implemented;
+[decisions](#decisions) at the end are made. It describes the whole tool, also what is not built yet;
 [run.md](run.md) describes what `moat run` does today.
+
+Not built yet, although this text describes it:
+
+- `moat policy learn`, `moat diff` and `moat apply`, `--publish`, and the local API with the serve mode;
+- the workspace modes `copy` and `mount` (there is only `git`, so there is no `--workspace` either), and a cache disk
+  per project;
+- MCP servers of the host in the VM;
+- pass-through for hosts with certificate pinning (tools that pin a certificate do not work), and ports other than 80
+  and 443;
+- the presets `github-push:<owner>/<repo>` and `apk`;
+- an image for OpenCode, and Go and Rust in the images;
+- secrets from the keychain, a file or a command: they come from the environment.
 
 Where this text differs from the German original:
 
@@ -76,7 +88,7 @@ files.
 
 ```mermaid
 flowchart LR
-  subgraph vm["microVM (Firecracker, later Virtualization.framework)"]
+  subgraph vm["microVM (Firecracker or Virtualization.framework)"]
     direction TB
     agent["<b>Agent</b><br>Claude Code, Codex, your own"]
     init["<b>Init (PID 1)</b><br>exec, output, signals"]
@@ -293,14 +305,15 @@ are the same use case. Until then the two stay separate: no shared code, no depe
 
 Every phase ends with something usable and a test that tries to get around the sandbox.
 
-1. **Prototype.** Linux, Firecracker, Claude Code in the image, proxy with TLS termination, presets `anthropic`,
+1. **Prototype** (done). Linux, Firecracker, Claude Code in the image, proxy with TLS termination, presets `anthropic`,
    `npm`, `github-read`, workspace `git`, log. Gate: a red-team script (an agent told to get a file out) fails at DNS,
    fronting, `npm publish`, a gist and a foreign API key.
-2. **First public version.** Codex and custom images, `ask` mode, byte budgets, `policy learn`, presets for PyPI,
-   Cargo, Go, Maven, apt; a shared disk for a fast start; documentation and threat model in the repository. Gate: start
-   in under one second, the red-team suite in CI on a runner with KVM.
-3. **macOS.** Virtualization.framework, userspace network, workspace `mount` over virtiofs. Gate: the same red-team
-   suite green on a Mac. Started before phase 2 on a branch ([vm-macos.md](vm-macos.md)).
+2. **First public version** (done except for `policy learn` and the red-team suite in CI). Codex and custom images,
+   `ask` mode, byte budgets, `policy learn`, presets for PyPI, Cargo, Go, Maven, apt; a shared disk for a fast start;
+   documentation and threat model in the repository. Gate: start in under one second, the red-team suite in CI on a
+   runner with KVM.
+3. **macOS** (done except for `mount`). Virtualization.framework, userspace network, workspace `mount` over virtiofs.
+   Gate: the same red-team suite green on a Mac ([vm-macos.md](vm-macos.md)).
 4. **Servers and CI.** Serve mode with the API, a GitHub Action, several sessions per host, a package cache with a
    minimum age and an OSV check.
 
@@ -338,7 +351,7 @@ What that means already for the first version:
 | # | Question | Decision |
 |---|---|---|
 | 1 | Own project or a contribution to Matchlock? | **Own project, with the proxy as a library that can be used on its own.** L7 presets, `ask` and budgets are the core of the proxy, not an addition, and the core has to fit Iceway and the control plane. |
-| 2 | Which platform first? | **Linux first** (phases 1 and 2), macOS in phase 3. The security model is tested most strictly there. Work on macOS began before phase 2, on a branch. |
+| 2 | Which platform first? | **Linux first** (phases 1 and 2), macOS in phase 3. The security model is tested most strictly on Linux. macOS came earlier than planned and works as well. |
 | 3 | Name and place of the repository | **Moat**: the CLI is `moat`; the GitHub organization, the domain and the package names are `moatvm`. |
 | 4 | Language | **Rust for everything that runs at the user** (CLI, proxy, resolver, init, later the host agent); **Go for the control plane**. The recommendation had been Go for everything. |
 | 5 | Hypervisor on macOS | **Virtualization.framework** (`objc2-virtualization`), not libkrun. The network stack that replaces nftables there runs in a process of its own, away from the credentials. Maintained by Apple, virtiofs built in, no additional C project to ship. |

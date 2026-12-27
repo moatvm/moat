@@ -1,8 +1,8 @@
 # Session log
 
-Every connection, every DNS lookup and every denial of a session goes into one log, as JSON lines: one object per line,
-with `time` (UTC, RFC 3339) and `event`. The crate [`moatvm-log`](../crates/moatvm-log) defines the events, writes them
-and reads them again; every part of the session shares one `Log`.
+The requests, DNS lookups and denials of a session go into one log, as JSON lines: one object per line, with `time`
+(UTC, RFC 3339) and `event`. The crate [`moatvm-log`](../crates/moatvm-log) defines the events, writes them and reads
+them again; every part of the session shares one `Log`.
 
 The logs stay when their sessions are gone, each up to 1 GiB. `moat log` shows them, and `moat log prune` removes old
 ones.
@@ -26,6 +26,10 @@ ones.
 
 A `request` is written before anything is sent, a `response` when it has ended. A `CONNECT` appears only if it is
 denied: what matters is the requests inside.
+
+**What is not in it:** nothing that has left the host, because the proxy opens no connection without a `request` before
+it. But some things that ended at the host leave no line: IPv6 packets, connections to the proxy that sent nothing, were
+too slow or did not speak HTTP, and packets beyond 20 per second, which are only in the count of `firewall`.
 
 ## Rules
 

@@ -23,7 +23,7 @@ guest never opens a connection, and the host has no listener for it. So
 - code in the VM finds nothing on the host that it could connect to: there is no service to attack, only answers to
   questions the host asked;
 - a snapshot can be taken as soon as `moat-init` listens. Restoring one drops the open connections, but the listener
-  stays, and the host connects as if the VM had just booted (phase 2).
+  stays, and the host connects as if the VM had just booted. Snapshots are a [later option](concept.md#images).
 
 **One connection carries one operation.** The host sends a `Request`, the guest answers with a `Reply`, and what
 follows depends on the operation. Then the connection ends. There is no multiplexing: each stream has a
@@ -38,7 +38,7 @@ output.
 | `resize` | `ok` | the new size of its terminal |
 | `put_file` | `ok`, then the host sends `Data`… `Eof`, then `ok` | the workspace's bundle, the session CA |
 | `get_file` | `ok`, then the guest sends `Data`… `Eof` | the result |
-| `connect` | `ok`, then `Data`… `Eof` in both directions | `--publish`: a TCP port on the guest's loopback |
+| `connect` | `ok`, then `Data`… `Eof` in both directions | a TCP port on the guest's loopback, for `--publish`, which `moat run` does not have yet |
 | `set_clock` | `ok` | the time of day of the host, after which the guest [sets its clock](init.md#the-clock) |
 | `shutdown` | `ok`, then the VM ends | stopping cleanly |
 
