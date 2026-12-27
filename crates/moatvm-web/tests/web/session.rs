@@ -1,7 +1,6 @@
 //! A session process that does what a test tells it, and `moat-web` in front of it.
 
 use std::fs;
-use std::io::Write;
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -70,6 +69,7 @@ impl Fake {
                 let mut inner = self.lock();
                 inner.controls.push(json!({"control": "attach", "size": open["size"]}));
                 inner.views += 1;
+                let number = inner.views;
                 let before = inner.view.replace(stream.try_clone().expect("a stream"));
                 if let Some(before) = before {
                     send(
@@ -93,8 +93,10 @@ impl Fake {
                     }
                 }
                 let mut inner = self.lock();
-                let is_mine = |view: &UnixStream| view.peer_addr().is_err() || is_closed(view);
-                inner.view.take_if(|view| is_mine(view));
+                // Another one can have it by now.
+                if inner.views == number {
+                    inner.view = None;
+                }
             }
             op => panic!("{op}"),
         }
@@ -201,18 +203,6 @@ impl Fake {
         let inner = self.lock();
         let controls = inner.controls.iter();
         controls.filter(|control| control["control"] == kind).cloned().collect()
-    }
-}
-
-fn is_closed(stream: &UnixStream) -> bool {
-    // Nobody sends anything of no length, so this only says whether the other side is there.
-    let mut stream = stream;
-    stream.write_all(&[]).is_err() || stream.take_error().ok().flatten().is_some() || {
-        let mut buffer = [0; 1];
-        let _ = stream.set_nonblocking(true);
-        let read = std::io::Read::read(&mut stream, &mut buffer);
-        let _ = stream.set_nonblocking(false);
-        matches!(read, Ok(0))
     }
 }
 
