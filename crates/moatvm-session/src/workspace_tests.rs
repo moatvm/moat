@@ -119,9 +119,7 @@ impl Setup {
     }
 
     fn send(&self) {
-        self.repository
-            .send(&guest(), &self.agent, BRANCH, &self.dir)
-            .expect("send");
+        self.repository.send(&guest(), &self.agent, BRANCH).expect("send");
     }
 
     /// Runs a script as the agent.
@@ -218,6 +216,69 @@ fn files_that_are_not_in_git_come_back_and_stay_out_of_the_branch() {
     );
 }
 
+/// The usual case: what is built is in `.gitignore`. Nothing is lost, so nobody is told that something is.
+#[test]
+fn ignored_outputs_are_no_loss() {
+    let setup = Setup::new("ignored");
+    setup.send();
+    setup.in_guest(
+        "printf 'dist/\\ncov/*\\n' >.gitignore; mkdir -p dist/sub cov; echo x >dist/x; echo x >dist/sub/x; echo x >cov/x
+        echo work >work",
+    );
+    let paths = ["dist", "dist/sub", "cov"].map(str::to_owned);
+    let mut file = File::create(setup.bundle()).expect("create");
+    let collected = setup.repository.collect(&guest(), &setup.agent, &paths, &mut file);
+    assert_eq!(collected.expect("collect").left_behind, [""; 0]);
+    setup.import().expect("import").expect("commits");
+    assert_eq!(setup.user("git diff --name-only main moat/test"), ".gitignore\nwork");
+}
+
+/// `tar` packs a link and not what is behind it. So a path below one is packed for itself, but no other one twice.
+#[test]
+fn a_path_in_another_one_comes_back_once() {
+    let setup = Setup::new("nested");
+    setup.send();
+    setup.in_guest(
+        "mkdir -p build/sub real/in; echo 1 >build/app; ln -s build dist; echo 2 >real/in/x; ln -s in real/link",
+    );
+    let paths = ["dist", "dist/app", "real/in/x", "real/in", "real", "real/link/x"];
+    let got = outputs(&setup, &paths, None).expect("outputs");
+    assert_eq!(got.missing, [""; 0], "{got:?}");
+    // The two links themselves.
+    assert_eq!((got.files, got.left_out), (3, 2), "{got:?}");
+    assert_eq!(
+        sh(&setup.dir.join("out"), "find . -type f | LC_ALL=C sort"),
+        "./dist/app\n./real/in/x\n./real/link/x"
+    );
+}
+
+/// Such a clone lacks the content of old files until somebody needs it, also with another object format.
+#[test]
+fn a_partial_clone_can_start_from_another_commit() {
+    for format in ["sha1", "sha256"] {
+        let mut setup = Setup::with(
+            &format!("partial-{format}"),
+            &format!("git init -q -b main --object-format={format}"),
+        );
+        setup.user("git config uploadpack.allowFilter true; git config uploadpack.allowAnySHA1InWant true");
+        sh(
+            &setup.dir,
+            "git clone -q --filter=blob:none \"file://$PWD/user\" partial",
+        );
+        let user = User::current().expect("user");
+        let mut repository = Repository::open_at(&setup.dir.join("partial"), user, Some("main")).expect("open");
+        repository.guest_dir.clone_from(&setup.repository.guest_dir);
+        repository.guest_transfer.clone_from(&setup.repository.guest_transfer);
+        setup.repository = repository;
+        setup.send();
+        assert_eq!(
+            setup.in_guest("git show HEAD~:file; cat file; git fsck 2>&1"),
+            "one\ntwo",
+            "{format}"
+        );
+    }
+}
+
 /// Git refuses to add anything if it does not like one of the paths. The work must come back all the same.
 #[test]
 fn paths_that_git_refuses_do_not_cost_the_work() {
@@ -262,7 +323,7 @@ fn a_guest_that_sends_too_much_or_has_no_tar_leaves_nothing() {
         .insert("PATH".to_owned(), format!("{bin}:/usr/bin:/bin"));
     let err = outputs(&setup, &["dist"], Some(1000)).expect_err("endless").to_string();
     assert!(err.contains("more than 1 kB"), "{err}");
-    assert!(!setup.dir.join("out").exists());
+    assert!(!setup.dir.join("out").exists() && !setup.dir.join("output.tar").exists());
 
     setup.in_guest(r#"printf '%s\n' '#!/bin/sh' 'printf "\033[2Jtar: dist/x: no\nmore\n" >&2; exit 2' >../bin/tar"#);
     let got = outputs(&setup, &["dist"], None).expect("nothing");
@@ -300,7 +361,6 @@ fn a_session_can_start_from_another_commit() {
     setup.send();
     setup.user(&format!("git branch -qf private {commit}"));
     assert_eq!(setup.user(refs), before);
-    assert!(!setup.dir.join("base").exists());
     assert_eq!(
         setup.in_guest("git rev-parse HEAD; git branch --format='%(refname:short)'; ls"),
         format!("{commit}\n{BRANCH}\nfile\nsecret")

@@ -297,56 +297,56 @@ impl Repository {
 
     /// Puts a clone of the repository into the guest, on the new branch `branch`: everything the base can reach, and
     /// nothing else. `make_dir` comes before. Other branches, the stash, the configuration and files that are not
-    /// committed stay here. `dir` is a directory of the user's for what is needed meanwhile.
-    pub fn send<D: Dial>(&self, guest: &Guest<D>, agent: &Exec, branch: &str, dir: &Path) -> Result<()> {
+    /// committed stay here.
+    pub fn send<D: Dial>(&self, guest: &Guest<D>, agent: &Exec, branch: &str) -> Result<()> {
         let failed = |e: String| Error::Workspace(format!("copy the repository into the VM: {e}"));
         let inbox = format!("{}/workspace.bundle", self.guest_transfer);
-        let named = dir.join("base");
-        let mut git = if self.is_named {
-            self.name_base(&named).map_err(failed)?;
-            let mut git = self.user.command("git");
-            git.arg("--git-dir").arg(&named);
-            git
+        // `git bundle` packs only what has a name, and the user's repository shall get no new one. So this writes the
+        // few lines in front of the pack. It is the repository itself that packs: a partial clone fetches what it lacks.
+        let mut git = self.git(&self.root);
+        if self.is_named {
+            git.args([
+                "pack-objects",
+                "-q",
+                "--revs",
+                "--stdout",
+                "--thin",
+                "--delta-base-offset",
+            ])
+            .stdin(Stdio::piped());
         } else {
-            self.git(&self.root)
-        };
+            git.args(["bundle", "create", "-q", "-", "HEAD"]);
+        }
         let mut child = git
-            .args(["bundle", "create", "-q", "-", "HEAD"])
             .stdout(Stdio::piped())
             .spawn()
             .map_err(|e| Error::io("run git", e))?;
-        let bundle = child.stdout.take().ok_or_else(|| failed("no output".to_owned()))?;
-        let sent = guest.put_file(&inbox, 0o600, &agent.user, bundle, LONG);
+        let head = match child.stdin.take() {
+            None => String::new(),
+            Some(mut stdin) => {
+                // If it has ended already, its status says so.
+                let _ = writeln!(stdin, "{}", self.base);
+                match self.object_format.as_str() {
+                    "sha1" => format!("# v2 git bundle\n{} HEAD\n\n", self.base),
+                    format => format!("# v3 git bundle\n@object-format={format}\n{} HEAD\n\n", self.base),
+                }
+            }
+        };
+        let pack = child.stdout.take().ok_or_else(|| failed("no output".to_owned()))?;
+        let sent = guest.put_file(&inbox, 0o600, &agent.user, head.as_bytes().chain(pack), LONG);
         // The pipe is closed now, so git ends in any case.
         let status = child.wait().map_err(|e| Error::io("run git", e))?;
         sent.map_err(|e| failed(e.to_string()))?;
         if !status.success() {
-            return Err(failed(format!("git bundle: {status}")));
+            return Err(failed(format!("git could not pack it: {status}")));
         }
-        if self.is_named {
-            remove(&named);
-        } else if self.head()? != self.base {
+        if !self.is_named && self.head()? != self.base {
             return Err(failed("HEAD has changed meanwhile, please start again".to_owned()));
         }
         let (name, email) = &self.author;
         let args = [&inbox, branch, &self.object_format, name, email];
         run(guest, agent, &self.guest_dir, UNPACK, &args, LONG).map_err(failed)?;
         Ok(())
-    }
-
-    /// Makes the bare repository `dir`, which has the base as its `HEAD` and borrows the objects of the user's. Git packs
-    /// only what has a name, and the user's repository gets no new one.
-    fn name_base(&self, dir: &Path) -> std::result::Result<(), String> {
-        let mut clone = self.user.command("git");
-        clone
-            .args(["-c", "protocol.file.allow=always", "clone", "-q", "--bare", "--shared"])
-            .args(["--template=", "--"])
-            .args([&self.root, dir]);
-        user::output(&mut clone, LONG)?;
-        let mut name = self.user.command("git");
-        name.arg("--git-dir").arg(dir);
-        name.args(["update-ref", "--no-deref", "HEAD", &self.base]);
-        user::output(&mut name, SHORT).map(drop)
     }
 
     /// Fetches what is new in the guest into `to`, a bundle. The agent has ended. What it has not committed at or below

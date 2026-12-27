@@ -349,11 +349,11 @@ fn session(request: Request, server: &Arc<Server>) -> Result<u8, Error> {
     let ended = session.run();
     // Also when the connection to the agent broke: what it has done so far may still be there.
     let outcome = session.finish()?;
-    match outcome.result {
-        Some(result) => {
-            say(&describe(&result));
-        }
-        None => say("the agent has not changed anything"),
+    match &outcome.result {
+        Ok(Some(result)) => say(&describe(result)),
+        Ok(None) => say("the agent has not changed anything"),
+        // Said last, so that it is not missed. What did come back is there all the same.
+        Err(_) => {}
     }
     for what in &outcome.left_behind {
         say(what);
@@ -371,6 +371,8 @@ fn session(request: Request, server: &Arc<Server>) -> Result<u8, Error> {
             args.out.is_empty()
         }
     };
+    outcome.result?;
+    outcome.ended?;
     let exit = ended?;
     Ok(match exit.code {
         0 if complete => EXIT_OK,

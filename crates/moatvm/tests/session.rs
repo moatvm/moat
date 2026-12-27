@@ -68,7 +68,13 @@ impl Project {
     }
 
     fn show(&self, outcome: &Outcome, file: &str) -> String {
-        let branch = &outcome.result.as_ref().expect("a result").branch;
+        let branch = &outcome
+            .result
+            .as_ref()
+            .expect("taken over")
+            .as_ref()
+            .expect("a result")
+            .branch;
         self.sh(&format!("git show {branch}:{file}"))
     }
 }
@@ -217,7 +223,7 @@ fn work_comes_back_after_sigterm_and_what_runs_on_is_stopped() {
     assert_eq!(exit.code, 5);
     assert_eq!(project.show(&outcome, "work"), "two");
     assert_eq!(project.show(&outcome, "asked"), "asked");
-    assert_eq!(outcome.result.expect("result").commits, 2);
+    assert_eq!(outcome.result.expect("taken over").expect("result").commits, 2);
     assert_clean();
 }
 
@@ -289,7 +295,7 @@ fn work_comes_back_from_a_full_disk() {
     assert_eq!(exit.code, 4, "the disk is full");
     assert_eq!(outcome.left_behind, [""; 0]);
     assert_eq!(project.show(&outcome, "work"), "two");
-    assert_eq!(outcome.result.expect("result").commits, 2);
+    assert_eq!(outcome.result.expect("taken over").expect("result").commits, 2);
     assert_clean();
 }
 
@@ -694,6 +700,12 @@ fn files_come_back_besides_the_commits() {
         err.contains("nothing came back of dist") && err.contains("a symbolic link"),
         "{err}"
     );
+
+    // The files are there although the agent has destroyed the repository.
+    let (code, err) = run(&["--out", "dist"], "mkdir dist; echo 1 >dist/a; rm -rf .git");
+    assert_eq!(code, Some(125));
+    assert!(err.contains("fetch the result from the VM"), "{err}");
+    assert_eq!(files(&err), "./dist/a\n1");
 
     // While it runs. The end has a directory of its own.
     let mut session =

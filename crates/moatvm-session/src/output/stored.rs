@@ -1,6 +1,6 @@
 //! What sessions have brought and nobody has removed yet, in `outputs/` in the state directory.
 
-use std::fs::{self, Metadata};
+use std::fs::{self, File, Metadata, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -47,13 +47,18 @@ pub(crate) fn is_taken(dirs: &Path, session: &str) -> io::Result<bool> {
     Ok(false)
 }
 
-/// Removes what was never finished, because the process has died. `is_dead` says so of a session.
+/// Removes what was never finished, because the process has died. `is_dead` says so of a session. A `moat get` can go on
+/// after its session, so it has a lock of its own.
 pub(crate) fn sweep(dirs: &Path, is_dead: impl Fn(&str) -> bool) -> io::Result<()> {
     for entry in fs::read_dir(dirs)? {
         let entry = entry?;
         let name = entry.file_name();
         let session = name.to_str().and_then(|name| session_of(name.strip_prefix('.')?));
-        if session.is_some_and(&is_dead) {
+        let is_locked = || {
+            let lock = File::open(entry.path()).map(|dir| dir.try_lock());
+            matches!(lock, Ok(Err(TryLockError::WouldBlock)))
+        };
+        if session.is_some_and(&is_dead) && !is_locked() {
             workspace::remove(&entry.path());
         }
     }

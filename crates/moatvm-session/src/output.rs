@@ -42,6 +42,9 @@ const MAX_NAMES: u32 = 1000;
 
 /// Packs the arguments, paths in the workspace, as far as they are there. The parent of each has to be in the workspace
 /// as well: a link there could lead to the home directory. Without `tar` the shell says so, with exit code 127.
+///
+/// A path is left to `tar` alone if another one has it already: not if there is a link on the way, which `tar` does not
+/// follow.
 const PACK: &str = r#"unset TAR_OPTIONS
 command -v tar >/dev/null || { echo "there is no tar" >&2; exit 127; }
 root=$(pwd -P) || exit
@@ -50,6 +53,21 @@ for path do
   parent=$(cd "$(dirname "./$path")" 2>/dev/null && pwd -P) || continue
   case "$parent/" in "$root"/*) ;; *) continue ;; esac
   if [ -e "./$path" ] || [ -L "./$path" ]; then set -- "$@" "./$path"; fi
+done
+is_covered() {
+  path=$1 parent=$(cd "$(dirname "$1")" && pwd -P)
+  shift
+  for other do
+    case "$path" in "$other"/*) ;; *) continue ;; esac
+    if [ -L "$other" ]; then continue; fi
+    rest=$(dirname "$path")
+    if [ "$parent" = "$(cd "$other" && pwd -P)${rest#"$other"}" ]; then return 0; fi
+  done
+  return 1
+}
+for path do
+  shift
+  if ! is_covered "$path" "$@"; then set -- "$@" "$path"; fi
 done
 if [ $# -gt 0 ]; then exec tar cf - "$@"; fi"#;
 
@@ -118,12 +136,6 @@ impl Wanted {
         &self.paths
     }
 
-    /// Those that are not in another one, which `tar` would pack twice.
-    fn packed(&self) -> impl Iterator<Item = &String> {
-        let is_inside = |path: &String| self.paths.iter().any(|other| other != path && is_below(path, other));
-        self.paths.iter().filter(move |path| !is_inside(path))
-    }
-
     fn limits(&self) -> Limits {
         let times = u32::try_from(self.max_bytes.div_ceil(MAX_BYTES)).unwrap_or(u32::MAX);
         Limits {
@@ -151,7 +163,7 @@ fn is_below(path: &str, parent: &str) -> bool {
 }
 
 /// Has the guest pack what is wanted of the workspace `dir`, and writes that to the new file `archive` without a look at
-/// it.
+/// it. If that fails, the file is gone: the agent's work may need the space.
 pub(crate) fn fetch<D: Dial>(
     guest: &Guest<D>,
     agent: &Exec,
@@ -159,8 +171,16 @@ pub(crate) fn fetch<D: Dial>(
     wanted: &Wanted,
     archive: &Path,
 ) -> Result<Fetched> {
+    let fetched = fetch_to(guest, agent, dir, wanted, archive);
+    if fetched.is_err() {
+        let _ = fs::remove_file(archive);
+    }
+    fetched
+}
+
+fn fetch_to<D: Dial>(guest: &Guest<D>, agent: &Exec, dir: &str, wanted: &Wanted, archive: &Path) -> Result<Fetched> {
     let mut words = ["sh", "-c", PACK, "moat"].map(str::to_owned).to_vec();
-    words.extend(wanted.packed().cloned());
+    words.extend(wanted.paths.iter().cloned());
     let exec = Exec {
         args: words,
         cwd: dir.to_owned(),
@@ -200,6 +220,8 @@ pub(crate) fn fetch<D: Dial>(
 pub(crate) struct Target {
     unfinished: PathBuf,
     dir: PathBuf,
+    /// Held as long as somebody works on it, which can be longer than the session lives.
+    _lock: File,
 }
 
 impl Target {
@@ -222,6 +244,8 @@ impl Target {
             return Self::at(dir);
         }
         let dirs = state::outputs(state)?;
+        // A session that starts now must not find the directory before it is locked.
+        let _all = state::lock_all(state).map_err(|e| Error::io(&dirs.display().to_string(), e))?;
         for number in 2..MAX_NAMES {
             let name = format!("{name}-{number}");
             let (unfinished, dir) = (dirs.join(format!(".{name}")), dirs.join(name));
@@ -284,7 +308,14 @@ impl Target {
 
     fn make(unfinished: PathBuf, dir: PathBuf) -> io::Result<Self> {
         DirBuilder::new().mode(0o700).create(&unfinished)?;
-        Ok(Self { unfinished, dir })
+        let lock = File::open(&unfinished)?;
+        // Nobody else has it. Where there are no locks, it is as if nobody worked on it.
+        let _ = lock.try_lock();
+        Ok(Self {
+            unfinished,
+            dir,
+            _lock: lock,
+        })
     }
 
     /// What has to go if the process ends before this is done.
@@ -313,7 +344,7 @@ pub(crate) fn unpack(fetched: &Fetched, wanted: &Wanted, target: Target) -> Resu
     let mut unpacker = Unpacker {
         dir: target.unfinished(),
         wanted,
-        arrived: vec![false; wanted.paths.len()],
+        arrived: vec![Arrived::default(); wanted.paths.len()],
         made: 0,
         files: HashSet::new(),
         dirs: HashSet::new(),
@@ -328,7 +359,7 @@ pub(crate) fn unpack(fetched: &Fetched, wanted: &Wanted, target: Target) -> Resu
         arrived, mut result, ..
     } = unpacker;
     for (path, arrived) in wanted.paths.iter().zip(arrived) {
-        let list = if arrived {
+        let list = if arrived.is_something() {
             &mut result.paths
         } else {
             &mut result.missing
@@ -345,7 +376,7 @@ struct Unpacker<'a> {
     dir: &'a Path,
     wanted: &'a Wanted,
     /// For each path that is wanted.
-    arrived: Vec<bool>,
+    arrived: Vec<Arrived>,
     /// How many files and directories there are.
     made: u64,
     /// The files that were unpacked, which a hard link can lead to, and the directories.
@@ -354,6 +385,21 @@ struct Unpacker<'a> {
     /// What was left out last.
     last: Option<String>,
     result: Unpacked,
+}
+
+/// What there is of a path that is wanted.
+#[derive(Clone, Copy, Default)]
+struct Arrived {
+    file: bool,
+    directory: bool,
+    left_out: bool,
+}
+
+impl Arrived {
+    /// An empty directory is what the program has made. One from which everything was left out is not.
+    fn is_something(self) -> bool {
+        self.file || self.directory && !self.left_out
+    }
 }
 
 /// Why an entry is not unpacked.
@@ -385,6 +431,7 @@ impl Unpacker<'_> {
     }
 
     fn leave_out(&mut self, path: String, why: &str) {
+        self.note_arrival(path.trim_start_matches("./"), |arrived| arrived.left_out = true);
         // Such as everything in one `.git`.
         if self.last.as_ref() == Some(&path) {
             return;
@@ -429,10 +476,20 @@ impl Unpacker<'_> {
             EntryType::Symlink => return skip("a symbolic link"),
             _ => return skip("not an ordinary file"),
         }
-        for (arrived, wanted) in self.arrived.iter_mut().zip(&self.wanted.paths) {
-            *arrived |= is_below(&path, wanted);
-        }
+        let is_directory = entry.kind == EntryType::Directory;
+        self.note_arrival(&path, |arrived| {
+            arrived.directory |= is_directory;
+            arrived.file |= !is_directory;
+        });
         Ok(())
+    }
+
+    fn note_arrival(&mut self, path: &str, note: impl Fn(&mut Arrived)) {
+        for (arrived, wanted) in self.arrived.iter_mut().zip(&self.wanted.paths) {
+            if is_below(path, wanted) {
+                note(arrived);
+            }
+        }
     }
 
     /// Makes an empty file that will have `size` bytes.

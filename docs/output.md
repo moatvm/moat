@@ -40,7 +40,9 @@ Caches such as `target/` or `node_modules/` are no results. They are for the pla
 | succeeds | is there | 0 |
 | succeeds | is missing, or did not come back completely | 125, so that CI notices |
 
-A path is missing if nothing arrived for it, also if there was only a symbolic link. For paths from `moat.toml` there is
+A path is missing if nothing arrived for it, also if there was only a symbolic link, or a directory of which everything
+was left out. It did not come back completely if `tar` could not read all of it. **If only some files are left out, such as
+a link next to a library, Moat names them and that is no failure:** many builds make links. For paths from `moat.toml` there is
 only a notice, because not every session makes a build. `moat get` exits with 125 if one of its paths is missing.
 
 ## A clean build
@@ -57,8 +59,8 @@ starts, and says so. A branch that moves meanwhile changes nothing.
 
 - **The `moat.toml` that counts is the one in the user's checkout**, not the one of the commit. But a script that it names
   in `[setup]` is [part of the workspace](setup.md#the-scripts), so it is that of the commit.
-- **The way in:** `git bundle` packs only what has a name. So a bare repository in the session's own directory borrows the
-  objects of the user's, and has the commit as its `HEAD`. The user's repository gets no new name.
+- **The way in:** `git bundle` packs only what has a name, and the user's repository shall get no new one. So Moat has
+  `git pack-objects` pack the commit there, and writes the few lines of a bundle in front of that.
 - A malicious dependency can still change the result, but reaches only the hosts of the policy. A clean build must not
   share a cache disk with an agent.
 

@@ -45,11 +45,11 @@ stage() {
   fi
   for path_; do
     shift
-    # Git adds nothing at all if one path leads through a link or into a submodule. What is there would not be staged
-    # anyway.
+    # Only a path that is not ignored (1). Git reports one that is as a mistake (0), and adds nothing at all if one leads
+    # through a link or into a submodule (128). What is there would not be staged anyway.
     staged_=0
     git check-ignore -q -- "./$path_" 2>/dev/null || staged_=$?
-    if [ $staged_ -le 1 ]; then set -- "$@" ":(top,exclude,literal)$path_"; fi
+    if [ $staged_ -eq 1 ]; then set -- "$@" ":(top,exclude,literal)$path_"; fi
   done
   staged_=0
   git add -A --ignore-errors -- . "$@" || staged_=$?

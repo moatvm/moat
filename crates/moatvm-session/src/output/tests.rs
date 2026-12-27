@@ -318,8 +318,16 @@ fn too_much_is_refused_and_leaves_nothing() {
         assert!(err.contains(why), "{what}: {err}");
         assert_eq!(state.names("outputs"), [""; 0], "{what}");
     }
-    // Nothing for nobody.
-    for archive in [Vec::new(), vec![0; 10240], entry(b'2', b"out", "/etc", b"")] {
+    // Nothing for nobody. A directory of which everything was left out is nothing as well, but not an empty one.
+    let links = [
+        entry(b'5', b"./out/", "", b""),
+        entry(b'2', b"./out/app", "../app", b""),
+    ]
+    .concat();
+    let empty = state.unpack(&entry(b'5', b"./out/", "", b""), &small).expect("empty");
+    assert_eq!(empty.paths, ["out"]);
+    fs::remove_dir_all(state.outputs().join("4be1c0")).expect("remove");
+    for archive in [links, Vec::new(), vec![0; 10240], entry(b'2', b"out", "/etc", b"")] {
         let got = state.unpack(&archive, &small).expect("nothing");
         assert_eq!((got.dir, got.missing), (None, vec!["out".to_owned()]));
         assert_eq!(state.names("outputs"), [""; 0]);
@@ -428,6 +436,15 @@ fn old_outputs_are_listed_and_removed() {
     unfinished.iter().for_each(|dir| fs::create_dir(dir).expect("mkdir"));
     let (_other, _log) = state::SessionDir::create(&state.0, |_| Ok(false)).expect("session");
     assert_eq!(unfinished.map(|dir| dir.exists()), [false, false, true]);
+    // A `moat get` that is still unpacking when its session is over and the next one starts.
+    let get = Target::for_now(&state.0, "00000d", &wanted(&["out"])).expect("target");
+    let (_third, _log) = state::SessionDir::create(&state.0, |_| Ok(false)).expect("session");
+    assert!(get.unfinished().exists());
+    let left = get.unfinished().to_owned();
+    drop(get);
+    fs::create_dir(&left).expect("mkdir");
+    let (_fourth, _log) = state::SessionDir::create(&state.0, |_| Ok(false)).expect("session");
+    assert!(!left.exists(), "nobody works on it");
     for (name, taken) in [("00000c", false), (alive.name.as_str(), true), ("00000a", false)] {
         assert_eq!(is_taken(&state.outputs(), name).expect("read"), taken, "{name}");
     }
@@ -446,6 +463,4 @@ fn limits_grow_with_what_the_user_allows() {
     assert_eq!(limits(Some(u64::MAX)).bytes, u64::MAX);
     let many = (0..65).map(|n| n.to_string()).collect();
     assert!(Wanted::new(many, None, None).is_err());
-    let nested = wanted(&["a/b", "a", "ab", "c/d"]);
-    assert_eq!(nested.packed().collect::<Vec<_>>(), ["a", "ab", "c/d"]);
 }

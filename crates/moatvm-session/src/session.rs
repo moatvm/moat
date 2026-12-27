@@ -124,12 +124,14 @@ pub struct Spec {
 /// How a session went.
 #[derive(Debug)]
 pub struct Outcome {
-    /// What the agent brought, if it brought anything.
-    pub result: Option<Imported>,
+    /// What the agent brought, if it brought anything, or why that could not be taken over.
+    pub result: Result<Option<Imported>>,
     /// What of the agent's work did not come back, in words for the user.
     pub left_behind: Vec<String>,
     /// The files that were wanted, if any were.
     pub outputs: Option<Result<Unpacked>>,
+    /// Whether the VM could be ended.
+    pub ended: Result<()>,
     pub log: PathBuf,
 }
 
@@ -425,7 +427,7 @@ impl Session {
         workspace::make_dir(&session.guest, &session.exec)?;
         session
             .repository
-            .send(&*session.guest, &session.exec, &session.branch(), &session.dir.work)?;
+            .send(&*session.guest, &session.exec, &session.branch())?;
         if let Some((script, args)) = &agent.settings {
             let args: Vec<_> = args.iter().map(String::as_str).collect();
             workspace::prepare(&session.guest, &session.exec, script, &args)?;
@@ -627,14 +629,13 @@ impl Session {
             commit: result.map(|result| result.commit.as_str()),
             failed: imported.is_err(),
         });
-        let outcome = Outcome {
-            result: imported?,
+        Ok(Outcome {
+            result: imported,
             left_behind,
             outputs,
+            ended: ended.map_err(Error::from),
             log: dir.log.clone(),
-        };
-        ended?;
-        Ok(outcome)
+        })
     }
 }
 
