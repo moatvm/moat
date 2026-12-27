@@ -33,8 +33,12 @@ The first `make lint` builds the pinned cargo-deny, which takes a few minutes. I
 
 ## The runner
 
-Jobs run on our own runner on the maintainer's server, not on GitHub's hosted runners. It runs as the user `moat-ci`,
-with everything in that user's home: no sudo, no container engine, no access to other homes, at most 4 CPUs and 8 GB.
+While the repository is private, jobs run on our own runner on the maintainer's server. Once it is public, they run on
+GitHub's hosted runners, which are free for public repositories: a new VM for each job, so nothing a pull request does
+there reaches the next one. The `runs-on` line of each job switches by itself.
+
+Our own runner runs as the user `moat-ci`, with everything in that user's home: no sudo, no container engine, no access
+to other homes, at most 4 CPUs and 8 GB.
 [`deploy/ci-runner/setup.sh`](../deploy/ci-runner/setup.sh) made it and can make it again; the runner is registered
 for this repository only, with the label `moat`.
 
@@ -47,13 +51,51 @@ for this repository only, with the label `moat`.
 - **Down?** Jobs wait for the runner for up to a day, then GitHub cancels them. `make check` needs only your own
   machine.
 - **No secrets.** The runner holds no credentials except its own registration, and the workflow has none to give it.
+- **Only for a private repository.** `setup.sh` refuses to register it for a public one.
 
 ## Pull requests from forks
 
-Code from a fork never runs on our own runner. The `runs-on` expression in both workflows sends a pull request from
-a fork to a GitHub-hosted runner instead.
+Code from a fork never runs on our own runner. While the repository is private, it cannot be forked: Settings > General >
+"Allow forking" stays off as long as the runner is registered. Once it is public, the runner is gone.
 
-That expression is not enough by itself: a pull request can change the workflow file it runs with. While the
-repository is private this does not matter, because it cannot be forked. **Before the repository becomes public**,
-either take the runner off this repository or set Settings > Actions > General to require approval for the workflows
-of all external contributors, and approve a run only after reading its changes to `.github/`.
+The `runs-on` line sends a fork to GitHub's runners in any case, but it is not enough by itself: a pull request runs
+with its own version of the workflow, and can write `runs-on: self-hosted` into it. A runner that is registered would
+take that job. So it has to be removed, not only left unused. GitHub advises [the same](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners).
+
+## When the repository becomes public
+
+These steps need `gh` with admin rights on the repository. **The first comes before the change to public:**
+
+1. Remove our own runner. The list at the end has to be empty. Push nothing from then until the repository is public:
+   such a job would wait for a runner that is gone, and running it again does not change where it runs.
+
+   ```bash
+   gh api repos/moatvm/moat/actions/runners --jq '.runners[].id' |
+     xargs -I{} gh api -X DELETE repos/moatvm/moat/actions/runners/{}
+   gh api repos/moatvm/moat/actions/runners --jq '.runners[].name'
+   ```
+
+   Then on the server, which also deletes everything in the runner's home:
+
+   ```bash
+   sudo loginctl disable-linger moat-ci
+   sudo systemctl stop "user@$(id -u moat-ci).service"
+   sudo systemctl revert "user-$(id -u moat-ci).slice"
+   sudo userdel -r moat-ci
+   ```
+
+2. Make the repository public. A pull request whose checks still wait for our runner gets new ones with the next push,
+   or when it is closed and opened again.
+3. Make the sign-off check required on `main`. GitHub refuses rulesets for a private repository of an organization on
+   the free plan, so this cannot be done earlier.
+
+   ```bash
+   gh api -X POST repos/moatvm/moat/rulesets --input .github/rulesets/main.json
+   ```
+
+   From then on a commit reaches `main` only when the check "All commits are signed off" passed for it. That also holds
+   for a direct push. The file is only the source: a change to it takes effect with
+   `gh api -X PUT repos/moatvm/moat/rulesets/ID --input .github/rulesets/main.json`.
+
+A required check says that it is green, not that it is honest: a pull request can change the workflow and the script
+that make it. Read changes to `.github/` before merging.

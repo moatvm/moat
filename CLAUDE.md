@@ -87,10 +87,11 @@ or let rustup install it on first use. To change the Rust version, edit both fil
 | Format | `make fmt` |
 | The static `moat-init` / its tests in a microVM (needs KVM, [docs/init.md](docs/init.md#tests)) | `make build-init` / `make test-init-vm KERNEL=…` |
 
-CI (`.github/workflows/ci.yml`) runs `make check` and `make advisories` on pushes to `main` and on pull requests, on our
-own runner on the maintainer's server ([docs/ci.md](docs/ci.md)); `signoff.yml` checks there that all commits of a pull
-request are signed off. Jobs there are not isolated from each other: what one leaves in the runner's home, the next one
-finds.
+CI (`.github/workflows/ci.yml`) runs `make check` and `make advisories` on pushes to `main` and on pull requests;
+`signoff.yml` checks that all commits of a pull request are signed off. While the repository is private, both run on our
+own runner on the maintainer's server, where jobs are not isolated from each other: what one leaves in the runner's
+home, the next one finds. Once it is public they run on GitHub's runners, and ours has to be gone before that
+([docs/ci.md](docs/ci.md#when-the-repository-becomes-public)).
 
 Portability:
 

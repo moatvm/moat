@@ -7,11 +7,19 @@
 #   gh api -X POST repos/moatvm/moat/actions/runners/registration-token -q .token |
 #     ssh HOST bash /tmp/moat-ci-runner-setup.sh
 #
+# Only while the repository is private: a pull request from a fork could run its code here (docs/ci.md).
+#
 # Needs on the host: x86_64, systemd, git, make, gcc, curl, tar and sha256sum.
 set -euo pipefail
 U=moat-ci
 REPO=https://github.com/moatvm/moat
 read -r TOKEN
+# Without a login GitHub shows only a public repository; a private one is a 404. Anything else is no answer.
+status=$(curl -sSL -o /dev/null -w '%{http_code}' "$REPO")
+if [ "$status" != 404 ]; then
+  echo "setup.sh: $REPO has to be private, but answers without a login: HTTP $status" >&2
+  exit 1
+fi
 if ! getent passwd "$U" >/dev/null; then
   sudo useradd --create-home --shell /bin/bash --comment "GitHub Actions runner for moat" "$U"
   sudo passwd -l "$U" >/dev/null
