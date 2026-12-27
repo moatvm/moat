@@ -65,7 +65,7 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | 13 | Become root on the host | somebody has taken over the session process through a bug in a parser, or a program of the user talks to the service that makes the VMs | the session process has only the user's rights; [`moat-vmd`](vmd.md#attacks) takes numbers within limits and an open file, no path, command or bytes of a guest, runs only what is root's, and is in a sandbox of systemd's |
 | 14 | Get a yes the user did not mean | a drawn copy of Moat's menu, a question that comes up while the user types, a request that is swapped before the answer, so many questions that the user gives in | an answer counts only [behind the Moat key](ask.md#against-a-hostile-agent), after all of the question has been on the screen for a moment (a terminal that is too small takes no yes), and for the request it was shown with; one question per destination, few at a time, and one key that ends them; nothing leaves before the answer, no DNS query either |
 | 15 | Leave something for the next session | root in the VM changes the agent's program on the disk that other sessions start from | that disk is [read-only](vm.md#disks) for the guest, for Firecracker and for the VM's user, and each user has copies of their own; what a session writes is on a disk that is gone with the VM |
-| 16 | Bring a policy | a `moat.toml` in a repository that the user clones, or on a branch of the agent's that is merged, with `mode = "allow"` or a rule that turns off the checks of a preset | a policy that opens something counts only [once the user has agreed to it](policy.md#whose-policy-it-is), after Moat has shown what it opens; that is asked again for each other policy, and without a terminal nothing starts |
+| 16 | Bring a policy | a `moat.toml` in a repository that the user clones, or on a branch of the agent's that is merged, with `mode = "allow"` or a rule that turns off the checks of a preset | a policy that opens something counts only [once the user has agreed to it](policy.md#whose-policy-it-is), after Moat has shown what it opens; that is asked again for each other policy, and without a terminal nothing starts. A [script](setup.md#the-scripts) in `[setup]` needs no yes: it runs in the VM, also as root, and has no way out that the agent does not have |
 | 17 | Get to the sessions through the browser, only while [`moat web`](web.md) runs | a website the user has open, or a program of another user, connects to its port; the agent prints something that becomes a script in the page, which would have a way past the proxy | nothing without a [key](web.md#who-gets-in) from a link that works once; checks of `Host` and `Origin`, no cookies and no WebSockets; `127.0.0.1` only, which the proxy refuses to the VM; the browser gets [text instead of terminal sequences](web.md#the-page), and the page may [run and load nothing](web.md#what-the-page-may-load) but its own files; questions are answered only outside of the terminal, under the rules of attack 14 |
 
 **On macOS** six things differ, and four of them are weaker ([vm-macos.md](vm-macos.md#what-holds-the-vm)).
@@ -96,8 +96,9 @@ What Moat does not protect against:
 - **The agent gets the history, not only the files.** Everything `HEAD` can reach is in the VM, so also a password that
   was committed and removed again. So are the user's name and email from Git and the time zone
   ([run.md](run.md#workspace)).
-- **Packages the agent installs can be malicious.** They run only in the VM, under the same rules as the agent. A
-  package cache with a minimum age for new versions is a later extension (phase 4).
+- **Packages the agent installs can be malicious**, and so can the agent itself when Moat installs it in the VM. They
+  run only there, under the same rules as the agent, which is hostile in this model anyway. A package cache with a
+  minimum age for new versions is a later extension (phase 4).
 - **The result needs review.** The branch that comes back was written by the adversary. Moat does not run anything from it on
   the host, but a person has to read it before merging, building or running it.
 - **The agent has the user's terminal.** It can draw something that looks like the user's shell, or like Moat, and ask
@@ -121,7 +122,9 @@ What Moat does not protect against:
   can see it: the service itself, and an attacker who watches the public download counter of a package or a release of
   their own. The presets leave out what shows more, such as pages with visitor statistics, and hide what the client says
   about itself, and how it spells a path, from PyPI, which publishes its log. Web search in the Messages API stays
-  allowed; its queries go to the search provider. With OpenAI only the search in its own index is.
+  allowed; its queries go to the search provider. With OpenAI only the search in its own index is. If the image does not
+  have the agent, [Moat installs it](setup.md#the-network), and npm is open for reading in that session, whatever
+  `moat.toml` says or if there is none. An image with the agent in it avoids that.
 - **apt is not encrypted.** With the preset `apt`, networks between the host and the archives of Debian and Ubuntu can
   read the requests ([policy.md](policy.md#unencrypted-apt)).
 - **Credentials are recognized by the name of their header.** Foreign ones in an unusual header, the query or the body

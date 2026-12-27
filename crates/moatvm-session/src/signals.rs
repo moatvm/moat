@@ -46,12 +46,16 @@ struct Shared {
     graces: (Duration, Duration),
     /// Whether the connection to the agent was closed because the guest did not say that it has ended.
     gave_up: AtomicBool,
+    /// Whether a program in the guest got a signal that asks it to end.
+    passed_on: AtomicBool,
+    /// Whether the programs are steps of the setup, for which SIGINT is the same as SIGTERM.
+    setup: AtomicBool,
 }
 
 enum Phase {
-    /// The VM starts. A signal ends everything.
+    /// The VM starts, or the next step of the setup. A signal ends everything.
     Starting,
-    /// The agent runs. It gets the signals.
+    /// The agent runs, or a step of the setup. It gets the signals.
     Agent(Box<dyn Fn(Action) + Send>),
     /// The result is on its way. The first signal is a question, the second an answer.
     Finishing { asked: bool },
@@ -96,6 +100,8 @@ impl Signals {
             goodbye,
             graces,
             gave_up: AtomicBool::new(false),
+            passed_on: AtomicBool::new(false),
+            setup: AtomicBool::new(false),
         });
         let (stop, stopped) = oneshot::channel();
         let (runtime, state) = (runtime.clone(), Arc::clone(&shared));
@@ -137,6 +143,19 @@ impl Signals {
     /// Whether the guest was asked to end the program and has not said that it did.
     pub fn gave_up(&self) -> bool {
         self.shared.gave_up.load(Ordering::Relaxed)
+    }
+
+    /// Whether the programs that come now are steps of the setup. SIGINT ends those, too: a shell would wait for what it
+    /// runs, and unlike the agent they have no other use for it.
+    pub fn set_up(&self, is_setup: bool) {
+        self.shared.setup.store(is_setup, Ordering::Relaxed);
+    }
+
+    /// The program has ended, and it was not the agent yet. Returns whether it got a signal: that was meant for the
+    /// session, whatever the program has made of it. One that comes from now on ends everything again.
+    pub fn pause(&self) -> bool {
+        self.shared.set(Phase::Starting);
+        self.shared.passed_on.load(Ordering::Relaxed)
     }
 
     /// The program has ended.
@@ -204,7 +223,11 @@ impl Shared {
             tokio::select! {
                 _ = &mut stopped => return,
                 _ = resize.recv() => self.act(Action::Resize),
-                _ = interrupt.recv() => self.act(Action::Send(SIGINT)),
+                _ = interrupt.recv() => if self.runs_setup() {
+                    self.end(&mut next);
+                } else {
+                    self.act(Action::Send(SIGINT));
+                },
                 _ = terminate.recv() => self.end(&mut next),
                 () = receive(&mut hangup) => self.end(&mut next),
                 () = sleep_until(deadline), if next.is_some() => {
@@ -223,6 +246,12 @@ impl Shared {
         }
     }
 
+    /// Whether a step of the setup runs just now.
+    fn runs_setup(&self) -> bool {
+        let phase = self.phase.lock().unwrap_or_else(PoisonError::into_inner);
+        matches!(*phase, Phase::Agent(_)) && self.setup.load(Ordering::Relaxed)
+    }
+
     fn end(&self, next: &mut Option<(Instant, Action)>) {
         next.get_or_insert_with(|| (Instant::now() + self.graces.0, Action::Send(SIGKILL)));
         self.act(Action::Send(SIGTERM));
@@ -231,7 +260,12 @@ impl Shared {
     fn act(&self, action: Action) {
         let mut phase = self.phase.lock().unwrap_or_else(PoisonError::into_inner);
         let number = match (&mut *phase, &action) {
-            (Phase::Agent(send), _) => return send(action),
+            (Phase::Agent(send), _) => {
+                if matches!(action, Action::Send(_)) {
+                    self.passed_on.store(true, Ordering::Relaxed);
+                }
+                return send(action);
+            }
             (_, Action::Resize | Action::Close) => return,
             (Phase::Finishing { asked: asked @ false }, _) => {
                 *asked = true;

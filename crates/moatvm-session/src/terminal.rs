@@ -66,6 +66,15 @@ impl Drop for RawMode {
     }
 }
 
+/// Which of our streams a program without a terminal of its own gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Streams {
+    /// All three.
+    Ours,
+    /// Nothing to read, and what it prints goes to standard error: the others belong to the agent, which comes later.
+    Aside,
+}
+
 /// Runs `exec` until it ends. With `exec.tty` the user's terminal becomes that of the program.
 ///
 /// What goes to a terminal is filtered ([`Filter`]); what goes to a file or a pipe is data and stays as it is. If the
@@ -74,6 +83,7 @@ pub(crate) fn attach<D: Dial + Send + Sync + 'static>(
     guest: &Arc<Guest<D>>,
     exec: &Exec,
     signals: &Signals,
+    streams: Streams,
 ) -> Result<Exit> {
     let name = exec.args.first().map_or("", String::as_str);
     let failed = |e: moatvm_proto::Error| Error::Guest(format!("run {}: {e}", printable(name)));
@@ -86,7 +96,7 @@ pub(crate) fn attach<D: Dial + Send + Sync + 'static>(
     let input = {
         let (done, stdin) = (Arc::clone(&done), process.stdin);
         // A terminal that is not passed on has nothing to say: the program would wait for the user, who does not know.
-        let nothing = exec.tty.is_none() && io::stdin().is_terminal();
+        let nothing = streams == Streams::Aside || exec.tty.is_none() && io::stdin().is_terminal();
         thread::spawn(move || forward_input(stdin, nothing, &done))
     };
 
@@ -100,8 +110,8 @@ pub(crate) fn attach<D: Dial + Send + Sync + 'static>(
     let mut stderr = Sink::new(io::stderr(), io::stderr().is_terminal().then(Filter::text));
     let result = loop {
         let written = match output.next() {
-            Ok(Event::Stdout(bytes)) => stdout.write(&bytes),
-            Ok(Event::Stderr(bytes)) => stderr.write(&bytes),
+            Ok(Event::Stdout(bytes)) if streams == Streams::Ours => stdout.write(&bytes),
+            Ok(Event::Stdout(bytes) | Event::Stderr(bytes)) => stderr.write(&bytes),
             Ok(Event::Exit(exit)) => break Ok(exit),
             Err(_) if signals.gave_up() => {
                 break Err(Error::Guest(
@@ -267,7 +277,7 @@ mod tests {
             kill_process(getpid(), Signal::TERM).expect("signal");
         });
         let start = Instant::now();
-        let err = attach(&Arc::new(guest), &Exec::default(), &signals).expect_err("no end");
+        let err = attach(&Arc::new(guest), &Exec::default(), &signals, Streams::Ours).expect_err("no end");
         assert!(err.to_string().contains("did not end"), "{err}");
         assert!(start.elapsed() < Duration::from_secs(20));
     }
@@ -309,7 +319,7 @@ mod pty_tests {
             tty: Some(size()),
             ..Exec::default()
         };
-        let exit = attach(&Arc::new(guest()), &exec, &signals).expect("attach");
+        let exit = attach(&Arc::new(guest()), &exec, &signals, Streams::Ours).expect("attach");
         println!("<exit {}>", exit.code);
     }
 

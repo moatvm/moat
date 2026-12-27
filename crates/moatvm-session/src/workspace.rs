@@ -222,6 +222,23 @@ impl Repository {
         read_policy(&self.root)
     }
 
+    /// Whether the guest can run the file `path` of the commit the agent starts from.
+    pub(crate) fn check_script(&self, path: &str) -> Result<()> {
+        let failed = |why: &str| Err(Error::Workspace(format!("the setup script {} {why}", printable(path))));
+        // With a dot in front it cannot be an option.
+        let relative = format!("./{path}");
+        let args = ["--literal-pathspecs", "ls-tree", "-z", &self.base, &relative];
+        let entry = self
+            .ask(&args)
+            .map_err(|e| Error::Workspace(format!("look for the setup script: {e}")))?;
+        match entry.split(' ').next().unwrap_or_default() {
+            "100755" => Ok(()),
+            "" => failed("is not in the last commit, from which the agent starts: commit it"),
+            "100644" => failed("is not executable: git add --chmod=+x, and commit that"),
+            _ => failed("is not an ordinary file"),
+        }
+    }
+
     fn head(&self) -> Result<String> {
         self.ask(&["rev-parse", "--verify", "HEAD^{commit}"]).map_err(|_| {
             Error::Workspace("the repository has no commit yet that the agent could start from".to_owned())

@@ -45,6 +45,7 @@ const INPUT_PAUSE: Timespec = Timespec {
     tv_nsec: 50_000_000,
 };
 const MAX_CONNECTIONS: usize = 64;
+const CTRL_C: u8 = 3;
 
 /// What of a session can be reached from outside, and through which it speaks to the user.
 pub struct Server {
@@ -79,7 +80,7 @@ struct Inner {
     session: About,
     /// Connects with the VM while there is one.
     connect: Option<Connect>,
-    /// The agent's terminal while the agent runs, if it has one.
+    /// The agent's terminal while the agent runs, if it has one. The steps of the setup have it before.
     terminal: Option<Terminal>,
     /// What the VM takes, and how much memory it has.
     usage: Option<Arc<(moatvm_vm::Usage, u64)>>,
@@ -124,6 +125,8 @@ struct Terminal {
     attached: Option<Arc<Outbox>>,
     input: Arc<Input>,
     resize: Resize,
+    /// Whether a program has it just now. Between two steps of the setup nobody does.
+    in_use: bool,
 }
 
 /// What was typed and waits for the agent.
@@ -309,6 +312,24 @@ impl Server {
         }
     }
 
+    /// Tells the user which program comes next. If the last one had the terminal, this goes below what it has printed.
+    pub(crate) fn announce(&self, text: &str) {
+        let mut inner = self.shared.lock();
+        if inner.terminal.is_none() {
+            drop(inner);
+            return self.say(text);
+        }
+        for line in text.lines() {
+            if let Some(words) = &mut inner.words {
+                let _ = writeln!(words, "{line}");
+            }
+        }
+        drop(inner);
+        for line in text.lines() {
+            self.shared.show(format!("moat: {line}\r\n").as_bytes());
+        }
+    }
+
     /// Ends the session as `moat stop` does, unless it is about to end anyway. `why` is for the user.
     pub(crate) fn stop(&self, why: &str) {
         if matches!(self.shared.lock().phase, Phase::Starting | Phase::Running) {
@@ -317,7 +338,7 @@ impl Server {
         }
     }
 
-    /// The agent runs in the foreground.
+    /// The agent runs in the foreground, or the setup does.
     pub(crate) fn runs(&self) {
         self.shared.lock().phase = Phase::Running;
     }
@@ -329,14 +350,51 @@ impl Server {
         exec: &Exec,
         signals: &Signals,
     ) -> Result<Exit> {
-        let failed = |e: moatvm_proto::Error| Error::Guest(format!("run the agent: {e}"));
+        let result = self.run_on_terminal(guest, exec, signals, "the agent");
+        signals.unwatch();
+        self.end_terminal();
+        result
+    }
+
+    /// Nothing runs on the session's terminal any more, so whoever sees it gets their own back.
+    pub(crate) fn end_terminal(&self) {
+        for remark in self.shared.end() {
+            self.say(&remark);
+        }
+    }
+
+    /// Runs a step of the setup until it ends, on the terminal that the agent gets later.
+    pub(crate) fn run_step<D: Dial + Send + Sync + 'static>(
+        &self,
+        guest: &Arc<Guest<D>>,
+        exec: &Exec,
+        signals: &Signals,
+    ) -> Result<Exit> {
+        let result = self.run_on_terminal(guest, exec, signals, "the setup");
+        self.shared.settle();
+        result
+    }
+
+    /// Runs a program on the terminal of the session until it ends. The first one makes the terminal. It stays for the
+    /// next one, and the signals are still for the program that has ended. `what` is the program in words.
+    fn run_on_terminal<D: Dial + Send + Sync + 'static>(
+        &self,
+        guest: &Arc<Guest<D>>,
+        exec: &Exec,
+        signals: &Signals,
+        what: &str,
+    ) -> Result<Exit> {
+        let failed = |e: moatvm_proto::Error| Error::Guest(format!("run {what}: {e}"));
         // Whatever directory this was started in can be removed or unmounted now.
         let _ = std::env::set_current_dir("/");
         let mut exec = exec.clone();
         let size = {
             let inner = self.shared.lock();
             exec.env.extend(inner.environment.iter().cloned());
-            inner.size
+            inner
+                .terminal
+                .as_ref()
+                .map_or(inner.size, |terminal| terminal.screen.size())
         };
         exec.tty = Some(size);
         let process = guest.exec(&exec).map_err(failed)?;
@@ -353,29 +411,18 @@ impl Server {
                 let _ = guest.resize(id, size);
             })
         };
-        self.shared.begin(Terminal {
-            screen: Screen::new(size),
-            attached: None,
-            input: Arc::clone(&input),
-            resize,
-        });
+        self.shared.begin(size, Arc::clone(&input), resize);
 
         let result = loop {
             match output.next() {
                 Ok(Output::Stdout(bytes) | Output::Stderr(bytes)) => self.shared.show(&bytes),
                 Ok(Output::Exit(exit)) => break Ok(exit),
                 Err(_) if signals.gave_up() => {
-                    break Err(Error::Guest(
-                        "the agent did not end, not even when it was killed".to_owned(),
-                    ));
+                    break Err(Error::Guest(format!("{what} did not end, not even when it was killed")));
                 }
                 Err(e) => break Err(failed(e)),
             }
         };
-        signals.unwatch();
-        for remark in self.shared.end() {
-            self.say(&remark);
-        }
         input.end();
         drop(output);
         let _ = writer.join();
@@ -420,14 +467,31 @@ impl Shared {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The agent has started. Whoever started the session sees it now.
-    fn begin(&self, mut terminal: Terminal) {
+    /// A program has started, on a terminal of this size. If it is the first one, whoever started the session sees it now.
+    fn begin(&self, started_with: WinSize, input: Arc<Input>, resize: Resize) {
         let mut inner = self.lock();
         inner.phase = Phase::Running;
-        // It can have changed since the agent was started.
+        // The size can have changed since then.
+        if let Some(terminal) = &mut inner.terminal {
+            terminal.input = input;
+            terminal.resize = resize;
+            terminal.in_use = true;
+            let changed = terminal.screen.size() != started_with;
+            drop(inner);
+            if changed {
+                self.tell_size(false);
+            }
+            return;
+        }
         let size = inner.size;
-        let changed = terminal.screen.size() != size;
-        terminal.screen.resize(size);
+        let changed = size != started_with;
+        let mut terminal = Terminal {
+            screen: Screen::new(size),
+            attached: None,
+            input,
+            resize,
+            in_use: true,
+        };
         if let Some(outbox) = inner.first.take() {
             terminal.show_on(outbox, &inner.session.name);
         }
@@ -456,6 +520,18 @@ impl Shared {
             resize(WinSize { rows, ..size });
         }
         resize(size);
+    }
+
+    /// A program has ended, and another one comes: see [`Screen::settle`].
+    fn settle(&self) {
+        let mut inner = self.lock();
+        let Some(terminal) = &mut inner.terminal else { return };
+        terminal.in_use = false;
+        let mut out = Vec::new();
+        terminal.screen.settle(&mut out);
+        if let Some(outbox) = &terminal.attached {
+            outbox.push_data(&out);
+        }
     }
 
     /// The agent has ended. Returns what the user has to know now.
@@ -760,8 +836,15 @@ impl Shared {
     fn type_in(&self, outbox: &Arc<Outbox>, bytes: &[u8]) {
         loop {
             let input = match &self.lock().terminal {
-                Some(terminal) if terminal.is_on(outbox) => Arc::clone(&terminal.input),
+                Some(terminal) if terminal.is_on(outbox) => terminal.in_use.then(|| Arc::clone(&terminal.input)),
                 _ => return,
+            };
+            let Some(input) = input else {
+                // No program would get the signal that the terminal makes of this key.
+                if bytes.contains(&CTRL_C) {
+                    self.terminate();
+                }
+                return;
             };
             if input.push(bytes) {
                 return;

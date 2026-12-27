@@ -160,6 +160,14 @@ fn describe(time: &Time, entry: &Entry) -> String {
             }
             text
         }
+        Entry::Setup { step, exit } => {
+            let how = match exit {
+                Some(0) => "done".to_owned(),
+                Some(code) => format!("exit code {code}"),
+                None => "broke off".to_owned(),
+            };
+            columns("setup", &printable(step), &how)
+        }
         Entry::End {
             exit, branch, failed, ..
         } => {
@@ -326,7 +334,7 @@ mod tests {
         cut_off: false,
     };
 
-    const LINES: [&str; 23] = [
+    const LINES: [&str; 24] = [
         r#""event":"session","name":"4be1c0","image":"sha256:3f0c1d9a77b2ff","base":"0e5cbc8aaaaa","mode":"deny","presets":["anthropic","npm"],"rules":1,"agent":"claude","repository":"/home/jane/app""#,
         r#""event":"dns","name":"registry.npmjs.org","type":"A","answer":"proxy""#,
         r#""event":"request","id":1,"method":"GET","scheme":"https","host":"registry.npmjs.org","path":"/left pad","decision":"allow","reason":"npm""#,
@@ -349,6 +357,7 @@ mod tests {
         r#""event":"teleport","to":"the moon""#,
         r#""event":"firewall","denied":3,"spoofed":1"#,
         r#""event":"response","id":5,"status":null,"sent":2000,"received":0,"error":"a.example resolves to 10.0.0.1","denied":true"#,
+        r#""event":"setup","step":"scripts/setup.sh","exit":3"#,
         r#""event":"end","exit":0,"branch":"moat/4be1c0","commit":"00""#,
     ];
 
@@ -377,12 +386,21 @@ session 4be1c0, 2026-12-26 20:00:03 UTC, claude in /home/jane/app, from commit 0
 20:19:03  ?       {\"time\":\"2026-12-26T20:19:03.456Z\",\"event\":\"teleport\",\"to\":\"the\\u0020moon\"}
 20:20:03  packet  in the whole session 3 denied, 1 with a forged source address
 20:21:03  deny    #5 no response, 2.0 KiB sent, 0 B received, a.example resolves to 10.0.0.1
-ended 20:22:03 with exit code 0, branch moat/4be1c0
+20:22:03  setup   scripts/setup.sh                                    exit code 3
+ended 20:23:03 with exit code 0, branch moat/4be1c0
 ";
         assert_eq!(shown(false, &LINES, &OVER), want);
 
         let stopped = |line: &&str| {
-            let allowed = ["  allow ", "         #", "proxy", "empty", " ask ", " answer "];
+            let allowed = [
+                "  allow ",
+                "         #",
+                "proxy",
+                "empty",
+                " ask ",
+                " answer ",
+                " setup ",
+            ];
             !allowed.iter().any(|part| line.contains(part))
         };
         let want: Vec<_> = want.lines().filter(stopped).collect();
@@ -465,7 +483,7 @@ broken
             let text = shown(false, &[&changed], &RUNS);
             assert!(!text.contains("cannot be read"), "{changed}: {text}");
             // Without a first line that has the date, there is one for it. The last one is about the session.
-            let lines = if line == LINES[0] || line == LINES[22] { 2 } else { 3 };
+            let lines = if line == LINES[0] || line == LINES[23] { 2 } else { 3 };
             assert!(text.lines().count() <= lines, "{text}");
             let bad = |c: char| c != '\n' && (c.is_control() || ('\u{2028}'..='\u{2069}').contains(&c));
             assert!(!text.contains(bad), "{text:?}");

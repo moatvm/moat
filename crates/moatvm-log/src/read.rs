@@ -28,6 +28,10 @@ pub enum Entry {
         agent: Option<String>,
         repository: Option<String>,
     },
+    Setup {
+        step: String,
+        exit: Option<u8>,
+    },
     End {
         exit: Option<u8>,
         branch: Option<String>,
@@ -104,7 +108,11 @@ impl Entry {
             Self::Dns { answer, .. } => matches!(answer, DnsAnswer::Denied | DnsAnswer::Refused),
             Self::Request { decision, .. } => *decision == Decision::Deny,
             Self::Response { denied, .. } => *denied,
-            Self::Session { .. } | Self::End { .. } | Self::Question { .. } | Self::Answer { .. } => false,
+            Self::Session { .. }
+            | Self::Setup { .. }
+            | Self::End { .. }
+            | Self::Question { .. }
+            | Self::Answer { .. } => false,
         }
     }
 }
@@ -327,6 +335,10 @@ mod tests {
                 port: Some(22),
             },
             Event::Firewall { denied: 3, spoofed: 1 },
+            Event::Setup {
+                step: "scripts/\u{e4}.sh",
+                exit: Some(3),
+            },
             Event::End {
                 exit: Some(0),
                 branch: Some("moat/4be1c0"),
@@ -346,9 +358,10 @@ mod tests {
             Event::Answer { .. } => 8,
             Event::Packet { .. } => 9,
             Event::Firewall { .. } => 10,
-            Event::End { .. } => 11,
+            Event::Setup { .. } => 11,
+            Event::End { .. } => 12,
         };
-        assert!(events.iter().map(kind).eq(0..12), "one of each kind");
+        assert!(events.iter().map(kind).eq(0..13), "one of each kind");
         events
     }
 

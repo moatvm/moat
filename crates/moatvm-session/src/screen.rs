@@ -175,6 +175,18 @@ impl Screen {
         self.feed(&out[start..]) && followed
     }
 
+    /// One program has ended, and another one gets the terminal: undoes what the first one has switched on, and goes to
+    /// a line of its own. What is on the screen stays. Appends to `out` what a terminal has to get for that.
+    pub fn settle(&mut self, out: &mut Vec<u8>) {
+        let start = out.len();
+        self.filter.reset(out);
+        self.feed(&out[start..]);
+        if !self.is_at_line_start() {
+            self.feed(b"\r\n");
+            out.extend_from_slice(b"\r\n");
+        }
+    }
+
     /// Gives the emulator what the filter has written: whole characters and sequences.
     fn feed(&mut self, output: &[u8]) -> bool {
         let text = String::from_utf8_lossy(output);

@@ -68,7 +68,7 @@ connection in the session process, and an answer to whose size counts. It can co
 | | In the browser |
 |---|---|
 | The list of running sessions with state, CPU, memory and the number of open questions (`moat ls`) | yes |
-| See the agent and type (`moat attach`) | yes |
+| See the agent, and the [setup](setup.md) before it, and type (`moat attach`) | yes |
 | Answer a question: `y`, `o`, `n`, `x` | yes |
 | Answer with `p`, which writes a rule into `moat.toml` | no: `moat-web` refuses it. What changes a file on the host stays in the terminal |
 | End a session (`moat stop`), after a second click | yes |

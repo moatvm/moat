@@ -31,7 +31,9 @@ Private registries are not supported yet: that needs credentials, and those need
 3. **Flatten** the layers in memory, headers only: later layers replace earlier ones, `.wh.` entries delete, and
    directories are looked up through the symlinks *inside the image*, never on the host.
 4. **Add** the init process as `/sbin/moat-init`, the working directory, and the mount points `/dev`, `/proc`, `/sys`,
-   `/run` and `/tmp`.
+   `/run` and `/tmp`. In the same tree the store looks which of the programs that the caller has named are in the
+   image's `PATH`, by the rules of `moat-init`. [`moat run`](setup.md#installing-the-agent) has to know before the VM
+   starts whether the image has the agent.
 5. **Pack** the result as one archive in which every path appears once, with the contents from the layers.
 6. **`mke2fs -d -`** reads that archive from a pipe while it is written, and makes the file system in a sparse file.
 7. **Publish** it with a rename, after everything has reached the disk, so the cache never holds half an image, also
@@ -67,8 +69,8 @@ contain.
 Of the extended attributes only file capabilities are kept, because mke2fs takes no others from an archive.
 `/lost+found` has to be a directory if the image has it.
 
-The cache key covers the image digest, the init binary and a format version. A new init gives new
-file systems. The old ones go when nobody has used them for a while, or with `moat images prune`:
+The cache key covers the image digest, the init binary, the programs that were looked for and a format version. A new
+init gives new file systems. The old ones go when nobody has used them for a while, or with `moat images prune`:
 [housekeeping.md](housekeeping.md). An `Image` keeps its file system from being removed as long as it exists.
 
 ## Use and size

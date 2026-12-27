@@ -22,6 +22,7 @@ pub mod remote;
 mod screen;
 mod server;
 mod session;
+pub mod setup;
 mod signals;
 mod state;
 mod terminal;

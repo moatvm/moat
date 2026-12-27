@@ -277,7 +277,8 @@ mod tests {
         // None of these is the log of a session.
         let others = [
             "00000b.bundle",
-            "00000B.jsonl",
+            // On most Macs this would be the same file as one in small letters.
+            "0000AB.jsonl",
             "00000.jsonl",
             "0000000.jsonl",
             "00000g.jsonl",
