@@ -22,7 +22,7 @@ moat ls              # the running sessions, with what each takes of the CPUs an
 
 ```
 IMAGE                                   DIGEST        SIZE     LAST USED
-oci:/usr/local/lib/moat/images/claude   3f0c1d9a77b2  1.4 GiB  in use
+ghcr.io/moatvm/base@sha256:3f0c…        3f0c1d9a77b2  650 MiB  in use
 oci:/home/jane/app/my-image             b81e60c2f4d5  1.9 GiB  2h10m ago
 oci:/home/jane/app/my-image             07aa9be13c68  1.9 GiB  3d ago
 docker.io/library/node:24               c2d4417e0f9b  1.1 GiB  12d ago

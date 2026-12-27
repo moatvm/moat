@@ -94,6 +94,10 @@ What Moat does not protect against:
 - **The agent gets the history, not only the files.** Everything `HEAD` can reach is in the VM, so also a password that
   was committed and removed again. So are the user's name and email from Git and the time zone
   ([run.md](run.md#workspace)).
+- **GitHub's registry learns that somebody uses Moat.** `moat` itself opens a connection that no agent has asked for
+  only when it has to get an image: from `ghcr.io` and the host this sends downloads to, or from the registry that
+  `--image` names. What comes back has to have the digest that is part of the program
+  ([rootfs.md](rootfs.md#from-image-to-file-system)).
 - **Packages the agent installs can be malicious**, and so can the agent itself when Moat installs it in the VM. They
   run only there, under the same rules as the agent, which is hostile in this model anyway. A package cache with a
   minimum age for new versions is a later extension (phase 4).

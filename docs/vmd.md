@@ -120,7 +120,7 @@ sudo usermod -aG moat "$USER"   # then sign in again
 | Path | What |
 |---|---|
 | `$PREFIX/bin/moat` | the program |
-| `$PREFIX/lib/moat/` | `moat-vmd`, Firecracker, the jailer, the kernel, `mke2fs`, `moat-init`, the image |
+| `$PREFIX/lib/moat/` | `moat-vmd`, Firecracker, the jailer, the kernel, `mke2fs`, `moat-init` |
 | `/etc/systemd/system/moat-vmd.socket`, `moat-vmd@.service` | the units |
 | `/etc/tmpfiles.d/moat-vmd.conf` | makes `/run/netns`, which `ip` otherwise makes only when it needs it |
 | `/var/lib/moat-vmd/` | the jails of running VMs and the [copies of images](vm.md#disks), only for root |

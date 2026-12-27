@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
-# Builds one of the images in images/Dockerfile as an OCI layout, a directory that `moat run --image DIR` takes. It is
-# also left in the engine as localhost/moat-NAME, for images that are based on it. Needs docker (with buildx) or podman.
+# Builds the image in images/Dockerfile for the processor of this machine as an OCI layout, a directory that `moat run
+# --image DIR` takes. That is for the tests and for trying a change of the image: `moat run` uses the one that was
+# published (docs/release.md). Needs docker (with buildx) or podman.
 #
-#   deploy/build-image.sh NAME OUT_DIR
+#   deploy/build-image.sh OUT_DIR
 #
-# The image is for the processor of this machine. DOCKER=podman picks the engine. OUT_DIR is replaced if it is an OCI
-# layout already.
+# DOCKER=podman picks the engine. OUT_DIR is replaced if it is an OCI layout already.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-name=$1
-out=$2
+out=$1
 docker=${DOCKER:-$(command -v docker >/dev/null && echo docker || echo podman)}
 
 if [ -e "$out" ] && [ ! -f "$out/oci-layout" ]; then
@@ -25,16 +24,14 @@ case $(uname -m) in
   aarch64 | arm64) platform=linux/arm64 ;;
   *) platform=linux/amd64 ;;
 esac
-build=(--platform "$platform" --target "$name" -t "localhost/moat-$name" "$root/images")
 case $(basename "$docker") in
   podman*)
-    "$docker" build "${build[@]}"
-    "$docker" save --format oci-dir -o "$work/layout" "localhost/moat-$name"
+    "$docker" build --platform "$platform" -t localhost/moat-base "$root/images"
+    "$docker" save --format oci-dir -o "$work/layout" localhost/moat-base
     ;;
   *)
-    # The second one finds everything in the cache of the first.
-    "$docker" buildx build --provenance=false --output "type=oci,tar=false,dest=$work/layout" "${build[@]}"
-    "$docker" buildx build --provenance=false --load "${build[@]}"
+    "$docker" buildx build --platform "$platform" --provenance=false --output "type=oci,tar=false,dest=$work/layout" \
+      "$root/images"
     ;;
 esac
 rm -rf "$out"

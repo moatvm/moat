@@ -33,7 +33,7 @@ if [ -n "$push" ]; then
 fi
 
 # Without the attestations of buildx, which would only make the digest another one each time.
-"$docker" buildx build --provenance=false --sbom=false --load --platform linux/amd64,linux/arm64 --target base \
+"$docker" buildx build --provenance=false --sbom=false --load --platform linux/amd64,linux/arm64 \
   --build-arg "PACKAGES_OF=$tag" -t "$image" "$root/images"
 if [ -n "$push" ]; then
   "$docker" push "$image"

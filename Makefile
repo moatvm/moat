@@ -21,6 +21,8 @@ INIT_TARGET ?= $(patsubst arm64,aarch64,$(shell uname -m))-unknown-linux-musl
 # Where dist puts the program and everything it needs. `moat` looks for lib/moat next to the directory it is in.
 DIST ?= target/dist
 RELEASE_FILES ?= target/release-files
+# Where image leaves the image base, from which the tests make theirs.
+TEST_IMAGE ?= target/test-image
 # Where `sudo make install` puts it. All directories up to / have to be root's.
 PREFIX ?= /usr/local
 # Where the commits that signoff checks begin.
@@ -30,7 +32,7 @@ FIRECRACKER ?= $(shell command -v firecracker)
 BUSYBOX ?= $(shell command -v busybox)
 
 .DEFAULT_GOAL := help
-.PHONY: help bootstrap build build-init images mke2fs parts dist release release-sign release-crates install uninstall installed test test-root test-vm \
+.PHONY: help bootstrap build build-init image mke2fs dist release release-sign release-crates install uninstall installed test test-root test-vm \
 	test-init-vm test-vmd test-session test-red-team test-sleep lint lint-versions lint-fmt lint-clippy \
 	lint-docs lint-deps advisories fmt check signoff clean
 
@@ -52,16 +54,13 @@ endif
 build-init: ## Build moat-init, the static binary that is PID 1 in the VM
 	$(CARGO) build --release --locked -p moatvm-init --target $(INIT_TARGET)
 
-images: ## Build the images for `moat run`: base, claude and codex (needs docker or podman)
-	deploy/build-images.sh "$(DIST)/lib/moat"
+image: ## Build the image base for the tests, or to try a change of it (needs docker or podman)
+	deploy/build-image.sh "$(TEST_IMAGE)"
 
 mke2fs: ## Build the pinned mke2fs, which makes the root file systems
 	deploy/build-mke2fs.sh "$(ARTIFACTS)"
 
-dist: parts images ## Build moat with all it needs for `moat run`, into target/dist
-	@echo "$(DIST)/bin/moat"
-
-parts: build-init mke2fs ## The same without the images: what is in a release
+dist: build-init mke2fs ## Build moat with all it needs for `moat run`, into target/dist
 	$(CARGO) build --release --locked -p moatvm
 	deploy/kernel/build.sh "$(ARTIFACTS)"
 	mkdir -p "$(DIST)/bin" "$(DIST)/lib/moat"
@@ -80,6 +79,7 @@ else
 	mkdir -p "$(DIST)/licenses/firecracker"
 	install -m 644 "$(ARTIFACTS)"/firecracker-licenses/* "$(DIST)/licenses/firecracker/"
 endif
+	@echo "$(DIST)/bin/moat"
 
 release: ## Build the bundle of a release for this system from the commit, into target/release-files (docs/release.md)
 	ARTIFACTS="$(ARTIFACTS)" deploy/release/build.sh "$(RELEASE_FILES)"
@@ -134,13 +134,14 @@ test-vmd: installed ## Attacks on the installed moat-vmd by a user without root,
 	$(CARGO) test -p moatvm-vmd --test attacks --locked -- --ignored --test-threads=1
 
 # The parts together, and the real services at the other end of the proxy. As you, except for what stops the service.
-test-session: installed ## Tests of whole sessions against npm, GitHub and Anthropic, on Linux with KVM and moat-vmd or on macOS
-	MOAT_AS_ROOT="$(AS_ROOT)" \
+test-session: installed image ## Tests of whole sessions against npm, GitHub and Anthropic, on Linux with KVM and moat-vmd or on macOS
+	MOAT_AS_ROOT="$(AS_ROOT)" MOAT_TEST_IMAGE="$(CURDIR)/$(TEST_IMAGE)" \
 	MOAT_LIB_DIR="$(CURDIR)/$(DIST)/lib/moat" MOAT_STATE_DIR="$(ARTIFACTS)/sessions" MOAT="$(CURDIR)/$(DIST)/bin/moat" \
 	$(CARGO) test -p moatvm --test session --locked -- --ignored --test-threads=1
 
 # No internet and no key: what the attacks could reach is in network namespaces of the tests.
-test-red-team: installed ## Attacks from inside of whole sessions, all of which have to fail, on Linux with KVM as root or on macOS
+test-red-team: installed image ## Attacks from inside of whole sessions, all of which have to fail, on Linux with KVM as root or on macOS
+	MOAT_TEST_IMAGE="$(CURDIR)/$(TEST_IMAGE)" \
 	MOAT_LIB_DIR="$(CURDIR)/$(DIST)/lib/moat" MOAT_STATE_DIR="$(ARTIFACTS)/sessions" MOAT="$(CURDIR)/$(DIST)/bin/moat" \
 	$(CARGO) test -p moatvm --test red_team --locked -- --ignored --test-threads=1
 

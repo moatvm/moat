@@ -1,20 +1,17 @@
 Moat runs coding agents in a microVM with egress and ingress you control: https://github.com/moatvm/moat
 
-Linux on x86_64, with systemd, KVM, nftables, iproute2, Git, and Docker or Podman to build the images:
+Linux on x86_64, with systemd, KVM, nftables, iproute2 and Git:
 
-    deploy/build-images.sh                      # as you: the images with the agents, some minutes
     sudo deploy/install.sh install . /usr/local
     sudo usermod -aG moat "$USER"               # then sign in again
 
-macOS 26 or newer on Apple silicon, with Git, and Docker or Podman. Nothing is installed, bin/moat needs lib/ next to
-bin/:
-
-    deploy/build-images.sh
-    bin/moat run claude
+macOS 26 or newer on Apple silicon, with Git. Nothing is installed: add bin/ to your PATH, and keep lib/ next to it.
 
 Then, in a Git repository:
 
     moat run claude --policy npm,github-read
+
+The first time this downloads the image ghcr.io/moatvm/base. Claude Code itself is installed in the VM, from npm.
 
 How to check that this is what we have released, and how to remove it again:
 https://github.com/moatvm/moat/blob/main/docs/release.md
