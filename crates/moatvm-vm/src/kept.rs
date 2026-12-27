@@ -2,7 +2,8 @@
 //! (`docs/sign-ins.md`). A VM writes to them, so what is in them is an attacker's. Nothing on this machine reads it.
 //!
 //! A disk is a file in the directory of its user, and its name is a number that the caller has made up. At most one VM
-//! has it at a time.
+//! has it at a time: whoever holds the lock on the file next to it. The lock is not on the disk itself, because
+//! Virtualization.framework refuses a disk that somebody else has locked.
 
 use std::fs::{self, DirBuilder, File, TryLockError};
 use std::io;
@@ -16,7 +17,8 @@ pub const KEPT_SIZE: u64 = 1 << 20;
 const MAX: usize = 64;
 /// Those that no VM had for so long are removed. The sign-ins in them last about as long.
 const MAX_AGE: Duration = Duration::from_secs(30 * 86_400);
-/// Whoever holds the lock on this file may change which disks there are. Nobody holds it for long.
+/// Whoever holds the lock on this file may change which disks there are. Nobody holds it for long. The lock on a disk is
+/// on a file with this extension.
 const LOCK: &str = "lock";
 
 /// A disk for one VM. No other one gets it as long as this exists.
@@ -37,18 +39,18 @@ impl Kept {
 pub fn take(dir: &Path, number: u64) -> io::Result<Option<Kept>> {
     let _changing = lock(dir)?;
     let path = dir.join(name(number));
+    let Some(lock) = lock_of(&path)? else {
+        return Ok(None);
+    };
     let mut options = File::options();
-    options.read(true).write(true);
+    options.write(true);
     match options.open(&path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => make_room(dir)?,
         Err(e) => return Err(e),
         Ok(file) => {
-            if !free(&file)? {
-                return Ok(None);
-            }
             if file.metadata()?.len() == KEPT_SIZE {
                 file.set_modified(SystemTime::now())?;
-                return Ok(Some(Kept { path, _lock: file }));
+                return Ok(Some(Kept { path, _lock: lock }));
             }
             // Somebody has broken out of a VM and made it larger. That is no disk of ours any more.
             fs::remove_file(&path)?;
@@ -56,10 +58,7 @@ pub fn take(dir: &Path, number: u64) -> io::Result<Option<Kept>> {
     }
     let file = options.create_new(true).mode(0o600).open(&path)?;
     file.set_len(KEPT_SIZE)?;
-    if !free(&file)? {
-        return Ok(None);
-    }
-    Ok(Some(Kept { path, _lock: file }))
+    Ok(Some(Kept { path, _lock: lock }))
 }
 
 /// Removes all disks in `dir`, and returns how many there were. A VM that runs goes on with its own, but that is gone with
@@ -71,7 +70,7 @@ pub fn forget(dir: &Path) -> io::Result<u64> {
     let _changing = lock(dir)?;
     let mut removed = 0;
     for (_, path) in disks(dir)? {
-        fs::remove_file(path)?;
+        remove(&path)?;
         removed += 1;
     }
     Ok(removed)
@@ -84,8 +83,10 @@ pub fn remove_old(dir: &Path) -> io::Result<()> {
     }
     let _changing = lock(dir)?;
     for (used, path) in disks(dir)? {
-        if SystemTime::now().duration_since(used).unwrap_or_default() > MAX_AGE && free(&File::open(&path)?)? {
-            fs::remove_file(path)?;
+        if SystemTime::now().duration_since(used).unwrap_or_default() > MAX_AGE
+            && let Some(_lock) = lock_of(&path)?
+        {
+            remove(&path)?;
         }
     }
     Ok(())
@@ -97,20 +98,33 @@ fn name(number: u64) -> String {
 
 fn lock(dir: &Path) -> io::Result<File> {
     DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    let mut options = File::options();
     // Never removed: a lock on a file that is gone would lock nothing.
-    let options = options.write(true).create(true).truncate(false).mode(0o600);
-    let lock = options.open(dir.join(LOCK))?;
+    let lock = lock_file(&dir.join(LOCK))?;
     lock.lock()?;
     Ok(lock)
 }
 
-/// Whether no VM has the disk. Then it belongs to whoever has `file`, until that is closed.
-fn free(file: &File) -> io::Result<bool> {
+fn lock_file(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.write(true).create(true).truncate(false).mode(0o600).open(path)
+}
+
+/// The lock on a disk, until it is dropped. Nothing if a VM has the disk.
+fn lock_of(disk: &Path) -> io::Result<Option<File>> {
+    let file = lock_file(&disk.with_extension(LOCK))?;
     match file.try_lock() {
-        Ok(()) => Ok(true),
-        Err(TryLockError::WouldBlock) => Ok(false),
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// Removes a disk and its lock. If a VM still has both, the next one with the same number gets others.
+fn remove(disk: &Path) -> io::Result<()> {
+    fs::remove_file(disk)?;
+    match fs::remove_file(disk.with_extension(LOCK)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
 }
 
@@ -118,7 +132,7 @@ fn free(file: &File) -> io::Result<bool> {
 fn make_room(dir: &Path) -> io::Result<()> {
     let disks = disks(dir)?;
     for (_, path) in disks.iter().take((disks.len() + 1).saturating_sub(MAX)) {
-        fs::remove_file(path)?;
+        remove(path)?;
     }
     Ok(())
 }
@@ -128,8 +142,9 @@ fn disks(dir: &Path) -> io::Result<Vec<(SystemTime, PathBuf)>> {
     let mut disks = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        if entry.file_name() != LOCK {
-            disks.push((entry.metadata()?.modified()?, entry.path()));
+        let path = entry.path();
+        if entry.file_name() != LOCK && path.extension().is_none() {
+            disks.push((entry.metadata()?.modified()?, path));
         }
     }
     disks.sort();
@@ -233,10 +248,12 @@ mod tests {
         dir.age(2, 29);
         dir.age(3, 31);
         // A VM that runs for so long still has its own.
-        let runs = File::open(dir.0.join(name(3))).expect("open");
-        runs.try_lock().expect("lock");
+        let runs = lock_of(&dir.0.join(name(3))).expect("lock");
+        assert!(runs.is_some());
         remove_old(&dir.0).expect("remove");
         assert_eq!([1, 2, 3].map(|number| dir.has(number)), [false, true, true]);
+        // The lock of the directory, and two disks with theirs.
+        assert_eq!(fs::read_dir(&dir.0).expect("read").count(), 5);
     }
 
     #[test]
