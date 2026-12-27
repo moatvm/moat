@@ -276,7 +276,8 @@ impl Session {
             ));
             progress(Progress::Step("waiting for you"));
         };
-        let ask = server.has_terminal().then_some(&ask as &dyn Fn());
+        // Not if a script has started it: nobody would answer, and it would wait for ever.
+        let ask = server.is_watched().then_some(&ask as &dyn Fn());
         // Before the VM: without the key it needs no disk, and what is there stays as it is.
         let sign_in = sign_in.and_then(|sign_in| match Keeper::new(&sign_in, &machine.state, ask) {
             Ok(keeper) => Some((sign_in, keeper)),

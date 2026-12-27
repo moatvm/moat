@@ -1,7 +1,7 @@
 //! `moat run`: reads the policy and the credentials, and starts a session with them.
 
 use std::fs::File;
-use std::io::{self, IsTerminal, Read};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -73,6 +73,8 @@ pub struct RunArgs {
     pub agent_version: Option<String>,
     /// What the user calls the session.
     pub name: Option<Label>,
+    /// Only start it, and return when it runs.
+    pub detach: bool,
     /// For the program.
     pub args: Vec<String>,
 }
@@ -116,8 +118,8 @@ impl Values {
     }
 }
 
-/// Runs a session and returns the exit code of the program.
-pub fn run(args: RunArgs) -> Result<u8, Error> {
+/// Runs a session and returns the exit code of the program. If it is only started, its name goes to `out`.
+pub fn run(args: RunArgs, out: &mut dyn Write) -> Result<u8, Error> {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return Err(Error::Invalid("microVMs run only on Linux and macOS".to_owned()));
     }
@@ -134,7 +136,8 @@ pub fn run(args: RunArgs) -> Result<u8, Error> {
     let wanted = with_a_subscription(&args, policy.as_deref())?;
     let sign_in = wanted.map(|provider| sign_ins::kept(&repository, provider, &state));
     let sign_in = sign_in.transpose()?.flatten();
-    if moatvm_session::interactive() {
+    let detach = args.detach;
+    if moatvm_session::interactive() || detach {
         // The session gets a process of its own, so that it can go on without this terminal.
         let key = key()?;
         let program = std::env::current_exe().map_err(|e| Error::Invalid(format!("find this program: {e}")))?;
@@ -152,7 +155,17 @@ pub fn run(args: RunArgs) -> Result<u8, Error> {
             policy,
             sign_in,
         };
-        return client::start(command, key, request).map(Viewed::code);
+        if !detach {
+            return client::start(command, key, request).map(Viewed::code);
+        }
+        let (viewed, name) = client::start_detached(command, request)?;
+        if let Some(name) = name {
+            writeln!(out, "{name}").map_err(|source| Error::Io {
+                what: format!("write which session runs, which is {name}"),
+                source,
+            })?;
+        }
+        return Ok(viewed.code());
     }
     let server = Arc::new(Server::foreground());
     let request = Request {

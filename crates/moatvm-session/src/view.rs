@@ -48,6 +48,15 @@ impl Viewed {
     }
 }
 
+/// Whether the user sees the agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shown {
+    /// With this key for the menu.
+    Yes(Key),
+    /// They leave as soon as it runs.
+    Detached,
+}
+
 struct View {
     outbox: Arc<Outbox>,
     display: Mutex<Display>,
@@ -56,6 +65,7 @@ struct View {
     /// The agent does not have the terminal any more.
     done: AtomicBool,
     key: Key,
+    detached: bool,
 }
 
 /// The answers so far: the session may not have taken note of the last one when it sends the next list.
@@ -107,8 +117,13 @@ struct Display {
     rung: u64,
 }
 
-/// Shows what comes from `stream` until the session is over or the user leaves.
-pub(crate) fn view(stream: UnixStream, key: Key, mut teller: Teller) -> Result<Viewed> {
+/// Shows what comes from `stream` until the session is over or the user leaves. Also returns the name of the session if
+/// the agent has run and goes on.
+pub(crate) fn view(stream: UnixStream, shown: Shown, mut teller: Teller) -> Result<(Viewed, Option<String>)> {
+    let (key, detached) = match shown {
+        Shown::Yes(key) => (key, false),
+        Shown::Detached => (Key::default(), true),
+    };
     let failed = |e| Error::io("show the session", e);
     let view = Arc::new(View {
         outbox: Outbox::start(stream, None).map_err(failed)?,
@@ -131,6 +146,7 @@ pub(crate) fn view(stream: UnixStream, key: Key, mut teller: Teller) -> Result<V
         left: Mutex::new(None),
         done: AtomicBool::new(false),
         key,
+        detached,
     });
     let _signals = Signals::start(&view)?;
     let mut input = None;
@@ -146,16 +162,21 @@ pub(crate) fn view(stream: UnixStream, key: Key, mut teller: Teller) -> Result<V
     };
     match (result, left) {
         (Ok(None), Some(left)) => {
-            if !name.is_empty() {
-                let handle = Names::new(&name, label.as_ref()).handle();
-                plain(&format!("the session goes on. Come back with: moat attach {handle}"));
+            if name.is_empty() {
+                return Ok((left, None));
             }
-            Ok(left)
+            let handle = Names::new(&name, label.as_ref()).handle();
+            plain(&if detached {
+                format!("the session runs. Show it with: moat attach {handle}")
+            } else {
+                format!("the session goes on. Come back with: moat attach {handle}")
+            });
+            Ok((left, Some(name)))
         }
         (Ok(None), None) => Err(Error::Session(
             "the connection to the session is gone. If it still runs, moat ls shows it".to_owned(),
         )),
-        (Ok(Some(viewed)), _) => Ok(viewed),
+        (Ok(Some(viewed)), _) => Ok((viewed, None)),
         (Err(e), _) => Err(e),
     }
 }
@@ -195,6 +216,11 @@ impl View {
                     let mut display = self.display();
                     display.session = session;
                     display.label = label;
+                    if self.detached {
+                        drop(display);
+                        self.close(Viewed::Left(None));
+                        return Ok(None);
+                    }
                     if input.is_none() {
                         display.raw = Some(RawMode::start()?);
                         let view = Arc::clone(self);

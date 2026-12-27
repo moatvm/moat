@@ -3,7 +3,7 @@
 
 use std::io::Read;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 
 use moatvm_log::Log;
 use moatvm_policy::{Mode, Policy};
@@ -32,6 +32,7 @@ const NEXT: &str = "\n%%\n";
 
 const RUN: &str = "server::tests::run_process";
 const ATTACH: &str = "server::tests::attach_process";
+const DETACHED: &str = "server::tests::detached_process";
 
 /// Moat's directory for one test, and what runs there.
 struct Setup {
@@ -164,6 +165,11 @@ fn session_process() {
     if script == "never ready" {
         thread::sleep(Duration::from_secs(60));
     }
+    if script == "fails" {
+        server.fail("no such image");
+        drop((signals, dir));
+        return server.end(125);
+    }
     server.measure(counters(&state), 4 << 30);
     let guest = Arc::new(guest());
     let (steps, script) = steps(&script, &state);
@@ -254,6 +260,15 @@ fn run_process() {
     let mut command = Command::new(std::env::current_exe().expect("this program"));
     command.args(["--exact", "--ignored", "--nocapture", "server::tests::session_process"]);
     println!("<{:?}>", client::start(command, Key::default(), script).expect("run"));
+}
+
+#[test]
+#[ignore = "not a test, but a process for one"]
+fn detached_process() {
+    let Some(script) = from_env(SCRIPT) else { return };
+    let mut command = Command::new(std::env::current_exe().expect("this program"));
+    command.args(["--exact", "--ignored", "--nocapture", "server::tests::session_process"]);
+    println!("<{:?}>", client::start_detached(command, script).expect("run"));
 }
 
 #[test]
@@ -389,6 +404,108 @@ fn a_session_outlives_the_command_that_started_it() {
     for (wanted, why) in [(None, "no session is running"), (Some("zz"), "there is no session zz")] {
         let err = client::find(&setup.state, wanted).expect_err("none").to_string();
         assert!(err.contains(why), "{err}");
+    }
+}
+
+/// The same as [`Setup::on`] without a terminal, as in a script.
+fn in_a_script(setup: &Setup, script: &str) -> Child {
+    Command::new(std::env::current_exe().expect("this program"))
+        .args(["--exact", "--ignored", "--nocapture", DETACHED])
+        .env(STATE, &setup.state)
+        .env(SCRIPT, script)
+        .env("TERM", "dumb")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start")
+}
+
+/// What it has written, and to which stream. This also ends only when nobody else has these streams any more.
+fn written(child: Child) -> (String, String) {
+    let output = child.wait_with_output().expect("wait");
+    let [out, err] = [output.stdout, output.stderr].map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    (out, err)
+}
+
+const SHOW_TERMINAL: &str = r#"echo "$TERM"; stty size; echo up; read -r word; exit 4"#;
+
+#[test]
+fn a_session_starts_without_anybody_who_looks() {
+    let setup = Setup::new("script");
+    let (out, err) = written(in_a_script(&setup, SHOW_TERMINAL));
+    let session = setup.session();
+    assert!(
+        out.contains(&format!("<(Left(None), Some({:?}))>", session.name)),
+        "{out}"
+    );
+    assert!(
+        !out.contains("up") && !out.contains("starting") && !out.contains('\x1b'),
+        "{out:?}"
+    );
+    assert!(err.contains("moat: starting the VM\n"), "{err}");
+    let hint = format!("Show it with: moat attach {}\n", session.name);
+    assert!(err.contains(&hint) && !err.contains("up\n"), "{err}");
+    assert_eq!(session.info().expect("info").state, State::Detached, "from the start");
+
+    let mut pty = Pty::new(30, 100);
+    let mut attach = setup.on(&pty, ATTACH, "");
+    pty.wait_for("up");
+    assert!(
+        pty.seen.contains("xterm-256color") && pty.seen.contains("24 80"),
+        "{:?}",
+        pty.seen
+    );
+    pty.type_in(b"\r");
+    pty.wait_for("1 commit on the branch");
+    pty.wait_for("<Ended(4)>");
+    assert!(attach.wait().expect("wait").success());
+}
+
+#[test]
+fn a_detached_session_takes_the_size_of_the_terminal_and_leaves_it_alone() {
+    let setup = Setup::new("detached");
+    let mut first = Pty::new(33, 111);
+    let mut run = setup.on(&first, DETACHED, SHOW_TERMINAL);
+    first.wait_for("<(Left(None), Some(");
+    assert!(run.wait().expect("wait").success());
+    assert!(first.canonical() && !first.seen.contains("33 111"), "{:?}", first.seen);
+    setup.wait_for_state(State::Detached);
+    let mut second = Pty::new(24, 80);
+    let mut attach = setup.on(&second, ATTACH, "");
+    second.wait_for("33 111");
+    second.type_in(b"\r");
+    second.wait_for("<Ended(4)>");
+    assert!(attach.wait().expect("wait").success());
+}
+
+#[test]
+fn a_detached_start_that_fails_leaves_nothing() {
+    let setup = Setup::new("detached-fails");
+    let (out, err) = written(in_a_script(&setup, "fails"));
+    assert!(out.contains("<(Ended(125), None)>"), "{out}");
+    assert!(
+        err.contains("moat: no such image") && !err.contains("moat attach"),
+        "{err}"
+    );
+    setup.wait_for_end();
+}
+
+/// Ctrl-C, or a script that is ended.
+#[test]
+fn a_detached_start_can_be_given_up() {
+    for (test, signal, want) in [
+        ("int", Signal::INT, "<(Left(Some(2)), None)>"),
+        ("kill", Signal::KILL, ""),
+    ] {
+        let setup = Setup::new(&format!("detached-{test}"));
+        let child = in_a_script(&setup, "never ready");
+        setup.wait_for("it starts", || !client::sessions(&setup.state).is_empty());
+        assert_eq!(setup.session().info().expect("info").state, State::Starting);
+        kill_process(rustix::process::Pid::from_child(&child), signal).expect("signal");
+        let (out, err) = written(child);
+        assert!(out.contains(want) && !err.contains("moat attach"), "{out} {err}");
+        setup.wait_for_end();
     }
 }
 

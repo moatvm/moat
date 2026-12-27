@@ -27,7 +27,7 @@ use crate::signals::Signals;
 use crate::tell::Teller;
 use crate::terminal::Streams;
 use crate::user::{self, User};
-use crate::view::{self, Viewed};
+use crate::view::{self, Shown, Viewed};
 use crate::wire::{self, Event, Info, Op, Open, Start, State, VERSION};
 use crate::workspace::{self, Imported, Repository};
 use crate::{Error, Result, logs, state, terminal};
@@ -45,7 +45,24 @@ rm -rf "$1" && exec mkdir "$1""#;
 
 /// Starts a session process with `command`, tells it what to do and shows it until the session is over or the user
 /// leaves. The process takes all this with [`crate::Server::background`].
-pub fn start<T: Serialize + DeserializeOwned>(mut command: Command, key: Key, request: T) -> Result<Viewed> {
+pub fn start<T: Serialize + DeserializeOwned>(command: Command, key: Key, request: T) -> Result<Viewed> {
+    launch(command, Shown::Yes(key), request).map(|(viewed, _)| viewed)
+}
+
+/// The same, but only until the agent runs, or the setup before it. Then it returns the name of the session, which goes
+/// on. There is none if the session has failed before that, or if the user has given up.
+pub fn start_detached<T: Serialize + DeserializeOwned>(
+    command: Command,
+    request: T,
+) -> Result<(Viewed, Option<String>)> {
+    launch(command, Shown::Detached, request)
+}
+
+fn launch<T: Serialize + DeserializeOwned>(
+    mut command: Command,
+    shown: Shown,
+    request: T,
+) -> Result<(Viewed, Option<String>)> {
     let failed = |e| Error::io("start the session process", e);
     let (ours, theirs) = UnixStream::pair().map_err(failed)?;
     // What it cannot tell over the connection still goes to the terminal.
@@ -53,17 +70,20 @@ pub fn start<T: Serialize + DeserializeOwned>(mut command: Command, key: Key, re
     let mut child = command.spawn().map_err(failed)?;
     // It still has the other end of the connection.
     drop(command);
+    let (size, terminal) = terminal::for_agent();
     let start = Start {
-        size: terminal::size(),
-        terminal: terminal::environment(),
+        size,
+        terminal,
+        detached: shown == Shown::Detached,
+        watched: terminal::interactive(),
         request,
     };
     frame::send(&ours, &start).map_err(|e| failed(io::Error::other(e.to_string())))?;
-    let viewed = view::view(ours, key, Teller::starting())?;
+    let (viewed, name) = view::view(ours, shown, Teller::starting())?;
     if matches!(viewed, Viewed::Ended(_)) {
         let _ = child.wait();
     }
-    Ok(viewed)
+    Ok((viewed, name))
 }
 
 /// A session of the user.
@@ -320,7 +340,7 @@ impl Running {
         let stream = self.open(op)?;
         // From now on the session speaks when it has something to say.
         stream.set_read_timeout(None).map_err(|e| self.error(e))?;
-        view::view(stream, key, Teller::later())
+        view::view(stream, Shown::Yes(key), Teller::later()).map(|(viewed, _)| viewed)
     }
 
     /// Runs a program in the VM as the agent runs there, on the terminal and the streams of this process. Without one

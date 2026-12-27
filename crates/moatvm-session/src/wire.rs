@@ -91,7 +91,7 @@ pub(crate) enum Event {
     Failed {
         text: String,
     },
-    /// The agent has the terminal from now on.
+    /// The agent has the terminal from now on. With [`Start::detached`] it has only that of the session.
     Started {
         session: String,
         label: Option<Label>,
@@ -208,6 +208,10 @@ pub(crate) struct Start<T> {
     pub size: WinSize,
     /// `TERM` and `COLORTERM`.
     pub terminal: Vec<(String, String)>,
+    /// Nobody looks at the agent when it starts: the command only waits for that.
+    pub detached: bool,
+    /// Whether there is a person at a terminal while the session starts.
+    pub watched: bool,
     pub request: T,
 }
 
