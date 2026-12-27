@@ -46,7 +46,7 @@ pub(crate) fn environment() -> Vec<(String, String)> {
 }
 
 /// The terminal passes every key on as it is, until this is dropped.
-pub(crate) struct RawMode(Termios);
+pub struct RawMode(Termios);
 
 impl RawMode {
     pub fn start() -> Result<Self> {

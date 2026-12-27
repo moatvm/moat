@@ -16,7 +16,7 @@ use moatvm_vmd::client as system;
 
 #[cfg(target_os = "macos")]
 use crate::{Error, sign_ins};
-use crate::{Machine, Result};
+use crate::{Machine, Progress, Result};
 
 #[cfg(target_os = "macos")]
 use moatvm_vm as system;
@@ -55,7 +55,7 @@ pub(crate) struct Source<'a>(&'a Machine);
 #[cfg(not(target_os = "macos"))]
 impl<'a> Source<'a> {
     /// Checks whether there can be VMs here. The error says what to do about it.
-    pub fn open(machine: &'a Machine, _progress: &dyn Fn(&str)) -> Result<Self> {
+    pub fn open(machine: &'a Machine, _progress: &dyn Fn(Progress<'_>)) -> Result<Self> {
         system::check(&machine.service)?;
         Ok(Self(machine))
     }
@@ -104,7 +104,7 @@ pub(crate) struct Source {
 #[cfg(target_os = "macos")]
 impl Source {
     /// Checks whether there can be VMs here, and removes the files of those whose session was killed.
-    pub fn open(machine: &Machine, progress: &dyn Fn(&str)) -> Result<Self> {
+    pub fn open(machine: &Machine, progress: &dyn Fn(Progress<'_>)) -> Result<Self> {
         let host = Host::open(HostConfig {
             dir: machine.state.join("vms"),
             network_process: machine.program.clone(),
@@ -112,11 +112,11 @@ impl Source {
             mke2fs: machine.parts.join("mke2fs"),
         })?;
         for problem in host.problems() {
-            progress(&format!("left by an earlier session: {problem}"));
+            progress(Progress::Note(&format!("left by an earlier session: {problem}")));
         }
         let kept = sign_ins::disks(&machine.state)?;
         if let Err(e) = kept::remove_old(&kept) {
-            progress(&format!("an old sign-in is still there: {e}"));
+            progress(Progress::Note(&format!("an old sign-in is still there: {e}")));
         }
         Ok(Self { host, kept })
     }

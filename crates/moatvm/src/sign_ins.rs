@@ -5,11 +5,27 @@ use std::path::Path;
 
 use moatvm_session::agent::Provider;
 use moatvm_session::sign_ins::{Forgotten, SignIn};
+use moatvm_session::tell;
 use moatvm_session::{Error, Repository, User, printable};
 
+use crate::ask::{Choice, ask, can_ask};
 use crate::cli::{EXIT_MOAT, EXIT_OK};
 use crate::sessions::say;
-use crate::{table, trust};
+use crate::table;
+
+const YES: usize = 0;
+const ANSWERS: [Choice; 2] = [
+    Choice {
+        key: 'y',
+        word: "yes",
+        text: "yes",
+    },
+    Choice {
+        key: 'n',
+        word: "no",
+        text: "no",
+    },
+];
 
 /// The sign-in that this session shall get and leave for the next one. The user is asked if they have not said yes for
 /// this repository yet, and if there is somebody to ask. Nothing in the repository can answer that.
@@ -17,15 +33,15 @@ pub fn kept(repository: &Repository, provider: Provider, state: &Path) -> Result
     if let Some(sign_in) = SignIn::of(repository, provider, state)? {
         return Ok(Some(sign_in));
     }
-    if !trust::can_ask() {
+    if !can_ask() {
         return Ok(None);
     }
-    say(&format!(
+    tell::note(&format!(
         "you sign in to {provider} inside the VM. Moat can keep that for the later sessions of this repository, on an \
          encrypted disk that it does not read. A hostile agent in one of them could use it too, or leave you signed in to an account of \
          somebody else. moat sign-ins forget removes it"
     ));
-    if trust::is_yes(&trust::ask("Keep the sign-in for this repository? y yes, Enter no")?) {
+    if ask("Keep the sign-in for this repository?", &ANSWERS)? == YES {
         return SignIn::keep(repository, provider, state).map(Some);
     }
     Ok(None)

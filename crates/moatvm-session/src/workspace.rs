@@ -193,7 +193,7 @@ impl Repository {
         &self.base
     }
 
-    pub(crate) fn root(&self) -> &Path {
+    pub fn root(&self) -> &Path {
         &self.root
     }
 

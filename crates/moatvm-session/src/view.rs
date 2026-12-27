@@ -1,6 +1,6 @@
 //! Shows a session on the user's terminal, until the session ends or the user goes away.
 
-use std::io::{self, Write};
+use std::io;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,6 +19,7 @@ use crate::filter::Filter;
 use crate::keys::{Key, Keys};
 use crate::menu;
 use crate::outbox::Outbox;
+use crate::tell::{Teller, plain};
 use crate::terminal::{self, INPUT_PAUSE, RawMode, Sink};
 use crate::wire::{self, Control, Event};
 use crate::{Error, Result};
@@ -101,7 +102,7 @@ struct Display {
 }
 
 /// Shows what comes from `stream` until the session is over or the user leaves.
-pub(crate) fn view(stream: UnixStream, key: Key) -> Result<Viewed> {
+pub(crate) fn view(stream: UnixStream, key: Key, mut teller: Teller) -> Result<Viewed> {
     let failed = |e| Error::io("show the session", e);
     let view = Arc::new(View {
         outbox: Outbox::start(stream, None).map_err(failed)?,
@@ -124,7 +125,9 @@ pub(crate) fn view(stream: UnixStream, key: Key) -> Result<Viewed> {
     });
     let _signals = Signals::start(&view)?;
     let mut input = None;
-    let result = view.show(&mut input);
+    let result = view.show(&mut input, &mut teller);
+    // What it says about a step that has not come to its end comes before everything else.
+    drop(teller);
     view.outbox.give_up();
     view.leave(&mut input, true);
     let left = *view.left.lock().unwrap_or_else(PoisonError::into_inner);
@@ -132,7 +135,7 @@ pub(crate) fn view(stream: UnixStream, key: Key) -> Result<Viewed> {
     match (result, left) {
         (Ok(None), Some(left)) => {
             if !name.is_empty() {
-                say(&format!("the session goes on. Come back with: moat attach {name}"));
+                plain(&format!("the session goes on. Come back with: moat attach {name}"));
             }
             Ok(left)
         }
@@ -144,21 +147,13 @@ pub(crate) fn view(stream: UnixStream, key: Key) -> Result<Viewed> {
     }
 }
 
-/// Everything Moat itself says goes to standard error.
-pub(crate) fn say(text: &str) {
-    for line in text.lines() {
-        // Not eprintln!, which panics when the terminal is gone.
-        let _ = writeln!(io::stderr(), "moat: {line}");
-    }
-}
-
 impl View {
     fn display(&self) -> MutexGuard<'_, Display> {
         self.display.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Returns `None` if the connection has ended before the session.
-    fn show(self: &Arc<Self>, input: &mut Option<JoinHandle<()>>) -> Result<Option<Viewed>> {
+    fn show(self: &Arc<Self>, input: &mut Option<JoinHandle<()>>, teller: &mut Teller) -> Result<Option<Viewed>> {
         loop {
             let Ok(Some(frame)) = frame::read(self.outbox.stream()) else {
                 return Ok(None);
@@ -178,8 +173,12 @@ impl View {
                 _ => {}
             }
             match frame::decode(&frame).map_err(failed)? {
-                Event::Say { text } => say(&text),
+                Event::Say { text } => teller.say(&text),
+                Event::Step { text } => teller.step(&text),
+                Event::StepDone => teller.done(),
+                Event::Failed { text } => teller.fail(&text),
                 Event::Started { session } => {
+                    teller.hand_over();
                     let mut display = self.display();
                     display.session = session;
                     if input.is_none() {
@@ -193,7 +192,7 @@ impl View {
                 Event::Ended => self.leave(input, false),
                 Event::Detached { why } => {
                     self.leave(input, true);
-                    say(&why);
+                    teller.say(&why);
                     return Ok(Some(Viewed::Left(None)));
                 }
                 Event::Error { message } => return Err(Error::Session(message)),
@@ -332,7 +331,11 @@ impl Display {
             self.since = Instant::now();
         }
         self.takes_yes = menu.takes_yes;
-        self.sink.write_plain(format!("\x1b[2J{}", menu.text).as_bytes());
+        let text = match std::env::var("NO_COLOR") {
+            Ok(set) if !set.is_empty() => menu::without_colors(&menu.text),
+            _ => menu.text,
+        };
+        self.sink.write_plain(format!("\x1b[2J{text}").as_bytes());
     }
 
     fn shows_another(&mut self) {

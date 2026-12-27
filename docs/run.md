@@ -147,7 +147,51 @@ data and stays as it is.
 
 What a filter cannot do: the agent draws the whole screen, so it can also draw something that looks like the user's
 shell and asks for a password. **As long as `moat` runs, do not type into that terminal what the agent must not know.**
-Lines of Moat itself start with `moat:`, but the agent can print that as well.
+While the agent runs, lines of Moat itself start with `moat:`, but the agent can print that as well.
+
+## What Moat says
+
+Before the agent has the terminal, `moat run` shows what it does:
+
+```
+
+  Moat  Claude Code in shop
+
+  • moat.toml in this repository is new. This is what it lets the agent do:
+
+       preset  npm
+     ! mode    allow: everything that no rule and no preset is about
+     ! 1 line opens something without the checks of a preset
+
+  ? Use it?
+    y  yes
+    w  go on without the file
+  ❯ n  stop
+
+    ↑ ↓ or a key selects, Enter confirms
+
+  ✓ preparing the image  0.3s
+  ⠹ starting the VM  2s
+```
+
+- **Steps** (`✓`, `✗` for the one that has failed) take time, and remarks (`•`) come above the one that runs. What a
+  remark says does not depend on its color, and neither does what a question asks.
+- **A question starts at the answer that opens nothing.** A key selects and only Enter confirms. Esc and the end of the
+  input are the answer it starts at, and Ctrl-C ends `moat`.
+- **What was typed before a question is thrown away, and what was pasted is no answer:** several keys that arrive at once
+  go back to where the question started, and so does what follows within 100 ms. The exception is the key or the word of an
+  answer together with Enter.
+- **From the agent's first output on**, lines of Moat start with `moat:` again, because they are below what the agent has
+  printed. With a [setup](setup.md) that is from its first step on.
+
+`NO_COLOR` turns the colors off, also those in the [menu](attach.md). If standard error is not a terminal, or `TERM` is
+not set, `dumb` or `linux`, there are only lines that start with `moat:`, and a question is one that takes a line. So
+nothing changes for scripts. What goes to `sessions/<session>.txt` is the same everywhere.
+
+The session process does not draw. It says what is a step, a remark or an error
+([`wire.rs`](../crates/moatvm-session/src/wire.rs)), and the [view](attach.md#two-processes) draws that
+([`tell.rs`](../crates/moatvm-session/src/tell.rs)). The questions are in
+[`ask.rs`](../crates/moatvm/src/ask.rs).
 
 ## Signals and crashes
 
@@ -198,7 +242,7 @@ of their own](agents.md#an-image-of-your-own); the presets `go` and `cargo` are 
 | Test | Needs | Command |
 |---|---|---|
 | Arguments, policy, environment, terminal filter, clean-up | nothing | `make test` |
-| The [question about the policy](policy.md#how-it-is-tested) | Git | `make test` |
+| The [question about the policy](policy.md#how-it-is-tested), with keys, Ctrl-C and a terminal that can only print | Git | `make test` |
 | The workspace, against the real `moat-init` server without a VM: the way in and out, and bundles an attacker made | Git, Linux | `make test` |
 | The [setup](setup.md#how-it-is-tested) | Linux, for a part of it nothing | `make test` |
 | Whole sessions against npm, GitHub, and the Anthropic and OpenAI APIs, as a user without root | the internet, Docker or Podman, on Linux also [`moat-vmd`](vmd.md#installing-it) and KVM | `make test-session` |

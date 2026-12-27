@@ -84,6 +84,11 @@ pub(crate) fn draw(session: &str, key: Key, questions: &[Question], size: WinSiz
     }
 }
 
+/// The same without colors.
+pub(crate) fn without_colors(text: &str) -> String {
+    text.replace(YES, BOLD).replace(NO, BOLD)
+}
+
 /// Stands for the rest of a URL.
 fn cut(hidden: usize) -> String {
     match hidden {
@@ -93,12 +98,17 @@ fn cut(hidden: usize) -> String {
 }
 
 const INDENT: usize = 2;
+/// How keys look, and those that are a yes or a no.
+const BOLD: &str = "\x1b[1m";
+const YES: &str = "\x1b[1;32m";
+const NO: &str = "\x1b[1;31m";
 /// How much of a path has to be on the screen, if there is that much.
 const LEAST_PATH: usize = 20;
 
 /// How many lines `menu` takes in a terminal that is `cols` wide.
 fn height(menu: &str, cols: usize) -> usize {
-    let plain = menu.replace("\x1b[H", "").replace("\x1b[1m", "").replace("\x1b[0m", "");
+    let looks = ["\x1b[H", BOLD, YES, NO, "\x1b[0m"];
+    let plain = looks.iter().fold(menu.to_owned(), |text, look| text.replace(look, ""));
     plain.split("\r\n").map(|line| line.len().div_ceil(cols).max(1)).sum()
 }
 
@@ -117,13 +127,13 @@ fn lay_out(session: &str, key: Key, questions: &[Question], room: Room) -> Strin
         (key.as_str(), format!("send {key} to the agent")),
         ("Esc", "back to the agent".to_owned()),
     ] {
-        choice(&mut out, name, &what);
+        choice(&mut out, BOLD, name, &what);
     }
     out
 }
 
-fn choice(out: &mut String, key: &str, what: &str) {
-    let _ = write!(out, "  \x1b[1m{key}\x1b[0m  {what}\r\n");
+fn choice(out: &mut String, look: &str, key: &str, what: &str) {
+    let _ = write!(out, "  {look}{key}\x1b[0m  {what}\r\n");
 }
 
 /// A question in words, for the menu and for the page of `moat web`.
@@ -254,7 +264,7 @@ fn ask(out: &mut String, question: &Question, open: usize, room: Room) {
     }
     for Choice { key, is_yes, text, .. } in &words.choices {
         if room.yes || !is_yes {
-            choice(out, &key.to_string(), text);
+            choice(out, if *is_yes { YES } else { NO }, &key.to_string(), text);
         }
     }
     out.push_str("\r\n");
@@ -293,7 +303,9 @@ mod tests {
     fn text_on(rows: u16, questions: &[Question]) -> String {
         draw("3f9a2c", Key::default(), questions, WinSize { rows, cols: 80 })
             .text
-            .replace("\x1b[1m", "")
+            .replace(YES, "")
+            .replace(NO, "")
+            .replace(BOLD, "")
             .replace("\x1b[0m", "")
     }
 

@@ -23,6 +23,7 @@ use crate::keys::Key;
 use crate::remote::Remote;
 use crate::screen::clamp;
 use crate::signals::Signals;
+use crate::tell::Teller;
 use crate::terminal::Streams;
 use crate::user::{self, User};
 use crate::view::{self, Viewed};
@@ -57,7 +58,7 @@ pub fn start<T: Serialize + DeserializeOwned>(mut command: Command, key: Key, re
         request,
     };
     frame::send(&ours, &start).map_err(|e| failed(io::Error::other(e.to_string())))?;
-    let viewed = view::view(ours, key)?;
+    let viewed = view::view(ours, key, Teller::starting())?;
     if matches!(viewed, Viewed::Ended(_)) {
         let _ = child.wait();
     }
@@ -272,7 +273,7 @@ impl Running {
         let stream = self.open(op)?;
         // From now on the session speaks when it has something to say.
         stream.set_read_timeout(None).map_err(|e| self.error(e))?;
-        view::view(stream, key)
+        view::view(stream, key, Teller::later())
     }
 
     /// Runs a program in the VM as the agent runs there, on the terminal and the streams of this process. Without one

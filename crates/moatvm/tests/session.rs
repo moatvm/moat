@@ -63,7 +63,7 @@ impl Project {
             sign_in: sign_in.cloned(),
         };
         let server = Arc::new(Server::foreground());
-        Session::start(&machine, spec, &server, &|step| eprintln!("{step}")).expect("start")
+        Session::start(&machine, spec, &server, &|step| eprintln!("{step:?}")).expect("start")
     }
 
     fn show(&self, outcome: &Outcome, file: &str) -> String {

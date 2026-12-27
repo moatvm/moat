@@ -20,8 +20,8 @@ moatvm-log.workspace = true
 moatvm-policy.workspace = true
 moatvm-rootfs.workspace = true
 moatvm-session.workspace = true
-# Forgets what was typed before a question.
-rustix = { version = "1.1", features = ["termios"] }
+# Reads the answer to a question, and forgets what was typed before it.
+rustix = { version = "1.1", features = ["process", "termios"] }
 # Passes the arguments on to the session process.
 serde.workspace = true
 

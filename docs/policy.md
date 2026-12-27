@@ -167,13 +167,18 @@ way out for everything in the VM. A rule for a host of a preset is enough for th
 before anything is started:
 
 ```
-moat: moat.toml in this repository has changed. This is what it lets the agent do:
-moat:    preset  npm
-moat: +  preset  pypi
-moat: -  deny    everything at api.github.com
-moat: +! allow   everything at api.anthropic.com, without the checks of the preset anthropic
-moat:  ! 1 line opens something without the checks of a preset
-moat: Use it? y yes, w go on without the file, Enter stop
+  • moat.toml in this repository has changed. This is what it lets the agent do:
+
+       preset  npm
+    +  preset  pypi
+    -  deny    everything at api.github.com
+    +! allow   everything at api.anthropic.com, without the checks of the preset anthropic
+     ! 1 line opens something without the checks of a preset
+
+  ? Use it?
+    y  yes
+    w  go on without the file
+  ❯ n  stop
 ```
 
 - `+` is new and `-` is gone since the last policy the user has agreed to here. The rules are in the order of the file,
@@ -187,8 +192,8 @@ moat: Use it? y yes, w go on without the file, Enter stop
 - **What opens nothing is not asked about:** a file that has only `deny` rules, upload limits and the modes `deny` and
   `ask`.
 - **`w` goes on without the file**, also without what it denies or limits. `moat.toml` stays as it is.
-- **What was typed before the question** does not answer it, not even while the list was shown. Everything but `y` and
-  `w` stops.
+- **What was typed before the question** does not answer it, not even while the list was shown. Nor does what
+  is [pasted](run.md#what-moat-says). Everything but `y` and `w` stops.
 - **Without a terminal nobody can be asked.** `moat run` then ends with an error that shows the same list, unless the
   user has agreed at a terminal before. `--trust-policy` uses the file without a question, this time only. In CI that
   means: whoever can change `moat.toml` decides what the agent may reach. So do not use it for pull requests of

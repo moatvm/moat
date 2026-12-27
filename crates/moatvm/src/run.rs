@@ -10,12 +10,14 @@ use moatvm_policy::{HostName, HostPattern, Mode, Policy, Preset, Setup};
 use moatvm_session::agent::{self, Access, Agent, Provider};
 use moatvm_session::setup::{Origin, Script};
 use moatvm_session::sign_ins::SignIn;
+use moatvm_session::tell::{self, Look, Style};
 use moatvm_session::{
-    BASE_IMAGE, Error, Imported, Machine, Repository, Server, Session, Spec, User, Viewed, client, dir_from_env,
-    hide_memory,
+    BASE_IMAGE, Error, Imported, Machine, Progress, Repository, Server, Session, Spec, User, Viewed, client,
+    dir_from_env, hide_memory, printable,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::ask::can_ask;
 use crate::cli::{EXIT_MOAT, EXIT_OK};
 use crate::sessions::key;
 use crate::{sign_ins, trust};
@@ -121,6 +123,9 @@ pub fn run(args: RunArgs) -> Result<u8, Error> {
     let values = Values::from_env(&args)?;
     // Before there is a session, so that nothing of the file counts before the user has seen it.
     let (repository, state) = (repository(user.clone())?, user.state()?);
+    if can_ask() {
+        greet(&args, &repository);
+    }
     let policy = trust::policy_file(&repository, &state, args.trust_policy)?;
     let wanted = with_a_subscription(&args, policy.as_deref())?;
     let sign_in = wanted.map(|provider| sign_ins::kept(&repository, provider, &state));
@@ -156,6 +161,22 @@ pub fn run(args: RunArgs) -> Result<u8, Error> {
     Ok(code)
 }
 
+/// Says what starts, and where. Not on a terminal where every line starts with `moat:`.
+fn greet(args: &RunArgs, repository: &Repository) {
+    let Some(style) = Style::of_stderr() else { return };
+    let program = match args.program {
+        Program::Claude => "Claude Code",
+        Program::Codex => "Codex",
+        Program::Shell => "a shell",
+        Program::Command => args.args.first().map_or("a program", String::as_str),
+    };
+    let name = repository.root().file_name().unwrap_or_default().to_string_lossy();
+    let what = format!("{} in {}", printable(program), printable(&name));
+    // Behind `  Moat  `.
+    let what = tell::cut(&what, tell::size().1.saturating_sub(9));
+    tell::write(&format!("\n  {}  {what}\n\n", style.paint(Look::Strong, "Moat")));
+}
+
 /// Whose subscription the program will use, if any. `file` is the text of `moat.toml`.
 fn with_a_subscription(args: &RunArgs, file: Option<&str>) -> Result<Option<Provider>, Error> {
     let presets = presets(&args.presets)?;
@@ -186,7 +207,7 @@ pub fn network_process() -> Result<u8, Error> {
 /// Tells everybody how the session has ended.
 fn finish(server: &Server, result: Result<u8, Error>) -> u8 {
     let code = result.unwrap_or_else(|err| {
-        server.say(&err.to_string());
+        server.fail(&err.to_string());
         EXIT_MOAT
     });
     server.end(code);
@@ -287,11 +308,12 @@ fn session(request: Request, server: &Arc<Server>) -> Result<u8, Error> {
     };
     // Between the steps there is only something to see for a person.
     let watched = interactive || io::stderr().is_terminal();
-    let mut session = Session::start(&machine, spec, server, &|step| {
-        if watched {
-            say(step);
-        }
+    let mut session = Session::start(&machine, spec, server, &|progress| match progress {
+        Progress::Step(text) if watched => server.step(text),
+        Progress::Note(text) if watched => say(text),
+        _ => {}
     })?;
+    server.step_done();
     say(&format!(
         "session {}, log in {}",
         session.branch(),

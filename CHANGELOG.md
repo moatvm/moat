@@ -3,6 +3,12 @@
 What changes for somebody who uses Moat. The version is that of all crates and programs in this repository; before 1.0 a
 new minor version may break things, and says so here.
 
+## Unreleased
+
+- `moat run` shows what it does while a session starts, with the time each step takes. Its questions are small menus: a
+  key or the arrows select, Enter confirms, and what is pasted is no answer. `NO_COLOR` turns the colors off. Without a
+  terminal everything is as before ([docs/run.md](docs/run.md#what-moat-says)).
+
 ## 0.3.0 (2026-12-27)
 
 - **Sign in once.** With `--subscription` at a terminal, `moat run` asks whether to keep the sign-in for this

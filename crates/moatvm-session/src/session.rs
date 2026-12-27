@@ -173,10 +173,19 @@ pub struct Session {
     exit: Option<Exit>,
 }
 
+/// What [`Session::start`] tells whoever watches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress<'a> {
+    /// This takes some time, and what was before it is done.
+    Step(&'a str),
+    /// Something that has happened.
+    Note(&'a str),
+}
+
 impl Session {
     /// Starts the VM, puts a clone of the repository into it and prepares the agent. `progress` is told what takes time.
     /// `server` lets others in as soon as the session has a name.
-    pub fn start(machine: &Machine, spec: Spec, server: &Arc<Server>, progress: &dyn Fn(&str)) -> Result<Self> {
+    pub fn start(machine: &Machine, spec: Spec, server: &Arc<Server>, progress: &dyn Fn(Progress<'_>)) -> Result<Self> {
         let Spec {
             image,
             agent,
@@ -214,7 +223,9 @@ impl Session {
         };
         server.open(&dir.socket, dir.words()?, about)?;
 
-        progress("preparing the image (the first time it is downloaded, which can take some minutes)");
+        progress(Progress::Step(
+            "preparing the image (the first time, this can take some minutes)",
+        ));
         let config = StoreConfig::new(machine.state.join("images"), part("moat-init"), part("mke2fs"))
             .looking_for(&Install::programs(), DEFAULT_PATH);
         let store = Store::open(config)?;
@@ -247,10 +258,11 @@ impl Session {
         .map_err(|e| Error::io("write the session log", e))?;
 
         let ask = || {
-            progress(
-                "waiting for you: macOS asks on the screen of this Mac whether moat may use its key for the sign-in that is \
+            progress(Progress::Note(
+                "macOS asks on the screen of this Mac whether moat may use its key for the sign-in that is \
                  kept (\"Always Allow\" is good until the next update)",
-            );
+            ));
+            progress(Progress::Step("waiting for you"));
         };
         let ask = server.has_terminal().then_some(&ask as &dyn Fn());
         // Before the VM: without the key it needs no disk, and what is there stays as it is.
@@ -261,7 +273,7 @@ impl Session {
                 None
             }
         });
-        progress("starting the VM");
+        progress(Progress::Step("starting the VM"));
         let NewVm {
             vm,
             sockets,
@@ -594,13 +606,15 @@ fn end_vm(guest: Arc<Guest<Dialer>>, vm: Arc<Vm>, denials: DenialLog) -> (io::Re
 }
 
 /// Removes images that nobody needs any more. The session can go on without that.
-fn clean_up(store: &Store, server: &Server, progress: &dyn Fn(&str)) {
+fn clean_up(store: &Store, server: &Server, progress: &dyn Fn(Progress<'_>)) {
     let failed = match store.images().remove_old() {
         Ok(result) => {
             match result.removed.len() {
                 0 => {}
-                1 => progress("removed an image that was not used for a long time"),
-                more => progress(&format!("removed {more} images that were not used for a long time")),
+                1 => progress(Progress::Note("removed an image that was not used for a long time")),
+                more => progress(Progress::Note(&format!(
+                    "removed {more} images that were not used for a long time"
+                ))),
             }
             result.failed
         }
