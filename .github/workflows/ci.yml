@@ -1,5 +1,6 @@
 # Runs `make check` (lint, tests, build) and `make advisories` (known vulnerabilities in the dependencies) on pushes to
-# main and on pull requests, on our own runner (docs/ci.md).
+# main and on pull requests: on our own runner while the repository is private, on GitHub's once it is public
+# (docs/ci.md).
 #
 # Rules of the moatvm organization: only actions made by GitHub, pinned to a full commit SHA; GITHUB_TOKEN is
 # read-only; a workflow that a pull request from a fork can trigger never runs on a self-hosted runner.
@@ -26,9 +27,10 @@ env:
 jobs:
   check:
     name: make check (Linux)
-    # Our own runner, for a pull request only if it comes from a branch of this repository: code from a fork, also a
-    # deleted one, never runs there (docs/ci.md).
-    runs-on: ${{ fromJSON((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted", "moat"]' || '"ubuntu-26.04"') }}
+    # Our own runner only while the repository is private, and never for a fork, also a deleted one. This line alone does
+    # not keep a fork away, because a pull request can change it: the runner has to be gone before the repository is
+    # public (docs/ci.md).
+    runs-on: ${{ fromJSON(github.event.repository.private && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted", "moat"]' || '"ubuntu-26.04"') }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,8 +47,7 @@ jobs:
   # A job of its own, because a new advisory turns it red without a change in the pull request.
   advisories:
     name: Known vulnerabilities in dependencies
-    # As above: code from a fork never runs on our own runner.
-    runs-on: ${{ fromJSON((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted", "moat"]' || '"ubuntu-26.04"') }}
+    runs-on: ${{ fromJSON(github.event.repository.private && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted", "moat"]' || '"ubuntu-26.04"') }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
