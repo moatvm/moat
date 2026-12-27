@@ -17,10 +17,10 @@ concurrency:
 
 jobs:
   signoff:
+    # .github/rulesets/main.json requires the check by this name.
     name: All commits are signed off
-    # Our own runner only for a branch of this repository: code from a fork, also a deleted one, never runs there
-    # (docs/ci.md).
-    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && '["self-hosted", "moat"]' || '"ubuntu-26.04"') }}
+    # As in ci.yml: our own runner only while the repository is private, and never for a fork.
+    runs-on: ${{ fromJSON(github.event.repository.private && github.event.pull_request.head.repo.full_name == github.repository && '["self-hosted", "moat"]' || '"ubuntu-26.04"') }}
     timeout-minutes: 5
     steps:
       # GitHub's merge of the pull request into its base, with the history of both.
