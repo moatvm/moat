@@ -29,7 +29,7 @@ Download it, and check that it is what we have released. The key is
 [`allowed_signers`](../deploy/release/allowed_signers) in this repository, and `ssh-keygen` is part of OpenSSH:
 
 ```bash
-version=0.1.0 system=linux-x86_64          # or macos-aarch64
+version=0.2.0 system=linux-x86_64          # or macos-aarch64
 url=https://github.com/moatvm/moat/releases/download/v$version
 for file in moat-$version-$system.tar.gz SHA256SUMS SHA256SUMS.sig; do curl -fLO "$url/$file"; done
 curl -fLO https://raw.githubusercontent.com/moatvm/moat/main/deploy/release/allowed_signers
@@ -42,9 +42,6 @@ Only if that says `Good "moat-release" signature` and `OK`, go on:
 ```bash
 tar -xzf moat-$version-$system.tar.gz && cd moat-$version-$system
 ```
-
-Version 0.1.0 does not download its images yet. It needs Docker or Podman and `deploy/build-images.sh` in this directory
-before the next step, as its `README` says.
 
 **Linux** on x86_64 with systemd, KVM, nftables, iproute2, Git and a C library of version 2.36 or newer (Debian 12,
 Ubuntu 24.04, Fedora 37). [vmd.md](vmd.md#installing-it) says what is installed where:
@@ -97,9 +94,9 @@ What cannot be taken back is in **bold**. The rest can be repeated.
    until all files are there:
 
    ```bash
-   git tag -a v0.1.0 -m "Moat 0.1.0" && git push origin v0.1.0
-   gh release create v0.1.0 --draft --verify-tag --title "Moat 0.1.0" --notes-file NOTES.md \
-     target/release-files/moat-0.1.0-* target/release-files/moat-web-0.1.0-* target/release-files/SHA256SUMS*
+   git tag -a v0.2.0 -m "Moat 0.2.0" && git push origin v0.2.0
+   gh release create v0.2.0 --draft --verify-tag --title "Moat 0.2.0" --notes-file NOTES.md \
+     target/release-files/moat-0.2.0-* target/release-files/moat-web-0.2.0-* target/release-files/SHA256SUMS*
    ```
 
    Look at the draft, then **publish it**.
@@ -107,7 +104,7 @@ What cannot be taken back is in **bold**. The rest can be repeated.
 
    ```bash
    cargo login
-   deploy/release/publish-crates.sh 0.1.0
+   deploy/release/publish-crates.sh 0.2.0
    ```
 
    **A published version is never deleted**, only yanked, and the name stays ours. crates.io takes five new names at
