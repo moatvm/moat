@@ -27,12 +27,13 @@ blocking and has no async runtime; the sockets are non-blocking, so tokio takes 
 
 ## Disks
 
-A VM starts from two disks, and nothing is copied for it:
+A VM starts from two disks, and nothing is copied for it. With a subscription there can be a third one:
 
 | Device | File | |
 |---|---|---|
 | `/dev/vda` | the image's file system, one file for all VMs of a user | read-only |
 | `/dev/vdb` | a new, empty file system of 10 GiB (`VmSpec::scratch_size`), sparse | gone with the VM |
+| `/dev/vdc` | 1 MiB for a [sign-in](sign-ins.md), if the user wants to keep it | stays for the next VM (`Host::kept`) |
 
 [`moat-init`](init.md#boot) puts the second one over the first as an overlay. So the agent sees one file system and can
 change everything in it, as in a container.
@@ -217,6 +218,7 @@ the watchdog goes on trying to empty and remove the cgroup, also after the sessi
 | Network namespace | `/run/netns/moat-<n>` |
 | Cgroup | `/sys/fs/cgroup/moat/moat-<n>` |
 | Chroot | `<dir>/jail/firecracker/moat-<n>/root` |
+| Disks with sign-ins | `<dir>/kept/<user>/`, not of one VM |
 
 `<dir>` is `HostConfig::dir`. The disk for what is written is made in the chroot and goes away with the VM. Additional disks
 are linked there and stay, so they have to be on the file system of `<dir>`. A writable

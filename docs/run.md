@@ -92,7 +92,7 @@ the agent needs for its own API is always added. Without a file, that preset is 
 | | API key | Subscription |
 |---|---|---|
 | Chosen by | `ANTHROPIC_API_KEY` | `--subscription`, or `anthropic:subscription` in the policy |
-| In the VM | `ANTHROPIC_API_KEY=moat-placeholder-anthropic` | what the user signs in with, gone with the session |
+| In the VM | `ANTHROPIC_API_KEY=moat-placeholder-anthropic` | what the user signs in with, gone with the session or [kept for the next one](sign-ins.md) |
 | Preset | `anthropic`: only the session's key | `anthropic:subscription`: credentials pass through unread |
 
 With Codex these are `OPENAI_API_KEY`, `openai` and `openai:subscription`. `--allow` adds hosts to the policy, and
@@ -101,7 +101,8 @@ With Codex these are `OPENAI_API_KEY`, `openai` and `openai:subscription`. `--al
 Without a key Moat does not switch to a subscription by itself, because that gives up a countermeasure
 ([threat-model.md](threat-model.md#limits)). Moat never reads the credentials of a Claude Code on the host. It does not
 take the token of a subscription either, such as one from `claude setup-token`: in `ANTHROPIC_API_KEY` it is refused,
-because the proxy would have to hold it. The user signs in inside the VM instead, in every session.
+because the proxy would have to hold it. The user signs in inside the VM instead. At a terminal Moat asks whether to
+[keep that](sign-ins.md) for the next sessions of the repository. If not, the user signs in again in every session.
 
 ## The agent's environment
 
@@ -175,6 +176,7 @@ with SIGTERM.
 | `sessions/<session>.jsonl` | its [log](log.md), until [`moat log prune`](log.md#moat-log-prune) removes it. It takes at most 1 GiB; then nothing gets through any more |
 | `sessions/<session>.txt` | what Moat said during the session |
 | `policies/` | which policies the user [has agreed to](policy.md#whose-policy-it-is), a file for each repository |
+| `sign-ins/` | for which repositories [a sign-in is kept](sign-ins.md), a file for each, and on macOS the disks with them |
 | `run/<session>` | the [socket](attach.md#the-socket) of a running session |
 
 All of it belongs to the user, and nobody else can look into it. `XDG_STATE_HOME` moves it on Linux, as usual. There the

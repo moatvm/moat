@@ -44,6 +44,7 @@ What members do get:
 | Image of a VM | 80 GiB |
 | What a VM writes | 10 GiB |
 | Images that are kept for the next VM | 4, and those of VMs that run |
+| [Disks with a sign-in](sign-ins.md#the-disk) | 64 of 1 MiB |
 
 VMs do not count towards limits the administrator has set for the user's own processes and files (cgroups, quotas). A
 member can use up a machine's memory and the disk under `/var/lib/moat-vmd`, as with any program of theirs, and can keep
@@ -52,21 +53,22 @@ not for strangers.
 
 ## Messages
 
-The socket keeps messages apart (`SOCK_SEQPACKET`). A request is five numbers of 64 bits: the version of the protocol,
-the operation and up to three values. An answer is three numbers, a text if something failed, and open files.
+The socket keeps messages apart (`SOCK_SEQPACKET`). A request is six numbers of 64 bits: the version of the protocol,
+the operation and up to four values. An answer is three numbers, a text if something failed, and open files.
 
 | Request | Values | Open files | Answer |
 |---|---|---|---|
-| `prepare` | vCPUs, memory in MiB, the session's number for the host name | the image, for reading | the five sockets of the VM's network, the firewall's log, [what the kernel counts for the VM](housekeeping.md#cpu-and-memory-in-moat-ls) (two files, for reading), the [notice](#when-moat-vmd-has-to-stop) |
+| `prepare` | vCPUs, memory in MiB, the session's number for the host name, the number of the [disk with the sign-in](sign-ins.md#the-disk) or 0 | the image, for reading | the five sockets of the VM's network, the firewall's log, [what the kernel counts for the VM](housekeeping.md#cpu-and-memory-in-moat-ls) (two files, for reading), the [notice](#when-moat-vmd-has-to-stop); and whether the VM has that disk, because another one can have it |
 | `boot` | | | |
 | `connect` | | | a new connection to Firecracker's vsock device |
 | `counters` | | | how many packets the firewall has stopped |
 | `end` | | | after everything is removed |
 | `forget` | | | how many copies of images it has removed, and how many bytes that has freed |
+| `forget-kept` | | | how many disks with sign-ins it has removed |
 
-They come in this order: one `prepare`, one `boot`, then the others. Only `forget` comes instead of all of them, for
-[`moat images prune`](housekeeping.md#the-copies-of-moat-vmd): it removes the copies of whoever asks. Anything else ends
-the connection, and so does the first request if it takes longer than 10 s.
+They come in this order: one `prepare`, one `boot`, then the others. Only these two come instead of all of them: `forget`,
+for [`moat images prune`](housekeeping.md#the-copies-of-moat-vmd), removes the copies of whoever asks, and `forget-kept`, for
+[`moat sign-ins forget`](sign-ins.md#the-disk), their disks. Anything else ends the connection, and so does the first request if it takes longer than 10 s.
 
 **Why numbers:** there is nothing in them to parse and nothing that could mean something else to a program they are passed
 on to. The host name is `moat-` and the number as six hexadecimal digits.
@@ -76,6 +78,9 @@ home. The first VM of a user with an image makes a [copy](vm.md#disks) that belo
 read. The user never gets a file with which a VM's disk can be written: with one they could change the disk of a VM that
 runs, or make it larger than any limit. On Btrfs and XFS the copy shares its blocks with the image if both are on the
 same file system; otherwise it takes a moment (1 GB: 0.6 s).
+
+**The disk with the sign-in** is the only thing that a VM writes and the next one reads. `moat-vmd` makes it, empty, in a
+directory of whoever asks, hands it to the VM and never reads it. The user does not get it either.
 
 **The sockets** are in the VM's network namespace, where there is nothing but the VM ([vm.md](vm.md#network)). Having them
 does not let a user into the namespace, and they cannot be used to reach anything else.
@@ -123,7 +128,7 @@ sudo usermod -aG moat "$USER"   # then sign in again
 | `$PREFIX/lib/moat/` | `moat-vmd`, Firecracker, the jailer, the kernel, `mke2fs`, `moat-init` |
 | `/etc/systemd/system/moat-vmd.socket`, `moat-vmd@.service` | the units |
 | `/etc/tmpfiles.d/moat-vmd.conf` | makes `/run/netns`, which `ip` otherwise makes only when it needs it |
-| `/var/lib/moat-vmd/` | the jails of running VMs and the [copies of images](vm.md#disks), only for root |
+| `/var/lib/moat-vmd/` | the jails of running VMs and the [copies of images](vm.md#disks), and the [disks with sign-ins](sign-ins.md#the-disk), only for root |
 | `/run/moat/` | locks, only for root |
 
 `sudo make uninstall` ends the VMs and removes all of it, but not the group.
@@ -137,13 +142,15 @@ session process from inside of a VM.
 
 | Attack | Countermeasure |
 |---|---|
-| Become root with odd requests | only numbers, each checked against its limits; six operations in a fixed order; a message that is cut off or has too many files ends the connection |
+| Become root with odd requests | only numbers, each checked against its limits; seven operations in a fixed order; a message that is cut off or has too many files ends the connection |
 | Have root read a file the user cannot | no paths; the file is opened by the user, has to be a regular file and at least 1 MiB (what the kernel shows in `/proc` says 0) |
 | Get at the VM of somebody else | a connection can only name its own VM; jails and locks are in directories of root's; the VM's user is new for each |
 | Exchange the image after it was checked | the size is read once, a file that has another one afterwards is refused, and nobody can write to the copy |
 | Have the VM of somebody else start from an image of the attacker's | each user has copies of their own, and `SO_PEERCRED` says who the user is |
 | Pass off a changed image as one that is there already | the copy is found by the time of the file's last change, which users cannot set, and an image that changes while it is copied is refused |
 | Remove the copies of somebody else, or one that a VM needs | `forget` names nothing, and `SO_PEERCRED` says who asks; a VM that runs has a link to its copy, and one that starts holds a lock until it has |
+| Get at the sign-in of somebody else | the disks of each user are in a directory of their own, `SO_PEERCRED` says who the user is, and a number says nothing about whose it is |
+| Have two VMs write to one disk, or keep one from the next VM | a lock that `moat-vmd` holds until the VM has ended, and that goes with it |
 | Fill the disk with copies | four for each user, one more for each VM that still runs from an older one, and none that was not used for 30 days |
 | Get out through a socket of the VM's network | there is no interface to anywhere, and a socket cannot change its namespace |
 | Hold things up: say nothing, take no answers, give a file that never ends reading | 10 s for the first request and for taking an answer; the rest costs only the user's own 8 places. An image that takes forever to read holds up only VMs of the same user that need a new copy, as long as reading it hangs |

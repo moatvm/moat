@@ -3,6 +3,14 @@
 What changes for somebody who uses Moat. The version is that of all crates and programs in this repository; before 1.0 a
 new minor version may break things, and says so here.
 
+## Unreleased
+
+- **Sign in once.** With `--subscription` at a terminal, `moat run` asks whether to keep the sign-in for this repository.
+  After a yes, the next session of the repository does not have to sign in again. The sign-in is on a small disk that only
+  the VMs read ([docs/sign-ins.md](docs/sign-ins.md)). `moat sign-ins` shows what is kept, and `moat sign-ins forget`
+  removes it.
+- `moat` and `moat-vmd` have to be from the same version again: run `sudo make install` or `install.sh` with the update.
+
 ## 0.2.0 (2026-12-27)
 
 - `moat web` shows the running sessions in a browser on the same machine: the agent's terminal, open questions and the

@@ -16,7 +16,7 @@ networks (vmnet) lead out of the VM. Images are ordinary OCI images all the same
 | Device | What |
 |---|---|
 | Kernel | `VZLinuxBootLoader` with the pinned kernel as an arm64 `Image` |
-| Disks | virtio-blk, [the same two](vm.md#disks) as on Linux: the image, which the guest can only read, and an empty one for what it writes |
+| Disks | virtio-blk, [the same two](vm.md#disks) as on Linux: the image, which the guest can only read, and an empty one for what it writes. With a subscription there can be a third one, which [stays](sign-ins.md#the-disk) |
 | Network | virtio-net on a datagram socket, whose other end is the [network process](stack.md#a-process-of-its-own) |
 | vsock | the host connects, and registers no listener. So nothing in the VM can reach the host |
 | Entropy | virtio-rng |

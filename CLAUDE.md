@@ -33,7 +33,7 @@ the concept. Concept first: agree the design of a part with the maintainer befor
 | Crate | What |
 |---|---|
 | `crates/moatvm` | the CLI, binary `moat` |
-| `crates/moatvm-session` | a session: joins the parts, the workspace, the terminal ([docs/run.md](docs/run.md)), agents and other programs ([docs/agents.md](docs/agents.md)), what is installed and run before them ([docs/setup.md](docs/setup.md)), leaving and coming back ([docs/attach.md](docs/attach.md)), old images and what sessions take ([docs/housekeeping.md](docs/housekeeping.md)) |
+| `crates/moatvm-session` | a session: joins the parts, the workspace, the terminal ([docs/run.md](docs/run.md)), agents and other programs ([docs/agents.md](docs/agents.md)), what is installed and run before them ([docs/setup.md](docs/setup.md)), leaving and coming back ([docs/attach.md](docs/attach.md)), old images and what sessions take ([docs/housekeeping.md](docs/housekeeping.md)), staying signed in ([docs/sign-ins.md](docs/sign-ins.md)) |
 | `crates/moatvm-web` | sessions in the browser, optional, binary `moat-web`; no other crate depends on it ([docs/web.md](docs/web.md)) |
 | `crates/moatvm-proto` | the protocol between the host and the guest init, and its host side ([docs/proto.md](docs/proto.md)) |
 | `crates/moatvm-init` | PID 1 in the VM, binary `moat-init`, a static Linux binary ([docs/init.md](docs/init.md)) |
@@ -136,7 +136,9 @@ These hold for every change. If a change needs an exception, stop and ask.
   written to disk, never in error messages, URLs or images.
 - **Never collect, store or intermediate Claude.ai or ChatGPT subscription tokens.** With a subscription the user
   signs in inside the VM, and the proxy passes those requests through without reading or changing the credentials
-  ([docs/concept.md](docs/concept.md#secrets)).
+  ([docs/concept.md](docs/concept.md#secrets)). One thing may outlive the session, and only after the user's yes for the
+  repository: the file with the sign-in, on a disk that only VMs read and write. No code on the host reads it, and no
+  token goes from the host into a VM ([docs/sign-ins.md](docs/sign-ins.md)).
 - **The workspace is a Git clone and the result is a branch.** Nothing from the guest's copy runs on the host: no
   hooks, no config, no filters.
 - **Deny is the default.** A request that no rule matches is denied (or held, in `ask` mode). Every connection, DNS

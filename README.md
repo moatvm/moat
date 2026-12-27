@@ -76,6 +76,9 @@ Ctrl-Q and then `d` leaves Claude Code running, as does closing the window; `moa
 runs whatever you like. How to give it credentials that it never sees, and how to make an image, is in
 [docs/agents.md](docs/agents.md).
 
+With a Claude or ChatGPT subscription, `--subscription` lets you sign in inside of the VM. Moat asks whether to keep that
+for the next sessions of the repository ([docs/sign-ins.md](docs/sign-ins.md)).
+
 A script in `moat.toml` or with `--setup` prepares the VM before the agent starts ([docs/setup.md](docs/setup.md)).
 
 `moat ls` shows what each session takes of the CPUs and the memory, `moat images` which images Moat has converted, and
