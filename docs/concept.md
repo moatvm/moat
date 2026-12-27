@@ -13,6 +13,7 @@ Not built yet, although this text describes it:
 - pass-through for hosts with certificate pinning (tools that pin a certificate do not work), and ports other than 80
   and 443;
 - the presets `github-push:<owner>/<repo>` and `apk`;
+- `moat web`, the optional view of the sessions in a browser ([web.md](web.md));
 - an image for OpenCode, and Go and Rust in the images;
 - secrets from the keychain, a file or a command: they come from the environment.
 
@@ -278,6 +279,9 @@ stream output, fetch files, collect the result as a branch. No daemon is needed:
 that holds the VM, the proxy and the resolver of a session, and ends with it. At a terminal that process is one of its
 own, so that the user can [leave and come back](attach.md). An optional serve mode holds several
 sessions for servers and CI runners.
+
+Whoever wants to can also see and use their sessions in a browser: `moat web` is a separate program that nothing else
+depends on ([web.md](web.md)).
 
 Connected to GitHub Actions that means: a runner with KVM,
 `moat run claude --workspace git -- -p "<issue text>"`, and the result becomes a pull request, pushed with a token
