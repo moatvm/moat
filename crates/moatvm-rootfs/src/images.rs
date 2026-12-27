@@ -95,9 +95,9 @@ impl Images {
 
     /// Takes the lock that whoever changes which images there are has to have. It fails with `NotFound` if there is no
     /// store.
-    pub(crate) fn lock(&self) -> io::Result<File> {
-        let lock = open_lock(&self.dir)?;
-        lock.lock()?;
+    pub(crate) fn lock(&self) -> io::Result<Lock> {
+        let lock = Lock(open_lock(&self.dir)?);
+        lock.0.lock()?;
         Ok(lock)
     }
 
@@ -145,7 +145,7 @@ impl Images {
 
     /// Everything that looks like an image. As long as somebody has the file that comes with one that is not in use, nobody
     /// can begin to use it. Only for whoever has the [`Images::lock`]: another one would take the image for one in use.
-    fn look(&self) -> Result<Vec<(Stored, File)>> {
+    fn look(&self) -> Result<Vec<(Stored, Lock)>> {
         let dir = self.dir.join("images");
         let what = || format!("look for images in {}", dir.display());
         let entries = match fs::read_dir(&dir) {
@@ -210,6 +210,17 @@ impl Images {
     }
 }
 
+/// A file with a lock on it, or without one if somebody else has it. Closing the file is not enough to give the lock back:
+/// a program that another thread starts has the file as well until it runs, and the next one would find the lock taken.
+#[derive(Debug)]
+pub(crate) struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Opens the lock in the directory `dir`, and makes it if there is none. It fails with `NotFound` if there is no
 /// directory.
 fn open_lock(dir: &Path) -> io::Result<File> {
@@ -218,17 +229,17 @@ fn open_lock(dir: &Path) -> io::Result<File> {
     options.open(dir.join(LOCK))
 }
 
-/// Holds the image in the directory `dir`, so that nobody removes it as long as the file is open. If there is none, this
+/// Holds the image in the directory `dir`, so that nobody removes it until the lock is dropped. If there is none, this
 /// fails with `NotFound`.
-pub(crate) fn hold(dir: &Path) -> io::Result<File> {
+pub(crate) fn hold(dir: &Path) -> io::Result<Lock> {
     loop {
-        let file = open_lock(dir)?;
+        let lock = Lock(open_lock(dir)?);
         // Whoever has the exclusive lock removes the image or only looks whether somebody uses it.
-        file.lock_shared()?;
+        lock.0.lock_shared()?;
         // Between the two, the image can have been removed and made again.
-        let ours = file.metadata()?;
+        let ours = lock.0.metadata()?;
         match fs::metadata(dir.join(LOCK)) {
-            Ok(there) if (ours.dev(), ours.ino()) == (there.dev(), there.ino()) => return Ok(file),
+            Ok(there) if (ours.dev(), ours.ino()) == (there.dev(), there.ino()) => return Ok(lock),
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
@@ -236,9 +247,9 @@ pub(crate) fn hold(dir: &Path) -> io::Result<File> {
 }
 
 /// The image in the directory `path`, with the lock on it if nobody else has it.
-fn look_at(path: &Path) -> io::Result<(Stored, File)> {
-    let lock = open_lock(path)?;
-    let in_use = match lock.try_lock() {
+fn look_at(path: &Path) -> io::Result<(Stored, Lock)> {
+    let lock = Lock(open_lock(path)?);
+    let in_use = match lock.0.try_lock() {
         Ok(()) => false,
         Err(TryLockError::WouldBlock) => true,
         Err(TryLockError::Error(e)) => return Err(e),
@@ -284,6 +295,7 @@ fn old(images: &[Stored], now: SystemTime) -> BTreeSet<usize> {
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::symlink;
+    use std::process::Command;
     use std::sync::mpsc::channel;
     use std::thread;
 
@@ -473,7 +485,7 @@ mod tests {
                 let path = path.clone();
                 move || {
                     started.send(()).expect("say");
-                    hold(&path).and_then(|file| file.metadata()).map(|m| m.ino())
+                    hold(&path).and_then(|lock| lock.0.metadata()).map(|m| m.ino())
                 }
             });
             start.recv().expect("it starts");
@@ -503,6 +515,14 @@ mod tests {
             dir.add(name, 0);
         }
         thread::scope(|s| {
+            // A program that starts has all open files for a moment, and with them their locks.
+            for _ in 0..4 {
+                s.spawn(|| {
+                    for _ in 0..200 {
+                        assert!(Command::new("true").status().expect("true").success());
+                    }
+                });
+            }
             for _ in 0..4 {
                 s.spawn(|| {
                     for _ in 0..100 {
