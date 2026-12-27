@@ -293,10 +293,14 @@ pub fn is_agent_version(version: &str) -> bool {
         Some((numbers, pre)) => (numbers, Some(pre)),
         None => (version, None),
     };
-    // npm takes what ends like an archive for a file.
+    // npm takes what ends like an archive for a file. It looks for `tar.gz` with any character in place of the dot.
     let is_archive = |pre: &str| {
         let last = pre.rsplit('.').next().unwrap_or_default();
-        ["tgz", "tar", "gz"].iter().any(|end| last.eq_ignore_ascii_case(end))
+        let last = last.to_ascii_lowercase();
+        matches!(
+            last.as_bytes(),
+            b"tgz" | b"tar" | b"gz" | [b't', b'a', b'r', _, b'g', b'z']
+        )
     };
     numbers.split('.').count() == 3
         && numbers.split('.').all(is_number)
@@ -563,6 +567,7 @@ mod tests {
             "0.181.0-alpha.30",
             "0.180.0-linux-x64",
             "1.2.3-tar.1",
+            "1.2.3-x.tar-gz.1",
             "latest",
             "alpha-linux-x64",
         ] {
@@ -595,6 +600,8 @@ mod tests {
             "1.2.3-x.tgz",
             "1.2.3-x.TAR.GZ",
             "1.2.3-x.tar",
+            "1.2.3-x.tar-gz",
+            "1.2.3-x.TARxGZ",
             "evil/repo",
             "github:evil/repo",
             "git+https://evil.example/x.git",
