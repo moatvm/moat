@@ -8,8 +8,8 @@ and we want to hear about it before it is public.
 The countermeasures in the [threat model](docs/threat-model.md) are implemented, and a
 [red-team suite](docs/red-team.md) attacks them from inside of the VM. Nobody outside of the project has audited them.
 
-Moat is in early development and has no release yet, so there is no supported version to patch. Reports about `main` are
-welcome.
+Moat is in early development. Fixes go into a new version, and only the newest one gets them
+([docs/release.md](docs/release.md)). Reports about `main` are welcome as well.
 
 ## What counts as a vulnerability
 

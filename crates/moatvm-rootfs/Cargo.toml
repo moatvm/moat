@@ -6,7 +6,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
 
 [dependencies]
 # Layers are tar archives, compressed with gzip or zstd. All three are Rust without C, because they parse input that

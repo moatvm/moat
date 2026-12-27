@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs what `make dist` has made, with the service that makes the VMs (docs/vmd.md). As root:
+# Installs what `make dist` has made, or a release, with the service that makes the VMs (docs/vmd.md). As root:
 #   deploy/install.sh install <target/dist> <prefix>
 #   deploy/install.sh uninstall <prefix>
 set -eu
@@ -36,6 +36,10 @@ install)
 	case $prefix in /*) ;; *) fail "the prefix has to be an absolute path" ;; esac
 	for file in bin/moat lib/moat/moat-vmd lib/moat/firecracker lib/moat/jailer lib/moat/vmlinux lib/moat/mke2fs; do
 		[ -f "$dist/$file" ] || fail "$dist/$file does not exist: run make dist first, without root"
+	done
+	for image in base claude codex; do
+		[ -f "$dist/lib/moat/images/$image/oci-layout" ] ||
+			fail "there is no image $image: run deploy/build-images.sh first, without root"
 	done
 	umask 022
 	lib=$prefix/lib/moat

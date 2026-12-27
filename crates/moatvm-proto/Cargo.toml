@@ -6,7 +6,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
 
 [dependencies]
 # The control messages are JSON. A hand-written parser for input from a hostile guest would be the worse choice.

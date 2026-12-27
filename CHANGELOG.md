@@ -1,0 +1,19 @@
+# Changelog
+
+What changes for somebody who uses Moat. The version is that of all crates and programs in this repository; before 1.0 a
+new minor version may break things, and says so here.
+
+## 0.1.0 (not released yet)
+
+The first release.
+
+- `moat run` runs Claude Code, Codex, a shell or a program of yours in a microVM, on Linux on x86_64 (Firecracker) and on
+  macOS on Apple silicon (Virtualization.framework). The result comes back as a Git branch.
+- All traffic goes through a proxy that applies a policy per request, with presets for npm, PyPI, Cargo, Go, Maven, apt,
+  GitHub, Anthropic and OpenAI. What no rule names is denied, or you are asked.
+- A `moat.toml` in the repository can open more. `moat run` asks once before it uses a new or changed one; scripts say
+  `--trust-policy`.
+- Credentials stay outside of the VM; the proxy puts them in. With a subscription you sign in inside of the VM.
+- `moat attach`, `ls`, `log` and `images` show, log and clean up what sessions do and leave.
+
+What it does not protect against is in the [threat model](docs/threat-model.md#limits).

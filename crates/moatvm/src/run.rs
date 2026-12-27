@@ -1,7 +1,7 @@
 //! `moat run`: reads the policy and the credentials, and starts a session with them.
 
 use std::io::{self, IsTerminal};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
@@ -198,7 +198,7 @@ fn session(args: RunArgs, values: Values, file: Option<String>, server: &Arc<Ser
     let policy = agent::policy(file.as_deref(), &presets, &hosts, mode, model)?;
     let image = match &args.image {
         Some(image) => image.parse()?,
-        None => Reference::Layout(machine.parts.join(args.program.image())),
+        None => own_image(&machine.parts, args.program)?,
     };
     let mut agent = match (args.program, model) {
         (Program::Claude, Some((_, access))) => Agent::claude(args.args, access)?,
@@ -324,7 +324,7 @@ fn machine(user: &User) -> Result<Machine, Error> {
     if !parts.is_dir() {
         let kernel = if cfg!(target_os = "macos") { "vmlinux, " } else { "" };
         return Err(Error::Invalid(format!(
-            "{} does not exist: it should have {kernel}mke2fs, moat-init and the image \
+            "{} does not exist: it should have {kernel}mke2fs, moat-init and the images \
              (make dist, or set MOAT_LIB_DIR)",
             parts.display()
         )));
@@ -337,6 +337,19 @@ fn machine(user: &User) -> Result<Machine, Error> {
         #[cfg(target_os = "macos")]
         program,
     })
+}
+
+/// The image that belongs to the program. A release comes without them.
+fn own_image(parts: &Path, program: Program) -> Result<Reference, Error> {
+    let image = parts.join(program.image());
+    if !image.is_dir() {
+        return Err(Error::Invalid(format!(
+            "{} does not exist. A release has no images: deploy/build-images.sh in its directory builds them, and on Linux \
+             `sudo deploy/install.sh install . /usr/local` installs them. In the repository `make dist` does",
+            image.display()
+        )));
+    }
+    Ok(Reference::Layout(image))
 }
 
 fn presets(names: &[String]) -> Result<Vec<Preset>, Error> {
@@ -407,6 +420,17 @@ mod tests {
             let err = err.expect_err("a token").to_string();
             assert!(err.contains("--subscription") && !err.contains("secret"), "{err}");
         }
+    }
+
+    #[test]
+    fn missing_images_have_to_be_built() {
+        let err = own_image(Path::new("/nonexistent"), Program::Codex)
+            .expect_err("no image")
+            .to_string();
+        assert!(
+            err.contains("/nonexistent/images/codex") && err.contains("deploy/build-images.sh"),
+            "{err}"
+        );
     }
 
     #[test]

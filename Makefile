@@ -20,6 +20,7 @@ AS_ROOT ?= sudo -E
 INIT_TARGET ?= $(patsubst arm64,aarch64,$(shell uname -m))-unknown-linux-musl
 # Where dist puts the program and everything it needs. `moat` looks for lib/moat next to the directory it is in.
 DIST ?= target/dist
+RELEASE_FILES ?= target/release-files
 # Where `sudo make install` puts it. All directories up to / have to be root's.
 PREFIX ?= /usr/local
 # Where the commits that signoff checks begin.
@@ -29,7 +30,7 @@ FIRECRACKER ?= $(shell command -v firecracker)
 BUSYBOX ?= $(shell command -v busybox)
 
 .DEFAULT_GOAL := help
-.PHONY: help bootstrap build build-init images mke2fs dist install uninstall installed test test-root test-vm \
+.PHONY: help bootstrap build build-init images mke2fs parts dist release release-sign release-crates install uninstall installed test test-root test-vm \
 	test-init-vm test-vmd test-session test-red-team test-sleep lint lint-versions lint-fmt lint-clippy \
 	lint-docs lint-deps advisories fmt check signoff clean
 
@@ -52,17 +53,18 @@ build-init: ## Build moat-init, the static binary that is PID 1 in the VM
 	$(CARGO) build --release --locked -p moatvm-init --target $(INIT_TARGET)
 
 images: ## Build the images for `moat run`: base, claude and codex (needs docker or podman)
-	@set -e; for name in base claude codex; do \
-		deploy/build-image.sh "$$name" "$(DIST)/lib/moat/images/$$name"; \
-	done
+	deploy/build-images.sh "$(DIST)/lib/moat"
 
 mke2fs: ## Build the pinned mke2fs, which makes the root file systems
 	deploy/build-mke2fs.sh "$(ARTIFACTS)"
 
-dist: build-init images mke2fs ## Build moat with all it needs for `moat run`, into target/dist
+dist: parts images ## Build moat with all it needs for `moat run`, into target/dist
+	@echo "$(DIST)/bin/moat"
+
+parts: build-init mke2fs ## The same without the images: what is in a release
 	$(CARGO) build --release --locked -p moatvm
 	deploy/kernel/build.sh "$(ARTIFACTS)"
-	mkdir -p "$(DIST)/bin"
+	mkdir -p "$(DIST)/bin" "$(DIST)/lib/moat"
 	install -m 755 target/release/moat "$(DIST)/bin/moat"
 	install -m 755 "target/$(INIT_TARGET)/release/moat-init" "$(ARTIFACTS)/mke2fs" "$(DIST)/lib/moat/"
 ifeq ($(shell uname -s),Darwin)
@@ -75,8 +77,19 @@ else
 	install -m 755 target/release/moat-vmd "$(ARTIFACTS)/firecracker" "$(ARTIFACTS)/jailer" "$(DIST)/lib/moat/"
 	@set -e; . deploy/versions.env; \
 	install -m 644 "$(ARTIFACTS)/vmlinux-$$KERNEL_VERSION-$$KERNEL_BUILD" "$(DIST)/lib/moat/vmlinux"
+	mkdir -p "$(DIST)/licenses/firecracker"
+	install -m 644 "$(ARTIFACTS)"/firecracker-licenses/* "$(DIST)/licenses/firecracker/"
 endif
-	@echo "$(DIST)/bin/moat"
+
+release: ## Build the bundle of a release for this system from the commit, into target/release-files (docs/release.md)
+	ARTIFACTS="$(ARTIFACTS)" deploy/release/build.sh "$(RELEASE_FILES)"
+
+release-sign: ## Write and sign SHA256SUMS for the files of all systems in target/release-files
+	deploy/release/sign.sh "$(RELEASE_FILES)"
+
+# What crates.io would get, built from exactly that. Uploads nothing: deploy/release/publish-crates.sh does.
+release-crates: ## Check that the crates can be published
+	$(CARGO) package --workspace --exclude moatvm-init --locked
 
 # Builds nothing, because it runs as root.
 install: ## Install what dist has made, on Linux with the service moat-vmd: sudo make install [PREFIX=/usr/local]

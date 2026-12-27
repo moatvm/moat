@@ -3,28 +3,26 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 # The minor version of the toolchain pinned in rust-toolchain.toml.
 rust-version = "1.101"
 license = "Apache-2.0"
 repository = "https://github.com/moatvm/moat"
-# Nothing is published to crates.io before the first release.
-publish = false
 
-# Versions of everything more than one crate uses.
+# Versions of everything more than one crate uses. Those of our own crates are the version above (docs/release.md).
 [workspace.dependencies]
-moatvm-dns = { path = "crates/moatvm-dns" }
-moatvm-log = { path = "crates/moatvm-log" }
-moatvm-net = { path = "crates/moatvm-net" }
-moatvm-policy = { path = "crates/moatvm-policy" }
-moatvm-proto = { path = "crates/moatvm-proto" }
-moatvm-proxy = { path = "crates/moatvm-proxy" }
-moatvm-rootfs = { path = "crates/moatvm-rootfs" }
-moatvm-session = { path = "crates/moatvm-session" }
-moatvm-stack = { path = "crates/moatvm-stack" }
-moatvm-vm = { path = "crates/moatvm-vm" }
-moatvm-vmd = { path = "crates/moatvm-vmd" }
+moatvm-dns = { path = "crates/moatvm-dns", version = "0.1.0" }
+moatvm-log = { path = "crates/moatvm-log", version = "0.1.0" }
+moatvm-net = { path = "crates/moatvm-net", version = "0.1.0" }
+moatvm-policy = { path = "crates/moatvm-policy", version = "0.1.0" }
+moatvm-proto = { path = "crates/moatvm-proto", version = "0.1.0" }
+moatvm-proxy = { path = "crates/moatvm-proxy", version = "0.1.0" }
+moatvm-rootfs = { path = "crates/moatvm-rootfs", version = "0.1.0" }
+moatvm-session = { path = "crates/moatvm-session", version = "0.1.0" }
+moatvm-stack = { path = "crates/moatvm-stack", version = "0.1.0" }
+moatvm-vm = { path = "crates/moatvm-vm", version = "0.1.0" }
+moatvm-vmd = { path = "crates/moatvm-vmd", version = "0.1.0" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 time = { version = "0.3.55", default-features = false, features = ["std"] }

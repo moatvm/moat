@@ -84,8 +84,9 @@ which attacks that is about.
 
 A program that starts a VM needs the entitlement `com.apple.security.virtualization`. For a build on the same machine an
 ad-hoc signature is enough. `make test-vm` has Cargo start the tests through
-[`run-signed.sh`](../deploy/macos/run-signed.sh), which signs them. `make dist` signs `moat` in the same way. Whether
-downloads need a Developer ID and notarization is open until there is a release.
+[`run-signed.sh`](../deploy/macos/run-signed.sh), which signs them. `make dist` signs `moat` in the same way. A
+release has the same signature, which is good on every Mac. But without a Developer ID and notarization macOS refuses a
+program that a browser has downloaded ([release.md](release.md#installing-a-release)).
 
 ## Tests
 
