@@ -19,6 +19,10 @@ RUN userdel -r node \
     && useradd -m -u 1000 -s /bin/bash agent \
     && install -d -o agent -g agent /work
 
+LABEL org.opencontainers.image.source="https://github.com/moatvm/moat" \
+      org.opencontainers.image.description="Debian with Git, Node, Python and a C compiler, for agents in Moat. The \
+sources of its Debian packages are in ghcr.io/moatvm/base-sources, under the same tag"
+
 ENV LANG=C.UTF-8
 USER agent
 WORKDIR /work
