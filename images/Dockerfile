@@ -23,9 +23,20 @@ RUN userdel -r node \
     && useradd -m -u 1000 -s /bin/bash agent \
     && install -d -o agent -g agent /work
 
+# Where the source of the Debian packages is, which are here as Debian has made them: a line for each source package, also
+# for those that a program was built with and has parts of, such as the crates in ripgrep.
+RUN mkdir /usr/share/doc/moat-base \
+    && { dpkg-query -W -f '${source:Package} ${source:Version}\n' \
+        && sed -n 's/^[A-Za-z-]*Built-Using: //p' /var/lib/dpkg/status | tr ',' '\n' \
+            | sed -n 's/^ *\([^ ]*\) (= \([^)]*\))$/\1 \2/p'; } | sort -u \
+        | awk 'BEGIN { print "# The source packages of the Debian packages in this image: name, version, where they are" } \
+            { version = $2; gsub(/:/, "%3A", version); gsub(/\+/, "%2B", version); \
+              print $1, $2, "https://snapshot.debian.org/package/" $1 "/" version "/" }' \
+        >/usr/share/doc/moat-base/sources
+
 LABEL org.opencontainers.image.source="https://github.com/moatvm/moat" \
-      org.opencontainers.image.description="Debian with Git, Node, Python and a C compiler, for agents in Moat. The \
-sources of its Debian packages are in ghcr.io/moatvm/base-sources, under the same tag"
+      org.opencontainers.image.description="Debian with Git, Node, Python and a C compiler, for agents in Moat. Where the \
+source of its Debian packages is says /usr/share/doc/moat-base/sources"
 
 ENV LANG=C.UTF-8
 USER agent

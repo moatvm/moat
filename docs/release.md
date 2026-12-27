@@ -110,35 +110,32 @@ What cannot be taken back is in **bold**. The rest can be repeated.
 published on GitHub's registry as `ghcr.io/moatvm/base`, so that nobody has to build it. It has a version of its own, a
 date, and changes only when somebody publishes a new one, not with every release.
 
-**It is a Debian with programs under the GPL**, so whoever passes it on has to offer their source. That is a second
-image under the same tag, `ghcr.io/moatvm/base-sources`: the source of every Debian package in any layer of `base`, in
-the version that is in it, and of what those were built with and have parts of, such as the crates in ripgrep. The files
-are Debian's, checked against the checksums of the source package. To look at them:
+**The Debian packages in it are as Debian has made them**, and many are under the GPL. Their licenses are in the image,
+in `/usr/share/doc/<package>/copyright`, and `/usr/share/doc/moat-base/sources` says where their source is: a line for
+each source package with its exact version and its page on [snapshot.debian.org](https://snapshot.debian.org), which
+keeps every version that Debian ever had. That includes what a program was built with and has parts of, such as the
+crates in ripgrep. Node and npm are not Debian's; their licenses are in the image as well.
 
 ```bash
-docker create --name sources ghcr.io/moatvm/base-sources:20261227 sources
-docker cp sources:/sources . && docker rm sources
+docker run --rm ghcr.io/moatvm/base:20261227-2 cat /usr/share/doc/moat-base/sources
 ```
 
-Node and npm are not Debian's and not under the GPL. Their licenses are in the image.
-
-The maintainer publishes both, on a machine with Docker and its containerd image store. CI does not: its `GITHUB_TOKEN`
+The maintainer publishes it, on a machine with Docker and its containerd image store. CI does not: its `GITHUB_TOKEN`
 stays read-only.
 
 ```bash
-deploy/images/push-base.sh 20261227           # builds both and pushes nothing: 700 MB of sources the first time
-docker login ghcr.io                          # a token with write:packages, for this only
-deploy/images/push-base.sh 20261227 --push    # the sources first, then base
+deploy/images/push-base.sh 20261227-2           # builds it and pushes nothing
+docker login ghcr.io                            # a token with write:packages, for this only
+deploy/images/push-base.sh 20261227-2 --push
 ```
 
 1. **Test it before `--push`:** `deploy/build-image.sh base my-base` gives the image for this machine's processor, for
    `moat run --image ./my-base`.
-2. **The first time, make both packages public** in their settings on GitHub. They are private at first.
-3. The script says the digest of `base`.
+2. The script says the digest of `base`.
 
-**What was published is never deleted or replaced**, neither `base` nor its sources. A version of Moat that names a digest
-stops working without it, and the sources have to be there as long as the image is. The script takes no tag that is there
-already.
+**What was published is never replaced**, and an image whose digest is in a release is never deleted: that version of
+Moat stops working without it. The script takes no tag that is there already, and an image with a new one gets the
+packages that Debian has at that time.
 
 ### The key
 
