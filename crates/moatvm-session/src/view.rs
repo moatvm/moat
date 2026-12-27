@@ -17,9 +17,9 @@ use tokio::sync::oneshot;
 
 use crate::filter::Filter;
 use crate::keys::{Key, Keys};
-use crate::menu;
+use crate::menu::{self, BACK, Menu};
 use crate::outbox::Outbox;
-use crate::tell::{Teller, plain};
+use crate::tell::{Style, Teller, plain};
 use crate::terminal::{self, INPUT_PAUSE, RawMode, Sink};
 use crate::wire::{self, Control, Event};
 use crate::{Error, Result};
@@ -93,6 +93,9 @@ struct Display {
     answered: Answered,
     /// Whether all of the question is on the screen.
     takes_yes: bool,
+    /// The keys that the menu offers, and the one that Enter stands for.
+    keys: Vec<u8>,
+    selected: u8,
     /// Since when the menu shows the first question as it is.
     since: Instant,
     /// Since when it is the first one, whatever request it shows.
@@ -115,6 +118,8 @@ pub(crate) fn view(stream: UnixStream, key: Key, mut teller: Teller) -> Result<V
             questions: Vec::new(),
             answered: Answered::default(),
             takes_yes: false,
+            keys: Vec::new(),
+            selected: BACK,
             since: Instant::now(),
             first_since: Instant::now(),
             rung: 0,
@@ -265,6 +270,24 @@ impl View {
 
     /// Something was typed while the menu is shown. Returns false if the user leaves.
     fn choose(&self, typed: &[u8]) -> bool {
+        let up = match typed {
+            b"\x1b[A" | b"\x1bOA" => Some(true),
+            b"\x1b[B" | b"\x1bOB" => Some(false),
+            _ => None,
+        };
+        if let Some(up) = up {
+            let mut display = self.display();
+            display.selected = Menu::next_to(&display.keys, display.selected, up);
+            display.draw_menu(self.key);
+            return true;
+        }
+        // Enter is the key that is selected, with all that holds for it. If the question changes just now, that is too soon
+        // for an answer.
+        let selected = [self.display().selected];
+        let typed = match typed {
+            b"\r" => &selected,
+            _ => typed,
+        };
         if let [key] = *typed {
             let mut display = self.display();
             if let Some(answer) = display.questions.first().and_then(|first| menu::answer(first, key)) {
@@ -325,15 +348,23 @@ impl Display {
         if !self.menu {
             return;
         }
-        let menu = menu::draw(&self.session, key, &self.questions, terminal::size());
+        let menu = menu::draw(&self.session, key, &self.questions, self.selected, terminal::size());
         if menu.takes_yes && !self.takes_yes {
             // All of the question is there only now.
             self.since = Instant::now();
         }
         self.takes_yes = menu.takes_yes;
+        if !menu.keys.contains(&self.selected) {
+            self.selected = BACK;
+        }
+        self.keys = menu.keys;
         let text = match std::env::var("NO_COLOR") {
             Ok(set) if !set.is_empty() => menu::without_colors(&menu.text),
             _ => menu.text,
+        };
+        let text = match Style::of_stderr() {
+            Some(_) => text,
+            None => menu::without_signs(&text),
         };
         self.sink.write_plain(format!("\x1b[2J{text}").as_bytes());
     }
@@ -341,6 +372,7 @@ impl Display {
     fn shows_another(&mut self) {
         self.since = Instant::now();
         self.first_since = self.since;
+        self.selected = BACK;
     }
 
     /// The session has other questions now.
@@ -358,6 +390,14 @@ impl Display {
                 self.shows_another();
             } else if first_changed {
                 self.since = Instant::now();
+                // A yes was for the request before. A no holds whatever is shown, so it stays.
+                let answer = self
+                    .questions
+                    .first()
+                    .and_then(|first| menu::answer(first, self.selected));
+                if answer.is_some_and(Answer::is_yes) {
+                    self.selected = BACK;
+                }
             }
             self.draw_menu(key);
         }

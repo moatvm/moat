@@ -658,10 +658,17 @@ fn the_user_is_asked_in_the_menu_and_nowhere_else() {
     pty.forget();
     pty.type_in(b"n");
     pty.wait_for("read from \x1b[1mother.invalid");
+    // Enter means the answer that is selected, but not sooner than its key.
+    for _ in 0..6 {
+        pty.type_in(b"\x1b[A");
+        thread::sleep(Duration::from_millis(20));
+    }
+    pty.type_in(b"\r");
     pty.type_in(b"n");
     read();
     assert_eq!(setup.session().info().expect("info").questions, 1);
-    pty.type_in(b"o");
+    // It is still "yes, but only this request".
+    pty.type_in(b"\r");
     pty.wait_for("<GET /four 502>");
     assert!(pty.seen.contains("<POST /three 403>"), "{:?}", pty.seen);
     assert_eq!(setup.session().info().expect("info").questions, 0);
