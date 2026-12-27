@@ -2,7 +2,7 @@
 //! leaves it for the next session.
 //!
 //! The sign-in is on a small disk that only VMs read and write. Nothing here looks at it: this code knows the number of
-//! the disk, and has shell scripts in the VM copy one file from it and back. `docs/sign-ins.md` says why.
+//! the disk and the key for it, and has `moat-init` in the VM copy one file from it and back. `docs/sign-ins.md` says why.
 
 use std::fs;
 use std::io;
@@ -12,43 +12,25 @@ use std::time::Duration;
 
 use moatvm_proto::Exec;
 use moatvm_proto::host::{Dial, Guest, Limits};
+use moatvm_proto::seal::{self, Key};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::Provider;
-use crate::{Error, Repository, Result, state};
+use crate::{Error, Repository, Result, secret, state};
 
 /// The disk in the VM: the first one after those of the root file system.
 const DISK: &str = "/dev/vdc";
-/// How large the file can be. Those of Claude Code and Codex have some thousand bytes.
-const MAX: u32 = 64 << 10;
-/// How long a script may take.
+/// How long the copy may take.
 const TIME: Duration = Duration::from_secs(10);
-/// Exit code of [`TAKE_BACK`] if the file is larger than [`MAX`].
-const TOO_LARGE: u8 = 3;
-/// Exit code of [`HAND_OVER`] if there is a file already.
-const HAS_ITS_OWN: u8 = 4;
+/// It is also a program that encrypts the file and decrypts it, because an image may have no such program.
+const MOAT_INIT: &str = "/sbin/moat-init";
 
 /// Lets the agent use the disk, as root. In the VM that keeps nobody from anything: root there may be the attacker too.
-const OPEN: &str = r#"chmod 666 "$1""#;
-
-/// Writes the file with what is on the disk, unless there is nothing on it. If the image has a file of its own, the disk is
-/// not for that one. As the agent's user; `$file` is set. Arguments: the disk, the size of what is on it.
-const HAND_OVER: &str = r#"set -eu
-umask 077
-if [ -e "$file" ]; then exit 4; fi
-if [ -z "$(head -c 1 "$1" | tr -d '\0')" ]; then exit 0; fi
-mkdir -p "${file%/*}"
-head -c "$2" "$1" | tr -d '\0' >"$file"
-"#;
-
-/// Writes the file to the disk, with zeros after it. Without a file, because the user has signed out, there are only zeros.
-/// Same user, variable and arguments.
-const TAKE_BACK: &str = r#"set -eu
-if [ ! -f "$file" ]; then file=/dev/null; fi
-if [ "$(wc -c <"$file")" -gt "$2" ]; then exit 3; fi
-{ cat "$file"; head -c "$2" /dev/zero; } | head -c "$2" >"$1"
-sync
-"#;
+const OPEN: &str = r#"chmod 666 "$2""#;
+/// Writes the file with what is on the disk, as the agent's user. `$file` is set. Arguments: `moat-init`, the disk.
+const HAND_OVER: &str = r#"exec "$1" unseal "$2" "$file""#;
+/// Writes the file to the disk. Same user, variable and arguments.
+const TAKE_BACK: &str = r#"exec "$1" seal "$file" "$2""#;
 
 /// A sign-in that is kept for one repository.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,8 +82,8 @@ impl SignIn {
         Ok(all)
     }
 
-    /// Forgets that the user wants any to be kept, and returns what there was. The disks have to be removed after that: on
-    /// macOS with `forget_disk`, on Linux by `moat-vmd`, which has them.
+    /// Forgets that the user wants any to be kept, and returns what there was. The key and the disks have to be removed
+    /// after that: with [`forget_key`], and on macOS with `forget_disk`, on Linux by `moat-vmd`, which has them.
     pub fn forget_all(state: &Path) -> Result<Vec<Self>> {
         let all = Self::all(state)?;
         for file in records(state)? {
@@ -128,6 +110,12 @@ impl SignIn {
     pub fn number(&self) -> NonZeroU64 {
         self.disk
     }
+}
+
+/// Removes the key for the disks, so that nothing opens a copy of one either. A session that runs has its own already, and
+/// one that starts after this makes a new one.
+pub fn forget_key(state: &Path) -> Result<()> {
+    secret::forget(state).map_err(|e| Error::io("remove the key for the sign-ins", e))
 }
 
 /// Removes a disk. A VM that runs goes on with it, but then it is gone with the VM.
@@ -170,31 +158,51 @@ fn records(state: &Path) -> Result<Vec<PathBuf>> {
     Ok(records)
 }
 
-/// Gives the agent the sign-in that is on the disk, if there is one.
-pub(crate) fn hand_over<D: Dial>(sign_in: &SignIn, guest: &Guest<D>, agent: &Exec) -> io::Result<()> {
-    run(guest, &Exec::default(), OPEN, DISK)?;
-    copy(sign_in.provider, guest, agent, HAND_OVER, DISK)
+/// Copies the sign-in between the disk and the agent. It has the key, so that only VMs see what is on the disk.
+pub(crate) struct Keeper {
+    provider: Provider,
+    key: Key,
 }
 
-/// Leaves the agent's sign-in on the disk for the next session, or nothing if the user has signed out. Nothing else may
-/// run in the guest any more.
-pub(crate) fn take_back<D: Dial>(sign_in: &SignIn, guest: &Guest<D>, agent: &Exec) -> io::Result<()> {
-    copy(sign_in.provider, guest, agent, TAKE_BACK, DISK)
+impl Keeper {
+    /// If `may_ask`, macOS can ask the user whether Moat may have the key.
+    pub fn new(sign_in: &SignIn, state: &Path, may_ask: bool) -> io::Result<Self> {
+        Ok(Self {
+            provider: sign_in.provider,
+            key: secret::for_disk(state, sign_in.disk.get(), may_ask)?,
+        })
+    }
+
+    /// Gives the agent the sign-in that is on the disk, if there is one. Returns false if it was encrypted with another key,
+    /// or if somebody has changed it: then the user has to sign in again, and that is kept.
+    pub fn hand_over<D: Dial>(&self, guest: &Guest<D>, agent: &Exec) -> io::Result<bool> {
+        run(guest, &Exec::default(), OPEN, [MOAT_INIT, DISK])?;
+        self.copy(guest, agent, HAND_OVER, [MOAT_INIT, DISK])
+    }
+
+    /// Leaves the agent's sign-in on the disk for the next session, or nothing if the user has signed out. Nothing else may
+    /// run in the guest any more.
+    pub fn take_back<D: Dial>(&self, guest: &Guest<D>, agent: &Exec) -> io::Result<()> {
+        self.copy(guest, agent, TAKE_BACK, [MOAT_INIT, DISK]).map(drop)
+    }
+
+    fn copy<D: Dial>(&self, guest: &Guest<D>, agent: &Exec, script: &str, args: [&str; 2]) -> io::Result<bool> {
+        let mut exec = agent.clone();
+        exec.env.insert(seal::KEY_VARIABLE.to_owned(), seal::format(&self.key));
+        run(
+            guest,
+            &exec,
+            &format!("file={}\n{script}", self.provider.sign_in_file()),
+            args,
+        )
+    }
 }
 
-fn copy<D: Dial>(provider: Provider, guest: &Guest<D>, agent: &Exec, script: &str, disk: &str) -> io::Result<()> {
-    run(
-        guest,
-        agent,
-        &format!("file={}\n{script}", provider.sign_in_file()),
-        disk,
-    )
-}
-
-/// Runs a script in the guest. What it prints is not in the error, because it could be from the sign-in.
-fn run<D: Dial>(guest: &Guest<D>, like: &Exec, script: &str, disk: &str) -> io::Result<()> {
+/// Runs a script in the guest. What it prints is not in the error, because the guest could say anything. Returns false for
+/// [`seal::NOT_OPENED`].
+fn run<D: Dial>(guest: &Guest<D>, like: &Exec, script: &str, args: [&str; 2]) -> io::Result<bool> {
     let exec = Exec {
-        args: ["sh", "-c", script, "moat", disk, &MAX.to_string()]
+        args: ["sh", "-c", script, "moat", args[0], args[1]]
             .map(str::to_owned)
             .to_vec(),
         cwd: "/".to_owned(),
@@ -206,9 +214,10 @@ fn run<D: Dial>(guest: &Guest<D>, like: &Exec, script: &str, disk: &str) -> io::
         time: TIME,
     };
     match guest.run(&exec, limits).map_err(io::Error::other)?.exit.code {
-        0 => Ok(()),
-        TOO_LARGE => Err(io::Error::other(format!("it is larger than {} KiB", MAX >> 10))),
-        HAS_ITS_OWN => Err(io::Error::other(
+        0 => Ok(true),
+        seal::NOT_OPENED => Ok(false),
+        seal::TOO_LARGE => Err(io::Error::other(format!("it is larger than {} KiB", seal::MAX >> 10))),
+        seal::HAS_ITS_OWN => Err(io::Error::other(
             "the image or the setup has brought one. The kept one stays as it is",
         )),
         code => Err(io::Error::other(format!("exit code {code} in the guest"))),
@@ -218,7 +227,7 @@ fn run<D: Dial>(guest: &Guest<D>, like: &Exec, script: &str, disk: &str) -> io::
 #[cfg(test)]
 #[cfg(target_os = "linux")]
 mod tests {
-    use std::os::unix::fs::{MetadataExt, symlink};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::process::Command;
 
     use rustix::process::{getegid, geteuid};
@@ -250,9 +259,24 @@ mod tests {
             }
         }
 
-        fn copy(&self, provider: Provider, agent: &Exec, script: &str) -> io::Result<()> {
-            let disk = self.0.join("disk").display().to_string();
-            copy(provider, &guest(), agent, script, &disk)
+        fn copy(&self, provider: Provider, agent: &Exec, script: &str) -> io::Result<bool> {
+            self.copy_with([1; 32], provider, agent, script)
+        }
+
+        fn copy_with(&self, key: Key, provider: Provider, agent: &Exec, script: &str) -> io::Result<bool> {
+            // There is no `moat-init` here, but this program has its code.
+            let init = self.0.join("moat-init");
+            let this = std::env::current_exe().expect("this program");
+            let text = format!(
+                "#!/bin/sh\nMOAT_TEST_SEAL=\"$1\n$2\n$3\" exec '{}' --exact sign_ins::tests::moat_init --nocapture\n",
+                this.display()
+            );
+            if !init.exists() {
+                fs::write(&init, text).expect("write");
+                fs::set_permissions(&init, PermissionsExt::from_mode(0o755)).expect("chmod");
+            }
+            let args = [init, self.0.join("disk")].map(|path| path.display().to_string());
+            Keeper { provider, key }.copy(&guest(), agent, script, [&args[0], &args[1]])
         }
 
         fn disk(&self) -> Vec<u8> {
@@ -274,6 +298,19 @@ mod tests {
         }
     }
 
+    /// Not a test: what [`Setup::copy`] runs in the guest.
+    #[test]
+    fn moat_init() {
+        if let Ok(args) = std::env::var("MOAT_TEST_SEAL") {
+            let args: Vec<_> = ["moat-init"]
+                .into_iter()
+                .chain(args.lines())
+                .map(str::to_owned)
+                .collect();
+            std::process::exit(moatvm_init::seal::main(&args).expect("a command").into());
+        }
+    }
+
     #[test]
     fn the_next_agent_gets_the_file_and_nothing_else() {
         for (provider, path) in [
@@ -290,11 +327,9 @@ mod tests {
             fs::write(dir.join("settings.json"), "a hook").expect("write");
             fs::write(&file, "{\"token\": \"long\"}\n").expect("write");
             setup.copy(provider, &first, TAKE_BACK).expect("take back");
-            // What was there before is not behind something shorter.
             fs::write(&file, "{}\n").expect("write");
             setup.copy(provider, &first, TAKE_BACK).expect("take back");
-            let disk = setup.disk();
-            assert!(disk.starts_with(b"{}\n") && disk[3..].iter().all(|&b| b == 0));
+            assert!(!setup.disk().windows(5).any(|part| part == b"token"));
 
             let next = setup.agent("next");
             setup.copy(provider, &next, HAND_OVER).expect("hand over");
@@ -326,15 +361,33 @@ mod tests {
     #[test]
     fn who_has_signed_out_stays_signed_out() {
         let setup = Setup::new("out");
-        fs::write(setup.0.join("disk"), {
-            let mut disk = b"token".to_vec();
-            disk.resize(1 << 20, 0);
-            disk
-        })
-        .expect("write");
+        fs::write(setup.0.join("disk"), vec![b'x'; 1 << 20]).expect("write");
         let agent = setup.agent("home");
         setup.copy(Provider::Anthropic, &agent, TAKE_BACK).expect("take back");
-        assert!(setup.disk().iter().all(|&b| b == 0));
+        let next = setup.agent("next");
+        assert!(setup.copy(Provider::Anthropic, &next, HAND_OVER).expect("hand over"));
+        assert!(!setup.0.join("next/.claude").exists());
+    }
+
+    /// The key was lost, or somebody has written to the disk. The user is told, and can sign in again.
+    #[test]
+    fn a_disk_that_nobody_can_open_is_used_again() {
+        let setup = Setup::new("lost");
+        let agent = setup.agent("home");
+        let file = setup.0.join("home/.claude/.credentials.json");
+        let copy = |byte, script| {
+            setup
+                .copy_with([byte; 32], Provider::Anthropic, &agent, script)
+                .expect("copy")
+        };
+        fs::write(setup.0.join("disk"), vec![b'x'; 1 << 20]).expect("write");
+        assert!(!copy(1, HAND_OVER) && !file.exists());
+        fs::create_dir(file.parent().expect("a directory")).expect("mkdir");
+        fs::write(&file, "token").expect("write");
+        copy(1, TAKE_BACK);
+        fs::remove_file(&file).expect("remove");
+        assert!(!copy(2, HAND_OVER) && !file.exists());
+        assert!(copy(1, HAND_OVER) && file.exists());
     }
 
     #[test]
@@ -360,16 +413,19 @@ mod tests {
         let agent = setup.agent("home");
         let file = setup.0.join("home/.claude/.credentials.json");
         fs::create_dir(file.parent().expect("a directory")).expect("mkdir");
-        let largest = vec![b'x'; MAX as usize];
+        let largest = vec![b'x'; seal::MAX];
         fs::write(&file, &largest).expect("write");
         setup.copy(Provider::Anthropic, &agent, TAKE_BACK).expect("the largest");
-        assert_eq!(&setup.disk()[..MAX as usize], largest);
-        fs::write(&file, vec![b'y'; MAX as usize + 1]).expect("write");
+        let before = setup.disk();
+        fs::write(&file, vec![b'y'; seal::MAX + 1]).expect("write");
         let error = setup
             .copy(Provider::Anthropic, &agent, TAKE_BACK)
             .expect_err("too large");
         assert_eq!(error.to_string(), "it is larger than 64 KiB");
-        assert_eq!(setup.disk()[0], b'x', "the one from before is still there");
+        assert_eq!(setup.disk(), before, "the one from before is still there");
+        fs::remove_file(&file).expect("remove");
+        setup.copy(Provider::Anthropic, &agent, HAND_OVER).expect("hand over");
+        assert_eq!(fs::read(&file).expect("read"), largest);
 
         // It never ends, and is no file.
         fs::remove_file(&file).expect("remove");

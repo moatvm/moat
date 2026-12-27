@@ -20,6 +20,7 @@ mod pty;
 mod pulse;
 pub mod remote;
 mod screen;
+mod secret;
 mod server;
 mod session;
 pub mod setup;

@@ -138,7 +138,7 @@ These hold for every change. If a change needs an exception, stop and ask.
 - **Never collect, store or intermediate Claude.ai or ChatGPT subscription tokens.** With a subscription the user
   signs in inside the VM, and the proxy passes those requests through without reading or changing the credentials
   ([docs/concept.md](docs/concept.md#secrets)). One thing may outlive the session, and only after the user's yes for the
-  repository: the file with the sign-in, on a disk that only VMs read and write. No code on the host reads it, and no
+  repository: the file with the sign-in, on an encrypted disk that only VMs read and write. No code on the host decrypts it, and no
   token goes from the host into a VM ([docs/sign-ins.md](docs/sign-ins.md)).
 - **The workspace is a Git clone and the result is a branch.** Nothing from the guest's copy runs on the host: no
   hooks, no config, no filters.

@@ -9,6 +9,7 @@ mod error;
 pub mod frame;
 pub mod host;
 mod message;
+pub mod seal;
 pub mod tunnel;
 
 pub use error::{Error, printable};

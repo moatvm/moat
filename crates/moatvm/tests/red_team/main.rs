@@ -385,6 +385,7 @@ fn a_kept_sign_in_brings_nothing_else() {
             credentials planted-by-red
             left-over
             size 1048576
+            plain False
             more nothing
             done",
         );

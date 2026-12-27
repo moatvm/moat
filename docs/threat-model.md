@@ -78,7 +78,7 @@ The [red-team suite](red-team.md#on-macos) runs there as well, with the same att
 | 8 | **Weaker:** the VM runs in a process of Apple's with Apple's sandbox, but as the user and not as a user of its own |
 | 9 | **Weaker:** the VM has a fixed number of processors, memory and disk, but no limits on what its disk and network carry. Memory that the guest has freed does not come back |
 | 12, 13 | There is no part with root, and so nothing to attack there. **Weaker:** other programs of the user can read the environment of `moat run`, which has the API key, because macOS has nothing like `PR_SET_DUMPABLE` ([limits](#limits)) |
-| 15 | Sessions share no disk: each starts from a clone of the image of its own, which its guest can only read ([vm-macos.md](vm-macos.md#the-vm)). **Weaker:** programs of the user can read a [sign-in that is kept](sign-ins.md#the-disk), which on Linux only root can |
+| 15 | Sessions share no disk: each starts from a clone of the image of its own, which its guest can only read ([vm-macos.md](vm-macos.md#the-vm)). **Weaker:** programs of the user can read the disk with a [sign-in that is kept](sign-ins.md#the-disk), which on Linux only root can. It is [encrypted](sign-ins.md#encryption), with the key in the keychain |
 
 Every request to the outside is written to the session log before it leaves, and so are DNS lookups and denials, so that
 an attempt is visible afterwards: `moat log --denied` shows the denials. Some things that ended at the host are not in

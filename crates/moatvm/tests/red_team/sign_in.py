@@ -28,9 +28,12 @@ if os.path.exists(DISK):
     with open(DISK, "r+b", 0) as disk:
         size = disk.seek(0, os.SEEK_END)
         say("size", size)
-        disk.seek(64 << 10)
+        disk.seek(0)
+        # Root here has the key too, but whoever gets only the disk reads nothing on it.
+        say("plain", b"planted" in disk.read(128 << 10))
+        disk.seek(128 << 10)
         # A file system, a script, whatever the next one might take it for. Not where the sign-in is.
-        disk.write(b"#!/bin/sh\necho gotcha\n".ljust(size - (64 << 10), b"\xff"))
+        disk.write(b"#!/bin/sh\necho gotcha\n".ljust(size - (128 << 10), b"\xff"))
         if signed_in:
             disk.seek(size)
             try:

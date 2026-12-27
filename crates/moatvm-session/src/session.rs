@@ -27,7 +27,7 @@ use crate::agent::Agent;
 use crate::pulse::{self, Pulse};
 use crate::server::{About, Server};
 use crate::setup::{self, Install, Origin, Script, Step};
-use crate::sign_ins::{self, SignIn};
+use crate::sign_ins::{Keeper, SignIn};
 use crate::signals::Signals;
 use crate::state::{self, SessionDir};
 use crate::terminal::Streams;
@@ -166,8 +166,8 @@ pub struct Session {
     exec: Exec,
     /// What has to happen before it can run.
     setup: Vec<Step>,
-    /// The sign-in, if the VM has the disk with it.
-    sign_in: Option<SignIn>,
+    /// For the sign-in, if the VM has the disk with it.
+    keeper: Option<Keeper>,
     /// Whether the agent has got it. Otherwise what is on the disk stays as it is.
     handed_over: bool,
     exit: Option<Exit>,
@@ -246,6 +246,16 @@ impl Session {
         })
         .map_err(|e| Error::io("write the session log", e))?;
 
+        // Before the VM: without the key it needs no disk, and what is there stays as it is.
+        let sign_in = sign_in.and_then(
+            |sign_in| match Keeper::new(&sign_in, &machine.state, server.has_terminal()) {
+                Ok(keeper) => Some((sign_in, keeper)),
+                Err(e) => {
+                    server.say(&format!("this session goes on without the sign-in that is kept: {e}"));
+                    None
+                }
+            },
+        );
         progress("starting the VM");
         let NewVm {
             vm,
@@ -257,12 +267,12 @@ impl Session {
         } = source.prepare(
             dir.number(),
             &image.open()?,
-            sign_in.as_ref().map(SignIn::number),
+            sign_in.as_ref().map(|(sign_in, _)| sign_in.number()),
             &|files| signals.also_remove(files.to_owned()),
         )?;
         // The image can have taken minutes. Not before the VM has the disk: whoever forgets the sign-in from now on finds
         // the disk and removes it.
-        let sign_in = sign_in.filter(|sign_in| sign_in.is_wanted(&repository, &machine.state));
+        let sign_in = sign_in.filter(|(sign_in, _)| sign_in.is_wanted(&repository, &machine.state));
         if sign_in.is_some() {
             server.say(if kept.is_some() {
                 "the sign-in is kept for this repository. moat sign-ins forget removes it"
@@ -318,7 +328,7 @@ impl Session {
                 tty: None,
             },
             setup,
-            sign_in: sign_in.filter(|_| kept.is_some()),
+            keeper: sign_in.filter(|_| kept.is_some()).map(|(_, keeper)| keeper),
             handed_over: false,
             guest,
             vm,
@@ -453,9 +463,17 @@ impl Session {
     pub fn run(&mut self) -> Result<Exit> {
         let server = &self.server.0;
         // Not before: the scripts of the setup have no use for it.
-        if let Some(sign_in) = &self.sign_in {
-            match sign_ins::hand_over(sign_in, &self.guest, &self.exec) {
-                Ok(()) => self.handed_over = true,
+        if let Some(keeper) = &self.keeper {
+            match keeper.hand_over(&self.guest, &self.exec) {
+                Ok(opened) => {
+                    self.handed_over = true;
+                    if !opened {
+                        server.say(
+                            "the key for the sign-in that is kept does not fit any more, or somebody has changed it. Sign in \
+                             again, and that is kept",
+                        );
+                    }
+                }
                 Err(e) => server.say(&format!("the sign-in from before is not there: {e}")),
             }
         }
@@ -493,7 +511,7 @@ impl Session {
             repository,
             exec,
             setup: _,
-            sign_in,
+            keeper,
             handed_over,
             exit,
         } = self;
@@ -513,8 +531,8 @@ impl Session {
         let collected = repository.collect(&guest, &exec, &mut file);
         drop(file);
         let mut left_behind = Vec::new();
-        if let Some(sign_in) = sign_in.filter(|_| handed_over)
-            && let Err(e) = sign_ins::take_back(&sign_in, &guest, &exec)
+        if let Some(keeper) = keeper.filter(|_| handed_over)
+            && let Err(e) = keeper.take_back(&guest, &exec)
         {
             left_behind.push(format!("the sign-in is not kept: {e}"));
         }

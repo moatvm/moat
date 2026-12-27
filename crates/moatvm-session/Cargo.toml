@@ -37,6 +37,8 @@ moatvm-vmd.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 # How much memory Git takes: `proc_pid_rusage` has no safe binding.
 libc = "0.2"
+# The key for the sign-ins that are kept is in the keychain. The proxy needs it as well, for the certificates of the system.
+security-framework = "3.7"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The guest's side, for tests without a VM.

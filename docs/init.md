@@ -17,6 +17,7 @@ rootfs converter puts it at `/sbin/moat-init`, and the kernel starts it with `in
 | Starting, signalling and reaping processes | `src/processes.rs` |
 | Files | `src/files.rs` |
 | The clock | `src/clock.rs` |
+| `moat-init seal` and `unseal`: the encrypted copy of a [sign-in](sign-ins.md#encryption) that is kept, a program of its own and not PID 1 | `src/seal.rs` |
 | System calls that need `unsafe` | `src/sys.rs` |
 
 ## What it does not protect
@@ -24,6 +25,7 @@ rootfs converter puts it at `/sbin/moat-init`, and the kernel starts it with `in
 **`moat-init` is not a security boundary.** The agent may be root in the VM and can then do to PID 1 what it likes.
 Everything that holds the agent back is on the host: the network, the proxy, and a host side that believes nothing the
 guest says ([proto.md](proto.md#what-the-host-may-rely-on)). `moat-init` gets no secret that the agent must not have.
+The [key for a sign-in](sign-ins.md#encryption) that is kept is none: it opens only what the agent gets anyway.
 
 Two things it does keep up, because they cost nothing and make life harder for code that is not root:
 

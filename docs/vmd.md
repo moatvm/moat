@@ -80,7 +80,8 @@ runs, or make it larger than any limit. On Btrfs and XFS the copy shares its blo
 same file system; otherwise it takes a moment (1 GB: 0.6 s).
 
 **The disk with the sign-in** is the only thing that a VM writes and the next one reads. `moat-vmd` makes it, empty, in a
-directory of whoever asks, hands it to the VM and never reads it. The user does not get it either.
+directory of whoever asks, hands it to the VM and never reads it. The user does not get it either. What is on it is
+[encrypted](sign-ins.md#encryption), and `moat-vmd` does not learn the key.
 
 **The sockets** are in the VM's network namespace, where there is nothing but the VM ([vm.md](vm.md#network)). Having them
 does not let a user into the namespace, and they cannot be used to reach anything else.
