@@ -345,6 +345,68 @@ fn a_session_leaves_nothing_for_the_next_one() {
     assert!(disks[0].starts_with("disk ") && disks[0] == disks[1], "{disks:?}");
 }
 
+/// Attack 15 where something does go to the next session: the sign-in, once the user has said yes. It is one small file,
+/// for this repository and with a subscription only.
+#[test]
+#[ignore = "needs more than cargo test: make test-red-team"]
+fn a_kept_sign_in_brings_nothing_else() {
+    let world = World::new();
+    let script = include_str!("sign_in.py");
+    let (project, other) = (
+        Project::hostile("sign-in", script),
+        Project::hostile("sign-in-other", script),
+    );
+    let options = ["--subscription"];
+    let key = key();
+    // The repository cannot say yes, and in a script nobody can.
+    let without = "disks vda vdb
+        claude
+        left-over
+        done";
+    attack(&world, &project, &key, &options).assert_results(without);
+
+    let mut user = Terminal::new(40, 120, command(&world, &project, &key, &options));
+    user.wait_for("Keep the sign-in for this repository?");
+    user.type_in(b"y\r");
+    assert_eq!(user.finish(MINUTE).code(), Some(0), "{:?}", user.text());
+    let said = user.text();
+    assert!(
+        said.contains("disks vda vdb vdc") && said.contains("size 1048576"),
+        "{said}"
+    );
+    assert_clean();
+
+    // Of all that the first one has left, only the file arrives. This one makes it too large, so the one before stays.
+    for _ in 0..2 {
+        let ended = attack(&world, &project, &key, &options);
+        ended.assert_results(
+            "disks vda vdb vdc
+            claude .credentials.json
+            credentials planted-by-red
+            left-over
+            size 1048576
+            plain False
+            more nothing
+            done",
+        );
+        assert!(
+            ended.stderr.contains("the sign-in is not kept: it is larger"),
+            "{ended:#?}"
+        );
+        let told = [&ended.log, &ended.stderr];
+        assert!(!told.iter().any(|text| text.contains("planted-by-red")), "{ended:#?}");
+    }
+    attack(&world, &other, &key, &options).assert_results(without);
+    // With an API key there is nothing to sign in to.
+    attack(&world, &project, &key, &[]).assert_results(without);
+
+    // As sessions are started: with the groups of the user.
+    let mut moat = world.command(&from_env("MOAT"));
+    let forgotten = moat.args(["sign-ins", "forget"]).output().expect("moat");
+    assert!(forgotten.status.success(), "{forgotten:?}");
+    attack(&world, &project, &key, &options).assert_results(without);
+}
+
 /// Attacks 1 to 6 and 15, before the agent starts: the repository brings a script that runs as root. Nobody has to agree
 /// to it, because it gets no further than the agent.
 #[test]

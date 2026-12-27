@@ -18,6 +18,7 @@ mod files;
 mod net;
 #[cfg(target_os = "linux")]
 pub mod processes;
+pub mod seal;
 #[cfg(target_os = "linux")]
 pub mod serve;
 #[cfg(target_os = "linux")]

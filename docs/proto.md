@@ -10,6 +10,7 @@ network policy is.
 | Messages | `crates/moatvm-proto/src/message.rs` |
 | Host side: the client `Guest` | `crates/moatvm-proto/src/host.rs` |
 | Bytes between a connection and a TCP socket, for both sides | `crates/moatvm-proto/src/tunnel.rs` |
+| What both sides know about [`moat-init seal`](sign-ins.md#encryption) | `crates/moatvm-proto/src/seal.rs` |
 | Guest side | `crates/moatvm-init/src/serve.rs` |
 
 The crate has no code for one platform or hypervisor. Whoever holds the VM implements `Dial`: open a stream to a vsock
@@ -110,4 +111,4 @@ whatever they like. The host side therefore treats every byte as an attack:
 Whoever shows it to the user decides what to filter; `moat run` has [a filter for terminals](run.md#terminal).
 
 **Secrets:** the environment is never in an error message or in `Debug` output, on either side. It should hold only
-placeholders, but a user can put anything into it.
+placeholders, but a user can put anything into it, and the copy of a sign-in gets its [key](sign-ins.md#encryption) there.

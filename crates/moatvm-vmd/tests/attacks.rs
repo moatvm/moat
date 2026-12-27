@@ -29,7 +29,7 @@ const SMALL: Size = Size {
     vcpus: 1,
     memory_mib: 128,
 };
-const PREPARE: [u64; 5] = [3, 1, 1, 128, 0];
+const PREPARE: [u64; 6] = [4, 1, 1, 128, 0, 0];
 
 /// Enough for a VM that is never booted.
 fn image() -> File {
@@ -42,7 +42,12 @@ fn image() -> File {
 }
 
 fn vm() -> moatvm_vm::Result<NewVm> {
-    client::prepare(Path::new(SOCKET), SMALL, 0, &image())
+    vm_with(None)
+}
+
+/// A VM with the disk that has this number.
+fn vm_with(kept: Option<u64>) -> moatvm_vm::Result<NewVm> {
+    client::prepare(Path::new(SOCKET), SMALL, 0, &image(), kept)
 }
 
 /// The VMs there are, by their network namespaces and cgroups.
@@ -156,10 +161,10 @@ fn noise_does_no_harm() {
         let Ok(socket) = dial() else { continue };
         connections += 1;
         for _ in 0..1 + byte() % 5 {
-            let mut words = [3, byte() as u64 % 8, byte() as u64 % 10, 128, 0];
-            words[byte() % 5] ^= if byte() % 4 == 0 { 1 << (byte() % 64) } else { 0 };
+            let mut words = [4, byte() as u64 % 9, byte() as u64 % 10, 128, 0, byte() as u64 % 3];
+            words[byte() % 6] ^= if byte() % 4 == 0 { 1 << (byte() % 64) } else { 0 };
             let mut message = bytes(&words);
-            message.resize([40, 40, 40, 0, 1, 39, 41, 5000][byte() % 8], 0xff);
+            message.resize([48, 48, 48, 0, 1, 47, 49, 5000][byte() % 8], 0xff);
             let copies = [0, 1, 1, 1, 2, 7, 8, 250][byte() % 8];
             let file = if byte() % 4 == 0 { &null } else { &image };
             // It may have closed the connection already.
@@ -171,6 +176,9 @@ fn noise_does_no_harm() {
     eprintln!("{connections} connections");
     wait_until("VMs of nobody", 20, || vms().is_empty());
     wait_until("no VM any more", 20, || vm().is_ok());
+    for number in 1..3 {
+        client::forget_kept(Path::new(SOCKET), number).expect("remove the disks it has asked for");
+    }
 }
 
 #[test]
@@ -179,9 +187,10 @@ fn a_connection_is_one_vm() {
     let image = image();
     for (what, then) in [
         ("another VM", PREPARE),
-        ("a connection before it runs", [3, 3, 0, 0, 0]),
-        ("its copies away", [3, 6, 0, 0, 0]),
-        ("another version", [1, 2, 0, 0, 0]),
+        ("a connection before it runs", [4, 3, 0, 0, 0, 0]),
+        ("its copies away", [4, 6, 0, 0, 0, 0]),
+        ("a sign-in away", [4, 7, 1, 0, 0, 0]),
+        ("another version", [1, 2, 0, 0, 0, 0]),
     ] {
         let socket = dial().expect("connect");
         send(&socket, &bytes(&PREPARE), &image, 1).expect("send");
@@ -314,7 +323,7 @@ fn copies_go_while_vms_start_and_run() {
     fs::write(&path, vec![b'x'; 2 << 20]).expect("write");
     let image = File::open(&path).expect("open");
     fs::remove_file(&path).expect("remove");
-    let vm = || client::prepare(Path::new(SOCKET), SMALL, 0, &image).expect("a VM");
+    let vm = || client::prepare(Path::new(SOCKET), SMALL, 0, &image, None).expect("a VM");
 
     let runs = vm().vm.boot().expect("boot");
     let gone = forget();
@@ -344,13 +353,46 @@ fn copies_go_while_vms_start_and_run() {
     });
     wait_until("VMs without a connection", 10, || vms().is_empty());
 
-    // Nobody can ask for anything with it, and not for somebody else.
-    for (what, request, files) in [("another user", [3, 6, 1, 0, 0], 0), ("a file", [3, 6, 0, 0, 0], 1)] {
+    refused([4, 6, 1, 0, 0, 0], [4, 6, 0, 0, 0, 0]);
+}
+
+/// Nobody can ask for anything together with a request that only removes something, and not for somebody else.
+fn refused(with_a_user: [u64; 6], with_a_file: [u64; 6]) {
+    for (what, request, files) in [("another user", with_a_user, 0), ("a file", with_a_file, 1)] {
         let socket = dial().expect("connect");
-        send(&socket, &bytes(&request), &image, files).expect("send");
+        send(&socket, &bytes(&request), &image(), files).expect("send");
         assert_eq!(answer(&socket).expect("an answer").0, 1, "{what}");
         assert_eq!(answer(&socket), None, "{what}: it goes on");
     }
+}
+
+/// The disk with a sign-in is for one VM at a time, and nobody gets at it but through one.
+#[test]
+#[ignore = "needs KVM, make dist and make install: make test-vmd"]
+fn a_sign_in_is_for_one_vm_at_a_time() {
+    let forget = |number| client::forget_kept(Path::new(SOCKET), number).expect("forget");
+    forget(1);
+    assert!(!forget(1));
+    let first = vm_with(Some(1)).expect("a VM");
+    assert!(first.kept);
+    let without = vm_with(Some(1)).expect("a VM without it");
+    assert!(!without.kept, "two VMs write to one disk");
+    assert!(vm_with(Some(u64::MAX)).expect("a VM with another one").kept);
+    assert!(!vm().expect("a VM that asks for none").kept);
+    let runs = first.vm.boot().expect("boot");
+    assert!(!vm_with(Some(1)).expect("a VM without it").kept);
+    runs.kill().expect("end the VM");
+    let again = vm_with(Some(1)).expect("a VM");
+    assert!(again.kept, "it is free again");
+
+    assert!(forget(1) && forget(u64::MAX));
+    let runs = again.vm.boot().expect("it still has its disk");
+    assert!(vm_with(Some(1)).expect("a VM with a new one").kept);
+    runs.kill().expect("end the VM");
+    drop(without);
+    assert!(forget(1) && !forget(1));
+    wait_until("VMs without a connection", 10, || vms().is_empty());
+    refused([4, 7, 1, 1, 0, 0], [4, 7, 1, 0, 0, 0]);
 }
 
 /// Neither a VM that is told to end nor one whose user is killed leaves anything, booted or not.

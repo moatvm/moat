@@ -5,6 +5,11 @@ new minor version may break things, and says so here.
 
 ## Unreleased
 
+- **Sign in once.** With `--subscription` at a terminal, `moat run` asks whether to keep the sign-in for this
+  repository. After a yes, the next session of the repository does not have to sign in again. The sign-in is on a small
+  encrypted disk that only the VMs read ([docs/sign-ins.md](docs/sign-ins.md)). `moat sign-ins` shows what is kept, and
+  `moat sign-ins forget` removes it.
+- `moat` and `moat-vmd` have to be from the same version again: run `sudo make install` or `install.sh` with the update.
 - GitHub Actions builds the files of a release and attests from which commit. `gh attestation verify` checks it
   ([docs/release.md](docs/release.md#what-proves-what)). The signed checksums stay.
 
@@ -25,8 +30,8 @@ new minor version may break things, and says so here.
 
 The first release.
 
-- `moat run` runs Claude Code, Codex, a shell or a program of yours in a microVM, on Linux on x86_64 (Firecracker) and on
-  macOS on Apple silicon (Virtualization.framework). The result comes back as a Git branch.
+- `moat run` runs Claude Code, Codex, a shell or a program of yours in a microVM, on Linux on x86_64 (Firecracker) and
+  on macOS on Apple silicon (Virtualization.framework). The result comes back as a Git branch.
 - All traffic goes through a proxy that applies a policy per request, with presets for npm, PyPI, Cargo, Go, Maven, apt,
   GitHub, Anthropic and OpenAI. What no rule names is denied, or you are asked.
 - A `moat.toml` in the repository can open more. `moat run` asks once before it uses a new or changed one; scripts say

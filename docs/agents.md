@@ -77,7 +77,8 @@ Here the check is a list of what is allowed, not of what is forbidden, because t
 ### With a ChatGPT subscription
 
 `moat run codex --subscription`: the user signs in inside the VM, as with Claude. Moat never sees, takes or keeps the
-credentials, and they are gone with the session. The way that works without a browser in the VM is the device code
+credentials. They are gone with the session, unless the user has said that Moat shall [keep them](sign-ins.md) on a
+disk of the VM for the next one. The way that works without a browser in the VM is the device code
 (`codex login --device-auth`, which the user has to allow once in the security settings of ChatGPT).
 
 | Host | Allows |
@@ -178,4 +179,3 @@ about Moat. Without `fallocate` no space on the disk is set aside for the result
 
 - More agents with a profile of their own. OpenCode and others work as a command.
 - Private registries.
-- Signing in with a subscription for the length of more than one session: Moat keeps no tokens.

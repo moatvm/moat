@@ -1,11 +1,15 @@
 //! Moat's own directory in the user's home.
 
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use sha2::{Digest, Sha256};
 
 use crate::{Error, Result, workspace};
 
@@ -19,6 +23,7 @@ use crate::{Error, Result, workspace};
 /// | `sessions/<name>.jsonl` | its log |
 /// | `sessions/<name>.txt` | what it said to the user |
 /// | `policies/` | which policies the user has agreed to ([`crate::agreed`]) |
+/// | `sign-ins/` | for which repositories a sign-in is kept, and on macOS the disks with them ([`crate::sign_ins`]) |
 pub(crate) struct SessionDir {
     /// The session's name.
     pub name: String,
@@ -31,11 +36,21 @@ pub(crate) struct SessionDir {
 
 /// Where the user's answers about policies are, below the state directory.
 const POLICIES: &str = "policies";
+/// Where it is written down which sign-ins are kept, below the state directory.
+const SIGN_INS: &str = "sign-ins";
+/// More than so many of the largest files need.
+const MAX_FILE: u64 = 16 << 20;
 
 /// Makes the directories below `state` that every session uses. This comes before anything else makes some there.
 pub(crate) fn prepare(state: &Path) -> Result<()> {
     let images = state.join("images");
-    let dirs = [state.join("work"), sockets(state), logs(state), state.join(POLICIES)];
+    let dirs = [
+        state.join("work"),
+        sockets(state),
+        logs(state),
+        state.join(POLICIES),
+        state.join(SIGN_INS),
+    ];
     let failed = |dir: &Path, e| Error::io(&format!("create {}", dir.display()), e);
     let make = |dir: &Path| DirBuilder::new().recursive(true).mode(0o700).create(dir);
     make(state).map_err(|e| failed(state, e))?;
@@ -69,7 +84,16 @@ pub(crate) fn images(state: &Path) -> Result<PathBuf> {
 
 /// Where the user's answers about policies are, if there are any yet. It fails if others could have put some there.
 pub(crate) fn policies(state: &Path) -> Result<PathBuf> {
-    let dir = state.join(POLICIES);
+    private(state, POLICIES)
+}
+
+/// Where it is written down which sign-ins are kept, if there are any yet. It fails if others could have put some there.
+pub(crate) fn sign_ins(state: &Path) -> Result<PathBuf> {
+    private(state, SIGN_INS)
+}
+
+fn private(state: &Path, name: &str) -> Result<PathBuf> {
+    let dir = state.join(name);
     for dir in [state, &dir] {
         if dir.exists() {
             check(dir)?;
@@ -167,6 +191,14 @@ pub(crate) fn lock_all(state: &Path) -> io::Result<File> {
     let all = lock_file(&state.join("work/.lock"))?;
     all.lock()?;
     Ok(all)
+}
+
+/// Waits until nobody else changes which sign-ins are kept, or makes or removes the key for them. It is not
+/// [`lock_all`], because macOS may ask the user about the keychain meanwhile. The directory has to be there.
+pub(crate) fn lock_sign_ins(state: &Path) -> io::Result<File> {
+    let lock = lock_file(&state.join(SIGN_INS).join(".lock"))?;
+    lock.lock()?;
+    Ok(lock)
 }
 
 /// Whoever can open a lock can also hold it.
@@ -268,9 +300,46 @@ fn sweep(work: &Path, sockets: &Path) -> io::Result<()> {
 
 /// Six hexadecimal digits. Whether they are taken already shows when the log is made.
 fn random_name() -> io::Result<String> {
-    let mut bytes = [0; 3];
+    random::<3>().map(|bytes| hex(&bytes))
+}
+
+pub(crate) fn random<const N: usize>() -> io::Result<[u8; N]> {
+    let mut bytes = [0; N];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(bytes)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What a file about the repository with this directory of Git is called, without an extension.
+pub(crate) fn name_for(git: &Path) -> String {
+    hex(&Sha256::digest(git.as_os_str().as_encoded_bytes()))
+}
+
+/// Reads a file of [`write()`]. One that is missing or broken says nothing.
+pub(crate) fn read<T: DeserializeOwned + Default>(file: &Path) -> io::Result<T> {
+    let mut text = Vec::new();
+    match File::open(file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
+        file => file?.take(MAX_FILE).read_to_end(&mut text)?,
+    };
+    Ok(serde_json::from_slice(&text).unwrap_or_default())
+}
+
+/// Another session can read the file at any time, so it is replaced as a whole.
+pub(crate) fn write(file: &Path, content: &impl Serialize) -> io::Result<()> {
+    let new = file.with_extension(format!("{}.new", std::process::id()));
+    let _ = fs::remove_file(&new);
+    let mut out = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
+    let written = out
+        .write_all(&serde_json::to_vec(content)?)
+        .and_then(|()| fs::rename(&new, file));
+    if written.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    written
 }
 
 #[cfg(test)]

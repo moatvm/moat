@@ -9,6 +9,7 @@ use std::sync::Arc;
 use moatvm_policy::{HostName, HostPattern, Mode, Policy, Preset, Setup};
 use moatvm_session::agent::{self, Access, Agent, Provider};
 use moatvm_session::setup::{Origin, Script};
+use moatvm_session::sign_ins::SignIn;
 use moatvm_session::{
     BASE_IMAGE, Error, Imported, Machine, Repository, Server, Session, Spec, User, Viewed, client, dir_from_env,
     hide_memory,
@@ -17,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::{EXIT_MOAT, EXIT_OK};
 use crate::sessions::key;
-use crate::trust;
+use crate::{sign_ins, trust};
 
 /// What `moat run` runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +81,8 @@ struct Request {
     values: Values,
     /// The text of `moat.toml` that the user has agreed to.
     policy: Option<String>,
+    /// The one the user wants to be kept.
+    sign_in: Option<SignIn>,
 }
 
 /// The credentials. They are not in the environment and not among the arguments of the session process, where other
@@ -117,7 +120,11 @@ pub fn run(args: RunArgs) -> Result<u8, Error> {
     hide_credentials()?;
     let values = Values::from_env(&args)?;
     // Before there is a session, so that nothing of the file counts before the user has seen it.
-    let policy = trust::policy_file(&repository(user.clone())?, &user.state()?, args.trust_policy)?;
+    let (repository, state) = (repository(user.clone())?, user.state()?);
+    let policy = trust::policy_file(&repository, &state, args.trust_policy)?;
+    let wanted = with_a_subscription(&args, policy.as_deref())?;
+    let sign_in = wanted.map(|provider| sign_ins::kept(&repository, provider, &state));
+    let sign_in = sign_in.transpose()?.flatten();
     if moatvm_session::interactive() {
         // The session gets a process of its own, so that it can go on without this terminal.
         let key = key()?;
@@ -130,11 +137,30 @@ pub fn run(args: RunArgs) -> Result<u8, Error> {
         for secret in &args.secrets {
             command.env_remove(&secret.name);
         }
-        return client::start(command, key, Request { args, values, policy }).map(Viewed::code);
+        let request = Request {
+            args,
+            values,
+            policy,
+            sign_in,
+        };
+        return client::start(command, key, request).map(Viewed::code);
     }
     let server = Arc::new(Server::foreground());
-    let code = finish(&server, session(args, values, policy, &server));
+    let request = Request {
+        args,
+        values,
+        policy,
+        sign_in,
+    };
+    let code = finish(&server, session(request, &server));
     Ok(code)
+}
+
+/// Whose subscription the program will use, if any. `file` is the text of `moat.toml`.
+fn with_a_subscription(args: &RunArgs, file: Option<&str>) -> Result<Option<Provider>, Error> {
+    let presets = presets(&args.presets)?;
+    let provider = args.program.provider();
+    Ok(provider.filter(|provider| args.subscription || provider.wants_subscription(file, &presets)))
 }
 
 /// Keeps the credentials from other programs of the user. This comes before this process has them, or as soon as it can.
@@ -145,9 +171,9 @@ fn hide_credentials() -> Result<(), Error> {
 /// The process a session runs in. Its standard input is the connection to `moat run`.
 pub fn session_process() -> Result<u8, Error> {
     hide_credentials()?;
-    let (server, Request { args, values, policy }) = Server::background()?;
+    let (server, request) = Server::background()?;
     let server = Arc::new(server);
-    Ok(finish(&server, session(args, values, policy, &server)))
+    Ok(finish(&server, session(request, &server)))
 }
 
 /// The process that is the network of a VM on macOS.
@@ -173,8 +199,14 @@ fn repository(user: User) -> Result<Repository, Error> {
     Repository::open(&dir, user)
 }
 
-/// `file` is the text of `moat.toml`. It is not read again.
-fn session(args: RunArgs, values: Values, file: Option<String>, server: &Arc<Server>) -> Result<u8, Error> {
+/// Runs the session. `moat.toml` is not read again.
+fn session(request: Request, server: &Arc<Server>) -> Result<u8, Error> {
+    let Request {
+        args,
+        values,
+        policy: file,
+        sign_in,
+    } = request;
     let say = |text: &str| server.say(text);
     let user = User::current()?;
     let machine = machine(&user)?;
@@ -184,7 +216,7 @@ fn session(args: RunArgs, values: Values, file: Option<String>, server: &Arc<Ser
     let hosts = allowed(&args.allowed)?;
     let access = match args.program.provider() {
         Some(provider) => {
-            let subscription = args.subscription || provider.wants_subscription(file.as_deref(), &presets);
+            let subscription = with_a_subscription(&args, file.as_deref())?.is_some();
             Some((provider, access(provider, subscription, values.api_key)?))
         }
         None => None,
@@ -251,6 +283,7 @@ fn session(args: RunArgs, values: Values, file: Option<String>, server: &Arc<Ser
         policy,
         repository,
         scripts,
+        sign_in,
     };
     // Between the steps there is only something to see for a person.
     let watched = interactive || io::stderr().is_terminal();

@@ -7,6 +7,7 @@ use std::fmt;
 use moatvm_policy::{Action, HostName, HostPattern, Mode, PathPattern, Policy, Preset, Rule};
 use moatvm_proto::printable;
 use moatvm_proxy::Secret;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::setup::Install;
@@ -49,20 +50,29 @@ const SUBSCRIPTION_HOSTS: [&str; 5] = [
 ];
 
 /// Who runs the model of an agent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Provider {
     Anthropic,
     OpenAi,
 }
 
 impl Provider {
-    const ALL: [Self; 2] = [Self::Anthropic, Self::OpenAi];
+    pub(crate) const ALL: [Self; 2] = [Self::Anthropic, Self::OpenAi];
 
     /// The variable with the API key.
     pub const fn key_variable(self) -> &'static str {
         match self {
             Self::Anthropic => "ANTHROPIC_API_KEY",
             Self::OpenAi => "OPENAI_API_KEY",
+        }
+    }
+
+    /// Where its agent writes down that the user has signed in, for a shell. Codex does it there because of
+    /// [`codex_settings`].
+    pub(crate) const fn sign_in_file(self) -> &'static str {
+        match self {
+            Self::Anthropic => r#""${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json""#,
+            Self::OpenAi => r#""${CODEX_HOME:-$HOME/.codex}/auth.json""#,
         }
     }
 
@@ -132,7 +142,7 @@ impl fmt::Display for Provider {
 pub enum Access {
     /// With an API key. The proxy puts it in; the VM has only a placeholder.
     ApiKey(String),
-    /// The user signs in inside the VM. Moat neither sees nor keeps the credentials.
+    /// The user signs in inside the VM. Moat never sees the credentials ([`crate::sign_ins`]).
     Subscription,
 }
 

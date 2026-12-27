@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use moatvm_policy::{Mode, Preset};
 use moatvm_session::agent::{self, Access, Agent, Provider};
+use moatvm_session::sign_ins::SignIn;
 use moatvm_session::{BASE_IMAGE, Outcome, Repository, Server, Session, Spec, User};
 
 use common::{Project, Terminal, assert_clean, assert_hidden, command, from_env, get_image, machine, moat};
@@ -32,6 +33,14 @@ const MINUTE: Duration = Duration::from_secs(60);
 impl Project {
     /// A session that runs a shell script in place of Claude Code, with everything else as it is for Claude Code.
     fn session(&self, script: &str) -> Session {
+        self.session_with(script, None)
+    }
+
+    fn repository(&self) -> Repository {
+        Repository::open(&self.0, User::current().expect("user")).expect("repository")
+    }
+
+    fn session_with(&self, script: &str, sign_in: Option<&SignIn>) -> Session {
         let access = Access::ApiKey(KEY.to_owned());
         let mut agent = Agent::claude([], &access).expect("agent");
         agent.command = ["bash", "-c", script].map(str::to_owned).to_vec();
@@ -49,8 +58,9 @@ impl Project {
                 Some((Provider::Anthropic, &access)),
             )
             .expect("policy"),
-            repository: Repository::open(&self.0, User::current().expect("user")).expect("repository"),
+            repository: self.repository(),
             scripts: Vec::new(),
+            sign_in: sign_in.cloned(),
         };
         let server = Arc::new(Server::foreground());
         Session::start(&machine, spec, &server, &|step| eprintln!("{step}")).expect("start")
@@ -207,6 +217,58 @@ fn work_comes_back_after_sigterm_and_what_runs_on_is_stopped() {
     assert_eq!(project.show(&outcome, "work"), "two");
     assert_eq!(project.show(&outcome, "asked"), "asked");
     assert_eq!(outcome.result.expect("result").commits, 2);
+    assert_clean();
+}
+
+/// The sign-in is there for the next session of the repository, but nothing else of the agent's, and only one at a time
+/// has it.
+#[test]
+#[ignore = "needs more than cargo test: make test-session"]
+fn who_has_signed_in_once_stays_signed_in() {
+    let project = Project::new("sign-in");
+    let state = machine().state;
+    let sign_in = SignIn::keep(&project.repository(), Provider::Anthropic, &state).expect("keep");
+    let run = |script: &str| {
+        let mut session = project.session_with(script, Some(&sign_in));
+        assert_eq!(session.run().expect("run").code, 0, "{script}");
+        session.finish().expect("finish")
+    };
+    let look =
+        "{ ls -A ~/.claude; stat -c '%a %U' ~/.claude/.credentials.json; cat ~/.claude/.credentials.json; } >got 2>&1";
+
+    let mut first = project.session_with(
+        "ls /dev/vdc; ls ~/.claude && exit 1; mkdir ~/.claude; cd ~/.claude; echo a hook >settings.json; echo token >.credentials.json",
+        Some(&sign_in),
+    );
+    assert_eq!(first.run().expect("run").code, 0);
+    let outcome = run("ls /dev/vd? >got; mkdir ~/.claude; echo another >~/.claude/.credentials.json");
+    assert_eq!(
+        project.show(&outcome, "got"),
+        "/dev/vda\n/dev/vdb",
+        "the first one has it"
+    );
+    assert_eq!(first.finish().expect("finish").left_behind, [""; 0]);
+
+    let outcome = run(look);
+    assert_eq!(project.show(&outcome, "got"), ".credentials.json\n600 agent\ntoken");
+    // With what the agent has renewed, however it is told to end.
+    let mut third = project.session_with(
+        "echo renewed >~/.claude/.credentials.json; trap 'exit 0' TERM; while :; do sleep 0.1; done",
+        Some(&sign_in),
+    );
+    terminate_after(Duration::from_secs(3));
+    assert_eq!(third.run().expect("run").code, 0);
+    third.finish().expect("finish");
+    let outcome = run(&format!("{look}; rm ~/.claude/.credentials.json"));
+    assert!(project.show(&outcome, "got").ends_with("renewed"));
+    let outcome = run("if [ -e ~/.claude ]; then echo signed in; else echo signed out; fi >got");
+    assert_eq!(project.show(&outcome, "got"), "signed out");
+
+    // On macOS this is another program than the one that has put the key into the keychain, as after an update.
+    let forgotten = moat(&["sign-ins", "forget"]);
+    let said = String::from_utf8_lossy(&forgotten.stderr);
+    assert!(forgotten.status.success() && !said.contains("key"), "{forgotten:?}");
+    assert_eq!(SignIn::all(&state).expect("list"), []);
     assert_clean();
 }
 

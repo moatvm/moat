@@ -11,14 +11,16 @@ use rustix::net::{
 };
 
 /// Raise it when a message changes its meaning. It is the first number of every request, and stays that.
-const VERSION: u64 = 3;
+const VERSION: u64 = 4;
 /// The most files of a message: those in the answer to [`Request::Prepare`].
 pub const MAX_FILES: usize = 9;
 /// Longer texts are cut off.
 const MAX_TEXT: usize = 2000;
 
-const REQUEST: usize = 5;
+const REQUEST: usize = 6;
 const ANSWER: usize = 3;
+
+const OTHER_VERSION: &str = "moat-vmd is from another version than moat: install both again";
 
 /// What a session asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +31,8 @@ pub enum Request {
         memory_mib: u64,
         /// For the host name.
         session: u64,
+        /// The number of the disk that this VM gets from an earlier one and leaves to a later one. 0 is none.
+        kept: u64,
     },
     Boot,
     /// A connection to the vsock device.
@@ -39,6 +43,8 @@ pub enum Request {
     End,
     /// Removes the copies of images that the user has. It comes instead of [`Request::Prepare`], and nothing after it.
     Forget,
+    /// Removes one of the disks that VMs of the user pass on, by its number.
+    ForgetKept(u64),
 }
 
 /// What it gets.
@@ -60,29 +66,33 @@ impl Request {
                 vcpus,
                 memory_mib,
                 session,
-            } => [VERSION, 1, vcpus, memory_mib, session],
-            Self::Boot => [VERSION, 2, 0, 0, 0],
-            Self::Connect => [VERSION, 3, 0, 0, 0],
-            Self::Counters => [VERSION, 4, 0, 0, 0],
-            Self::End => [VERSION, 5, 0, 0, 0],
-            Self::Forget => [VERSION, 6, 0, 0, 0],
+                kept,
+            } => [VERSION, 1, vcpus, memory_mib, session, kept],
+            Self::Boot => [VERSION, 2, 0, 0, 0, 0],
+            Self::Connect => [VERSION, 3, 0, 0, 0, 0],
+            Self::Counters => [VERSION, 4, 0, 0, 0, 0],
+            Self::End => [VERSION, 5, 0, 0, 0, 0],
+            Self::Forget => [VERSION, 6, 0, 0, 0, 0],
+            Self::ForgetKept(kept) => [VERSION, 7, kept, 0, 0, 0],
         }
     }
 
     fn decode(words: [u64; REQUEST]) -> Result<Self, &'static str> {
         match words {
-            [VERSION, 1, vcpus, memory_mib, session] => Ok(Self::Prepare {
+            [VERSION, 1, vcpus, memory_mib, session, kept] => Ok(Self::Prepare {
                 vcpus,
                 memory_mib,
                 session,
+                kept,
             }),
-            [VERSION, 2, 0, 0, 0] => Ok(Self::Boot),
-            [VERSION, 3, 0, 0, 0] => Ok(Self::Connect),
-            [VERSION, 4, 0, 0, 0] => Ok(Self::Counters),
-            [VERSION, 5, 0, 0, 0] => Ok(Self::End),
-            [VERSION, 6, 0, 0, 0] => Ok(Self::Forget),
+            [VERSION, 2, 0, 0, 0, 0] => Ok(Self::Boot),
+            [VERSION, 3, 0, 0, 0, 0] => Ok(Self::Connect),
+            [VERSION, 4, 0, 0, 0, 0] => Ok(Self::Counters),
+            [VERSION, 5, 0, 0, 0, 0] => Ok(Self::End),
+            [VERSION, 6, 0, 0, 0, 0] => Ok(Self::Forget),
+            [VERSION, 7, kept, 0, 0, 0] => Ok(Self::ForgetKept(kept)),
             [VERSION, ..] => Err("moat-vmd does not know this request"),
-            _ => Err("moat-vmd is from another version than moat: install both again"),
+            _ => Err(OTHER_VERSION),
         }
     }
 
@@ -99,7 +109,11 @@ impl Request {
         };
         let request = match numbers(&buf[..length]) {
             Some((words, [])) => Self::decode(words),
-            _ => Err("moat-vmd does not know this request"),
+            // Another version can have more or fewer numbers, but it is a small number.
+            _ => match numbers(&buf[..length]) {
+                Some(([version], _)) if version != VERSION && (1..100).contains(&version) => Err(OTHER_VERSION),
+                _ => Err("moat-vmd does not know this request"),
+            },
         };
         Ok(Some((request, files)))
     }
@@ -205,6 +219,7 @@ mod tests {
             vcpus: 2,
             memory_mib: 4096,
             session: 0x3f9a2c,
+            kept: u64::MAX,
         };
         for request in [
             prepare,
@@ -213,6 +228,7 @@ mod tests {
             Request::Counters,
             Request::End,
             Request::Forget,
+            Request::ForgetKept(u64::MAX),
         ] {
             request.send(&ours, &[null.as_fd()]).expect("send");
             let (got, files) = Request::receive(&theirs).expect("receive").expect("a message");
@@ -242,19 +258,24 @@ mod tests {
     fn what_is_no_request_is_refused() {
         let (ours, theirs) = pair();
         for (what, words) in [
-            ("another version", &[VERSION + 1, 2, 0, 0, 0][..]),
-            ("no version", &[0; 5]),
-            ("an unknown operation", &[VERSION, 7, 0, 0, 0]),
-            ("no operation", &[VERSION, 0, 0, 0, 0]),
-            ("a value that nobody asked for", &[VERSION, 2, 0, 1, 0]),
-            ("the copies of somebody else", &[VERSION, 6, 1000, 0, 0]),
-            ("too short", &[VERSION, 2, 0, 0]),
+            ("another version", &[VERSION + 1, 2, 0, 0, 0, 0][..]),
+            ("no version", &[0; 6]),
+            ("an unknown operation", &[VERSION, 8, 0, 0, 0, 0]),
+            ("no operation", &[VERSION, 0, 0, 0, 0, 0]),
+            ("a value that nobody asked for", &[VERSION, 2, 0, 1, 0, 0]),
+            ("the copies of somebody else", &[VERSION, 6, 1000, 0, 0, 0]),
+            ("the sign-in of somebody else", &[VERSION, 7, 1, 1000, 0, 0]),
+            ("too short", &[VERSION, 2, 0, 0, 0]),
         ] {
             send(&ours, &bytes(words), &[]).expect("send");
             let (got, _) = Request::receive(&theirs).expect("receive").expect("a message");
             assert!(got.is_err(), "{what}: {got:?}");
         }
-        send(&ours, &[0; 41], &[]).expect("send");
+        // The first version with a disk for the sign-in had one number more.
+        send(&ours, &bytes(&[VERSION - 1, 1, 2, 4096, 0]), &[]).expect("send");
+        let (got, _) = Request::receive(&theirs).expect("receive").expect("a message");
+        assert_eq!(got, Err(OTHER_VERSION));
+        send(&ours, &[0; 49], &[]).expect("send");
         let (got, _) = Request::receive(&theirs).expect("receive").expect("a message");
         assert!(got.is_err(), "one byte too many");
         send(&ours, &[0; 1000], &[]).expect("send");

@@ -235,7 +235,8 @@ Code binary; developers may not "collect, store, or intermediate" Claude.ai cred
 ([Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)). So the proxy must not hold or insert
 such tokens. In `subscription` mode the user signs in inside the VM (`claude`, or `codex login --device-auth`,
 [Codex documentation](https://learn.chatgpt.com/docs/auth)); the token is only on the disk of this session and is
-gone with it. The proxy passes the requests to Anthropic or OpenAI through without touching the header. The
+gone with it. If the user wants that, the one file with it stays on a small disk of its own for the next session of the
+same repository, which only VMs read and write ([sign-ins.md](sign-ins.md)). The proxy passes the requests to Anthropic or OpenAI through without touching the header. The
 consequence: with a subscription there is no protection against a leak to another account at the same provider; the
 other rules apply. For CI and unattended runs both providers recommend API keys.
 

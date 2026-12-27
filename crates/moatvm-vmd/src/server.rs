@@ -8,7 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use moatvm_vm::{Error, Forgotten, Host, HostConfig, NewVm, Prepared, Result, Vm, VmSpec};
+use moatvm_vm::{Disk, Error, Forgotten, Host, HostConfig, Kept, NewVm, Prepared, Result, Vm, VmSpec};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::net::sockopt::{Timeout, set_socket_timeout, socket_peercred};
 
@@ -61,6 +61,8 @@ pub fn serve(connection: OwnedFd, stop: impl AsFd, config: &Config, say: &dyn Fn
         Ok(place) => place,
         Err(e) => return failed(&e),
     };
+    // Dropped after the VM: until then no other one gets the disk.
+    let mut kept: Option<Kept> = None;
     let mut state = State::None;
     // Closing it tells the session to end.
     let mut notice: Option<PipeWriter> = None;
@@ -105,22 +107,35 @@ pub fn serve(connection: OwnedFd, stop: impl AsFd, config: &Config, say: &dyn Fn
                     vcpus,
                     memory_mib,
                     session,
+                    kept: number,
                 },
                 State::None,
             ) => {
-                let made = spec(vcpus, memory_mib, session, files).and_then(|(spec, image, size)| {
+                let made = spec(vcpus, memory_mib, session, files).and_then(|(mut spec, image, size)| {
                     let host = Host::open(config.host.clone())?;
                     for problem in host.problems() {
                         say(&format!("left by an earlier VM: {problem}"));
                     }
-                    host.prepare(&spec, host.base(user, &image, size, &go_on)?)
+                    let kept = match number {
+                        0 => None,
+                        number => host.kept(user, number)?,
+                    };
+                    spec.disks.extend(kept.as_ref().map(|kept| Disk {
+                        path: kept.path().to_owned(),
+                        read_only: false,
+                    }));
+                    let vm = host.prepare(&spec, host.base(user, &image, size, &go_on)?)?;
+                    Ok((vm, kept))
                 });
-                let NewVm {
-                    vm,
-                    sockets,
-                    denials,
-                    usage,
-                } = match made {
+                let (
+                    NewVm {
+                        vm,
+                        sockets,
+                        denials,
+                        usage,
+                    },
+                    disk,
+                ) = match made {
                     Ok(made) => made,
                     Err(e) => return failed(&e),
                 };
@@ -138,7 +153,8 @@ pub fn serve(connection: OwnedFd, stop: impl AsFd, config: &Config, say: &dyn Fn
                     usage.memory.as_fd(),
                     reader.as_fd(),
                 ];
-                done(0, 0, &files)?;
+                done(u64::from(disk.is_some()), 0, &files)?;
+                kept = disk;
                 until = None;
                 State::Prepared(vm)
             }
@@ -165,7 +181,10 @@ pub fn serve(connection: OwnedFd, stop: impl AsFd, config: &Config, say: &dyn Fn
                 State::Running(vm)
             }
             (Request::End, State::Running(vm)) => {
-                return match vm.kill() {
+                let ended = vm.kill();
+                // Whoever gets the answer can start the next VM with it.
+                drop(kept);
+                return match ended {
                     Ok(()) => done(0, 0, &[]),
                     Err(e) => failed(&e),
                 };
@@ -177,6 +196,12 @@ pub fn serve(connection: OwnedFd, stop: impl AsFd, config: &Config, say: &dyn Fn
                         say(&format!("has removed the {copies} copies of images there were"));
                         done(copies, freed, &[])
                     }
+                    Err(e) => failed(&e),
+                };
+            }
+            (Request::ForgetKept(number), State::None) if files.is_empty() => {
+                return match Host::forget_kept(&config.host.dir, user, number) {
+                    Ok(removed) => done(removed.into(), 0, &[]),
                     Err(e) => failed(&e),
                 };
             }
@@ -407,6 +432,7 @@ mod tests {
                 vcpus,
                 memory_mib,
                 session,
+                kept: 0,
             };
             request.send(&service.connection, &files).expect("send");
             let text = service.refusal();
@@ -419,6 +445,7 @@ mod tests {
             vcpus: 8,
             memory_mib: 16384,
             session: 0xff_ffff,
+            kept: u64::MAX,
         };
         request.send(&service.connection, &[good.as_fd()]).expect("send");
         let text = service.refusal();
@@ -468,6 +495,31 @@ mod tests {
         let mut service = Service::new();
         let null = File::open("/dev/null").expect("open");
         Request::Forget
+            .send(&service.connection, &[null.as_fd()])
+            .expect("send");
+        assert!(service.refusal().contains("does not expect"), "with a file");
+    }
+
+    #[test]
+    fn a_sign_in_goes_for_whoever_asks() {
+        let dir = tempdir::Dir::new();
+        let user = rustix::process::geteuid().as_raw();
+        let kept = dir.0.join("state/kept");
+        let [own, others] = [user, user + 1].map(|user| kept.join(user.to_string()).join("0000000000000001"));
+        for disk in [&own, &others] {
+            std::fs::create_dir_all(disk.parent().expect("a directory")).expect("create");
+            std::fs::write(disk, "signed in").expect("write");
+        }
+        let mut service = Service::with(dir);
+        Request::ForgetKept(1).send(&service.connection, &[]).expect("send");
+        let (answer, files) = Answer::receive(&service.connection).expect("an answer");
+        assert!(answer == Answer::Done(1, 0) && files.is_empty(), "{answer:?}");
+        service.thread.take().expect("a thread").join().expect("it ends");
+        assert!(!own.exists() && others.exists());
+
+        let mut service = Service::new();
+        let null = File::open("/dev/null").expect("open");
+        Request::ForgetKept(1)
             .send(&service.connection, &[null.as_fd()])
             .expect("send");
         assert!(service.refusal().contains("does not expect"), "with a file");
