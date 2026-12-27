@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::http::{Answer, request, send};
-use crate::session::{NAME, Setup, wait_for};
+use crate::session::{LABEL, NAME, Setup, wait_for};
 
 impl Setup {
     /// A key, as the page gets it.
@@ -218,7 +218,7 @@ fn the_list_and_the_log_are_text_without_secrets() {
     assert!(!list.contains("hunter2"), "{list}");
     let list: Value = serde_json::from_str(&list).expect("JSON");
     let want = json!([{
-        "name": NAME, "agent": "claude", "state": "detached", "opens": true, "attached": false, "questions": 0,
+        "name": NAME, "label": LABEL, "agent": "claude", "state": "detached", "opens": true, "attached": false, "questions": 0,
         "since": "1m", "cpu": null, "memory": null, "repository": "/home/jane/<b>app\\u{202e}",
     }]);
     assert_eq!(list, want);

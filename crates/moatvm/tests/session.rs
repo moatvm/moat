@@ -48,6 +48,7 @@ impl Project {
         agent.install = None;
         let machine = machine();
         let spec = Spec {
+            label: None,
             image: BASE_IMAGE.parse().expect("image"),
             agent,
             policy: agent::policy(

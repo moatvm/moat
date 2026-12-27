@@ -12,7 +12,7 @@ use moatvm_session::setup::{Origin, Script, Version};
 use moatvm_session::sign_ins::SignIn;
 use moatvm_session::tell::{self, Look, Style};
 use moatvm_session::{
-    BASE_IMAGE, Error, Imported, Machine, Progress, Repository, Server, Session, Spec, User, Viewed, client,
+    BASE_IMAGE, Error, Imported, Label, Machine, Progress, Repository, Server, Session, Spec, User, Viewed, client,
     dir_from_env, hide_memory, printable,
 };
 use serde::{Deserialize, Serialize};
@@ -71,6 +71,8 @@ pub struct RunArgs {
     pub setup_user: Option<String>,
     /// Which version of the agent to install, instead of the one in `moat.toml`.
     pub agent_version: Option<String>,
+    /// What the user calls the session.
+    pub name: Option<Label>,
     /// For the program.
     pub args: Vec<String>,
 }
@@ -306,6 +308,7 @@ fn session(request: Request, server: &Arc<Server>) -> Result<u8, Error> {
         ));
     }
     let spec = Spec {
+        label: args.name,
         image,
         agent,
         policy,

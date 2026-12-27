@@ -148,7 +148,7 @@ fn session_process() {
     let (server, script): (Server, String) = Server::background().expect("start");
     let server = Arc::new(server);
     state::prepare(&state).expect("prepare");
-    let (dir, _log) = SessionDir::create(&state, |_| Ok(false)).expect("create");
+    let (dir, _log) = SessionDir::create(&state, None, |_| Ok(false)).expect("create");
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let signals = Signals::start(runtime.handle(), &[&dir.socket, &dir.work], Some(server.goodbye()));
     let signals = signals.expect("signals");
@@ -377,7 +377,7 @@ fn a_session_outlives_the_command_that_started_it() {
     let name = match client::find(&setup.state, Some(&session.name[..3])) {
         Err(e) => panic!("{e}"),
         Ok(Found::Running(_)) => panic!("it has ended"),
-        Ok(Found::Ended { name, words }) => {
+        Ok(Found::Ended { name, words, .. }) => {
             // The process of a test still writes there when the session is over.
             assert!(words.contains("1 commit on the branch\n"), "{words}");
             assert!(setup.words().starts_with(&words));
@@ -518,11 +518,11 @@ fn only_the_user_gets_in_and_nonsense_does_no_harm() {
         frame::write(&mut out, Kind::Request, json.as_bytes()).expect("write");
         out
     };
-    let info = raw(r#"{"version":5,"op":"info"}"#);
+    let info = raw(r#"{"version":6,"op":"info"}"#);
     assert!(ask(&info).contains(r#""state":"attached""#));
-    assert!(ask(&raw(r#"{"version":6,"op":"fly"}"#)).contains("another version"));
+    assert!(ask(&raw(r#"{"version":7,"op":"fly"}"#)).contains("another version"));
     for nonsense in [
-        raw(r#"{"version":5,"op":"fly"}"#),
+        raw(r#"{"version":6,"op":"fly"}"#),
         raw("{"),
         vec![0xff; 100],
         vec![1, 0xff, 0xff, 0xff, 0xff],
@@ -531,7 +531,7 @@ fn only_the_user_gets_in_and_nonsense_does_no_harm() {
         assert_eq!(ask(&nonsense), "");
     }
     // Attached, but then something that is no control message.
-    let attach = raw(r#"{"version":5,"op":"attach","size":{"rows":0,"cols":65535}}"#);
+    let attach = raw(r#"{"version":6,"op":"attach","size":{"rows":0,"cols":65535}}"#);
     let mut stream = UnixStream::connect(&path).expect("connect");
     stream.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
     stream.write_all(&attach).expect("write");

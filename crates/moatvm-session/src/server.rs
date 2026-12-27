@@ -26,6 +26,7 @@ use rustix::process::{Signal, geteuid, getpid, kill_process, setsid};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::label::Label;
 use crate::outbox::Outbox;
 use crate::screen::{Screen, clamp};
 use crate::signals::{Goodbye, Signals};
@@ -112,11 +113,22 @@ enum Phase {
 #[derive(Clone, Default)]
 pub(crate) struct About {
     pub name: String,
+    pub label: Option<Label>,
     pub agent: String,
     pub repository: PathBuf,
     pub base: String,
     pub object_format: String,
     pub exec: Exec,
+}
+
+impl About {
+    /// The message that the agent runs.
+    fn started(&self) -> Vec<u8> {
+        wire::encode(&Event::Started {
+            session: self.name.clone(),
+            label: self.label.clone(),
+        })
+    }
 }
 
 struct Terminal {
@@ -512,7 +524,7 @@ impl Shared {
             in_use: true,
         };
         if let Some(outbox) = inner.first.take() {
-            terminal.show_on(outbox, &inner.session.name);
+            terminal.show_on(outbox, &inner.session);
         }
         inner.terminal = Some(terminal);
         inner.show_questions();
@@ -690,6 +702,7 @@ impl Shared {
         let inner = self.lock();
         let About {
             name,
+            label,
             agent,
             repository,
             base,
@@ -720,6 +733,7 @@ impl Shared {
         });
         Info {
             name,
+            label,
             agent,
             state,
             questions,
@@ -754,7 +768,7 @@ impl Shared {
             followers.retain(|follower| !Arc::ptr_eq(follower, &before));
         }
         terminal.screen.resize(size);
-        terminal.show_on(Arc::clone(outbox), &session.name);
+        terminal.show_on(Arc::clone(outbox), session);
         inner.show_questions();
         drop(inner);
         self.tell_size(false);
@@ -906,10 +920,8 @@ impl Terminal {
             .is_some_and(|attached| Arc::ptr_eq(attached, outbox))
     }
 
-    fn show_on(&mut self, outbox: Arc<Outbox>, session: &str) {
-        outbox.push(wire::encode(&Event::Started {
-            session: session.to_owned(),
-        }));
+    fn show_on(&mut self, outbox: Arc<Outbox>, session: &About) {
+        outbox.push(session.started());
         outbox.push_data(&self.screen.redraw(true));
         self.attached = Some(outbox);
     }

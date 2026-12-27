@@ -17,6 +17,7 @@ use tokio::sync::oneshot;
 
 use crate::filter::Filter;
 use crate::keys::{Arrows, Key, Keys};
+use crate::label::{Label, Names};
 use crate::menu::{self, BACK, Menu};
 use crate::outbox::Outbox;
 use crate::tell::{Style, Teller, plain};
@@ -84,6 +85,8 @@ struct Display {
     sink: Sink<Box<dyn io::Write + Send>>,
     raw: Option<RawMode>,
     session: String,
+    /// What the user calls it.
+    label: Option<Label>,
     /// The menu is shown instead of the agent.
     menu: bool,
     /// The screen does not show what the agent has drawn, until it comes again as a whole.
@@ -113,6 +116,7 @@ pub(crate) fn view(stream: UnixStream, key: Key, mut teller: Teller) -> Result<V
             sink: Sink::new(Box::new(io::stdout()), Some(Filter::default())),
             raw: None,
             session: String::new(),
+            label: None,
             menu: false,
             stale: false,
             questions: Vec::new(),
@@ -136,11 +140,15 @@ pub(crate) fn view(stream: UnixStream, key: Key, mut teller: Teller) -> Result<V
     view.outbox.give_up();
     view.leave(&mut input, true);
     let left = *view.left.lock().unwrap_or_else(PoisonError::into_inner);
-    let name = view.display().session.clone();
+    let (name, label) = {
+        let display = view.display();
+        (display.session.clone(), display.label.clone())
+    };
     match (result, left) {
         (Ok(None), Some(left)) => {
             if !name.is_empty() {
-                plain(&format!("the session goes on. Come back with: moat attach {name}"));
+                let handle = Names::new(&name, label.as_ref()).handle();
+                plain(&format!("the session goes on. Come back with: moat attach {handle}"));
             }
             Ok(left)
         }
@@ -182,10 +190,11 @@ impl View {
                 Event::Step { text } => teller.step(&text),
                 Event::StepDone => teller.done(),
                 Event::Failed { text } => teller.fail(&text),
-                Event::Started { session } => {
+                Event::Started { session, label } => {
                     teller.hand_over();
                     let mut display = self.display();
                     display.session = session;
+                    display.label = label;
                     if input.is_none() {
                         display.raw = Some(RawMode::start()?);
                         let view = Arc::clone(self);
@@ -355,7 +364,8 @@ impl Display {
         if !self.menu {
             return;
         }
-        let menu = menu::draw(&self.session, key, &self.questions, self.selected, terminal::size());
+        let names = Names::new(&self.session, self.label.as_ref());
+        let menu = menu::draw(names, key, &self.questions, self.selected, terminal::size());
         if menu.takes_yes && !self.takes_yes {
             // All of the question is there only now.
             self.since = Instant::now();
@@ -552,6 +562,7 @@ mod tests {
                 sink: Sink::new(Box::new(io::sink()), None),
                 raw: None,
                 session: "3f9a2c".to_owned(),
+                label: None,
                 menu: true,
                 stale: false,
                 questions: vec![question(1)],

@@ -20,6 +20,7 @@ use serde::de::DeserializeOwned;
 
 use crate::agent::SHELL;
 use crate::keys::Key;
+use crate::label::{Fit, Label, Names};
 use crate::remote::Remote;
 use crate::screen::clamp;
 use crate::signals::Signals;
@@ -29,7 +30,7 @@ use crate::user::{self, User};
 use crate::view::{self, Viewed};
 use crate::wire::{self, Event, Info, Op, Open, Start, State, VERSION};
 use crate::workspace::{self, Imported, Repository};
-use crate::{Error, Result, state, terminal};
+use crate::{Error, Result, logs, state, terminal};
 
 /// How long a session may take to answer. To connect with its VM it may need a while.
 const ANSWER: Duration = Duration::from_secs(15);
@@ -72,6 +73,7 @@ pub enum Found {
     /// It has ended, and these were its last words.
     Ended {
         name: String,
+        label: Option<Label>,
         words: String,
     },
 }
@@ -80,6 +82,8 @@ pub enum Found {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Running {
     pub name: String,
+    /// What the user calls it.
+    pub label: Option<Label>,
     socket: PathBuf,
 }
 
@@ -87,65 +91,104 @@ pub struct Running {
 pub fn sessions(state: &Path) -> Vec<Running> {
     let mut sessions: Vec<_> = files(state, &state::sockets(state))
         .into_iter()
-        .map(|(name, socket)| Running { name, socket })
+        .map(|(name, socket)| Running {
+            // Not from the session itself: one of another version of Moat does not say it.
+            label: state::label(state, &name),
+            name,
+            socket,
+        })
         .filter(Running::is_alive)
         .collect();
     sessions.sort_by(|a, b| a.name.cmp(&b.name));
     sessions
 }
 
-/// Finds a session by the start of its name, which may also be that of its branch. Without a name it is the only one that
-/// runs.
+/// Finds a session by one of its names or the start of it, or by its branch. Without a name it is the only one that runs.
 pub fn find(state: &Path, name: Option<&str>) -> Result<Found> {
     match choose(state, name, ".txt")? {
         Choice::Running(session) => Ok(Found::Running(session)),
-        Choice::Ended(name, path) => {
+        Choice::Ended { name, label, path } => {
             let words = fs::read_to_string(&path).map_err(|e| Error::io(&path.display().to_string(), e))?;
-            Ok(Found::Ended { name, words })
+            Ok(Found::Ended { name, label, words })
         }
     }
 }
 
-/// A session that runs, or the name of one that has ended and a file of it.
+/// A session that runs, or one that has ended and a file of it.
 pub(crate) enum Choice {
     Running(Running),
-    Ended(String, PathBuf),
+    Ended {
+        name: String,
+        label: Option<Label>,
+        path: PathBuf,
+    },
+}
+
+impl Choice {
+    fn names(&self) -> Names<'_> {
+        match self {
+            Self::Running(Running { name, label, .. }) | Self::Ended { name, label, .. } => {
+                Names::new(name, label.as_ref())
+            }
+        }
+    }
 }
 
 /// As [`find`]. What is left of a session that has ended is a file in `sessions/` with the ending `extension`.
+///
+/// A whole name comes before the start of one, and then a session that runs before those that have ended. So nobody ends
+/// `fix-login-2` because `fix-login` has ended already.
 pub(crate) fn choose(state: &Path, name: Option<&str>, extension: &str) -> Result<Choice> {
-    let wanted = name.map(|name| name.strip_prefix("moat/").unwrap_or(name));
-    let mut running = sessions(state);
-    if let Some(wanted) = wanted {
-        running.retain(|session| session.name.starts_with(wanted));
-    }
-    let several = |names: Vec<String>| Error::Session(format!("which session? There are {}", names.join(", ")));
-    match (running.as_slice(), wanted) {
-        ([session], _) => return Ok(Choice::Running(session.clone())),
-        ([], None) => {
-            return Err(Error::Session(
+    let running = sessions(state);
+    let Some(name) = name else {
+        return only_one(running.into_iter().map(Choice::Running).collect()).unwrap_or_else(|| {
+            Err(Error::Session(
                 "no session is running. moat ls --all shows those that have ended".to_owned(),
-            ));
+            ))
+        });
+    };
+    let wanted = name.strip_prefix("moat/").unwrap_or(name);
+    let mut ended = Vec::new();
+    // Nothing is the start of everything.
+    if !wanted.is_empty() {
+        for (file, path) in files(state, &state::logs(state)) {
+            let Some(name) = file.strip_suffix(extension).filter(|name| state::is_name(name)) else {
+                continue;
+            };
+            if !running.iter().any(|session| session.name == name) {
+                let (name, label) = (name.to_owned(), logs::label(state, name));
+                ended.push(Choice::Ended { name, label, path });
+            }
         }
-        ([], Some(_)) => {}
-        _ => return Err(several(running.into_iter().map(|session| session.name).collect())),
     }
-    let wanted = wanted.unwrap_or_default();
-    let mut ended: Vec<_> = files(state, &state::logs(state))
-        .into_iter()
-        .filter_map(|(file, path)| Some((file.strip_suffix(extension)?.to_owned(), path)))
-        .filter(|(name, _)| !wanted.is_empty() && name.starts_with(wanted))
-        .collect();
-    match (ended.pop(), ended.as_slice()) {
-        (Some((name, path)), []) => Ok(Choice::Ended(name, path)),
-        (Some((name, _)), more) => {
-            let more = more.iter().map(|(name, _)| name.clone());
-            Err(several(more.chain([name]).collect()))
+    // In the order in which they count.
+    let mut fitting = [const { Vec::new() }; 4];
+    let running = running.into_iter().map(|session| (Choice::Running(session), 0));
+    for (choice, has_ended) in running.chain(ended.into_iter().map(|choice| (choice, 1))) {
+        match choice.names().fit(wanted) {
+            Some(Fit::Whole) => fitting[has_ended].push(choice),
+            Some(Fit::Start) => fitting[2 + has_ended].push(choice),
+            None => {}
         }
-        (None, _) => Err(Error::Session(format!(
+    }
+    fitting.into_iter().find_map(only_one).unwrap_or_else(|| {
+        Err(Error::Session(format!(
             "there is no session {wanted}. moat ls --all shows those there are"
-        ))),
+        )))
+    })
+}
+
+/// Nothing if there is none, and an error if nobody can say which one is meant.
+fn only_one(mut choices: Vec<Choice>) -> Option<Result<Choice>> {
+    if choices.len() < 2 {
+        return choices.pop().map(Ok);
     }
+    let mut names: Vec<_> = choices.iter().map(|choice| choice.names().to_string()).collect();
+    names.sort();
+    Some(Err(Error::Session(format!(
+        "which session? There are {}",
+        names.join(", ")
+    ))))
 }
 
 /// The files in a directory below `state`, and their names. None if somebody else could have put them there.
@@ -185,7 +228,11 @@ impl Running {
     }
 
     fn error(&self, what: impl std::fmt::Display) -> Error {
-        Error::Session(format!("session {}: {what}", self.name))
+        Error::Session(format!("session {}: {what}", self.names()))
+    }
+
+    pub fn names(&self) -> Names<'_> {
+        Names::new(&self.name, self.label.as_ref())
     }
 
     pub(crate) fn open(&self, op: Op) -> Result<UnixStream> {
@@ -318,7 +365,13 @@ impl Running {
         let signals = Signals::start(runtime.handle(), &[&dir], Some(goodbye))?;
         user::output(user.command("sh").args(["-c", MAKE_DIR, "moat"]).arg(&dir), ANSWER)
             .map_err(|e| Error::Workspace(format!("make a directory for the result: {e}")))?;
-        let result = pull(&Guest::new(self.clone()), &info.exec, &repository, &dir, &self.name);
+        let result = pull(
+            &Guest::new(self.clone()),
+            &info.exec,
+            &repository,
+            &dir,
+            &info.names().branch(),
+        );
         workspace::remove(&dir);
         drop(signals);
         result
@@ -342,7 +395,7 @@ fn pull<D: Dial>(
     exec: &Exec,
     repository: &Repository,
     dir: &Path,
-    session: &str,
+    branch: &str,
 ) -> Result<(Option<Imported>, Vec<String>)> {
     let bundle = dir.join("result.bundle");
     let failed = |e| Error::io("prepare for the result", e);
@@ -350,7 +403,7 @@ fn pull<D: Dial>(
     let collected = repository.collect_so_far(guest, exec, &mut file)?;
     drop(file);
     let imported = if collected.any {
-        repository.import(&bundle, dir, &format!("moat/{session}"))?
+        repository.import(&bundle, dir, branch)?
     } else {
         None
     };

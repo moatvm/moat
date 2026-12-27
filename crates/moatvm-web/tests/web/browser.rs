@@ -6,14 +6,14 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::chromium::{ALT, Browser, CTRL, SHIFT};
-use crate::session::{NAME, Setup, wait_for};
+use crate::session::{LABEL, NAME, Setup, wait_for};
 
 impl Setup {
     /// A browser that has used a link and shows the list.
     fn browser(&self, test: &str) -> Browser {
         let mut browser = Browser::new(test);
         browser.open(&self.web.access().link().expect("a link"));
-        browser.wait_text("#sessions .name", NAME);
+        browser.wait_text("#sessions .name", &format!("{LABEL} ({NAME})"));
         browser
     }
 
@@ -24,6 +24,7 @@ impl Setup {
         wait_for("the session is shown", || self.fake.is_seen());
         self.fake.output("ready$ ");
         browser.wait_text("#rows", "ready$");
+        browser.wait_text("#where", &format!("session {LABEL} ({NAME})"));
         browser
     }
 

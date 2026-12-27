@@ -127,6 +127,7 @@ fn describe(time: &Time, entry: &Entry) -> String {
     match entry {
         Entry::Session {
             name,
+            label,
             image,
             base,
             mode,
@@ -135,7 +136,11 @@ fn describe(time: &Time, entry: &Entry) -> String {
             agent,
             repository,
         } => {
-            let mut text = format!("session {}, {} {} UTC", printable(name), time.date(), time.clock());
+            let name = match label {
+                Some(label) => format!("{} ({})", printable(label), printable(name)),
+                None => printable(name),
+            };
+            let mut text = format!("session {name}, {} {} UTC", time.date(), time.clock());
             if let (Some(agent), Some(repository)) = (agent, repository) {
                 let _ = write!(text, ", {} in {}", printable(agent), printable(repository));
             }
@@ -390,6 +395,8 @@ session 4be1c0, 2026-12-26 20:00:03 UTC, claude in /home/jane/app, from commit 0
 ended 20:23:03 with exit code 0, branch moat/4be1c0
 ";
         assert_eq!(shown(false, &LINES, &OVER), want);
+        let named = LINES[0].replace(r#""image""#, r#""label":"fix-login","image""#);
+        assert!(shown(false, &[&named], &RUNS).starts_with("session fix-login (4be1c0), 2026"));
 
         let stopped = |line: &&str| {
             let allowed = [
