@@ -7,7 +7,8 @@ same `Policy` value, so that they cannot disagree.
 **Status:** implemented.
 
 `moat.toml` has a second table, `[setup]`, with a script that prepares the VM. It is no part of the policy, because it
-opens nothing: [setup.md](setup.md).
+opens nothing: [setup.md](setup.md). Nor is the third, `[agents]`, with the [versions](setup.md#the-version) of the agents
+that Moat installs.
 
 ```toml
 [network]

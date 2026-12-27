@@ -345,7 +345,7 @@ fn agents_are_installed_and_reach_their_apis() {
             "ANTHROPIC_API_KEY",
             KEY,
             &["-p", "Say hello"][..],
-            "@anthropic-ai/claude-code@stable",
+            "@anthropic-ai/claude-code@latest",
             r#""path":"/v1/messages","decision":"allow""#,
         ),
         (
@@ -388,6 +388,24 @@ fn agents_are_installed_and_reach_their_apis() {
     }
 }
 
+/// The user's version wins over the project's, and both are what npm installs.
+#[test]
+#[ignore = "needs more than cargo test: make test-session"]
+fn a_certain_version_of_an_agent_is_installed() {
+    let project = Project::new("version");
+    fs::write(project.0.join("moat.toml"), "[agents]\ncodex = \"0.179.0\"\n").expect("write");
+    let key = [("OPENAI_API_KEY", "sk-not-real")];
+    for (more, version) in [(&[][..], "0.179.0"), (&["--agent-version", "0.180.0"], "0.180.0")] {
+        let args = [&["codex"][..], more, &["--", "--version"]].concat();
+        let (code, out, err, log) = moat_run(&project, &args, &key);
+        assert_eq!(code, Some(0), "{out}\n{err}");
+        assert!(out.contains(version), "{out}\n{err}");
+        let step = format!(r#""step":"npm install --global @openai/codex@{version}","exit":0"#);
+        assert!(log.contains(&step), "{log}");
+        assert_clean();
+    }
+}
+
 /// Then nothing is installed, and npm stays closed.
 #[test]
 #[ignore = "needs more than cargo test: make test-session"]
@@ -409,6 +427,18 @@ fn an_agent_that_is_in_the_image_is_used() {
         assert!(log.contains(closed), "{log}");
         assert_clean();
     }
+    // The project's version is left out, the user's cannot be.
+    fs::write(project.0.join("moat.toml"), "[agents]\nclaude = \"2.1.352\"\n").expect("write");
+    let key = [("ANTHROPIC_API_KEY", "sk-not-real")];
+    let (_, out, err, log) = moat_run(&project, &["claude", "--image", &image, "--", "hello"], &key);
+    assert_eq!(out, "/usr/local/bin/claude hello\n", "{err}");
+    assert!(err.contains("2.1.352 from moat.toml is not installed"), "{err}");
+    assert!(!log.contains(r#""event":"setup""#), "{log}");
+    let args = ["claude", "--image", &image, "--agent-version", "latest"];
+    let (code, out, err, _) = moat_run(&project, &args, &key);
+    assert_eq!((code, out.as_str()), (Some(125), ""), "{err}");
+    assert!(err.contains("this image has its own claude"), "{err}");
+    assert_clean();
 }
 
 /// On a machine that has nothing of Moat yet but the program: the image comes from the registry.

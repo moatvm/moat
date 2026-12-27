@@ -30,6 +30,8 @@ pub enum Error {
     Script(String),
     /// A `user` that cannot be the name or the number of one.
     User(String),
+    /// A version of an agent that is neither a whole version nor a tag.
+    Version(String),
 }
 
 impl fmt::Display for Error {
@@ -72,6 +74,10 @@ impl fmt::Display for Error {
                 "setup: {script:?} is not the path of a file in the repository, such as scripts/setup.sh"
             ),
             Self::User(user) => write!(f, "setup: {user:?} is not a user such as root, 1000 or name:group"),
+            Self::Version(version) => write!(
+                f,
+                "agents: {version:?} is neither a whole version such as 1.2.3 nor a tag such as latest"
+            ),
         }
     }
 }
@@ -116,6 +122,15 @@ struct File {
     #[serde(default)]
     network: Network,
     setup: Option<SetupTable>,
+    #[serde(default)]
+    agents: AgentsTable,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentsTable {
+    claude: Option<String>,
+    codex: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -237,6 +252,55 @@ impl Setup {
             user,
         }))
     }
+}
+
+/// The `[agents]` table: which versions Moat installs if the image does not have the agent (`docs/setup.md`).
+///
+/// It is not part of the [`Policy`], because it opens nothing: the package and the registry are always the same.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentVersions {
+    pub claude: Option<String>,
+    pub codex: Option<String>,
+}
+
+impl AgentVersions {
+    /// Reads the `[agents]` table of a `moat.toml`.
+    pub fn from_toml(text: &str) -> Result<Self, Error> {
+        let AgentsTable { claude, codex } = toml::from_str::<File>(text).map_err(Error::Syntax)?.agents;
+        for version in [&claude, &codex].into_iter().flatten() {
+            if !is_agent_version(version) {
+                return Err(Error::Version(version.clone()));
+            }
+        }
+        Ok(Self { claude, codex })
+    }
+}
+
+/// Whether this is a whole version (`1.2.3`, `1.2.3-alpha.4`) or a tag on npm (`latest`).
+///
+/// npm takes much more after the `@` of a package: another package, a URL, a file, a Git repository. None of that may get
+/// there, because the text can come from the repository. Ranges are left out as well, so that it is clear what is meant.
+pub fn is_agent_version(version: &str) -> bool {
+    let is_word = |word: &str| !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let is_number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if version.len() > 64 {
+        return false;
+    }
+    if version.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        return is_word(version);
+    }
+    let (numbers, pre) = match version.split_once('-') {
+        Some((numbers, pre)) => (numbers, Some(pre)),
+        None => (version, None),
+    };
+    // npm takes what ends like an archive for a file.
+    let is_archive = |pre: &str| {
+        let last = pre.rsplit('.').next().unwrap_or_default();
+        ["tgz", "tar", "gz"].iter().any(|end| last.eq_ignore_ascii_case(end))
+    };
+    numbers.split('.').count() == 3
+        && numbers.split('.').all(is_number)
+        && pre.is_none_or(|pre| pre.split('.').all(is_word) && !is_archive(pre))
 }
 
 /// The longest path of a script.
@@ -453,6 +517,97 @@ mod tests {
         ] {
             assert!(Setup::from_toml(text).is_err(), "{text:?}");
             assert!(Policy::from_toml(text, Mode::Deny).is_err(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn reads_the_versions_of_agents() {
+        let versions = |claude: Option<&str>, codex: Option<&str>| AgentVersions {
+            claude: claude.map(str::to_owned),
+            codex: codex.map(str::to_owned),
+        };
+        for (text, want) in [
+            ("", versions(None, None)),
+            ("[agents]", versions(None, None)),
+            ("[agents]\nclaude = \"2.1.352\"", versions(Some("2.1.352"), None)),
+            (
+                "[agents]\nclaude = \"latest\"\ncodex = \"0.181.0-alpha.30\"",
+                versions(Some("latest"), Some("0.181.0-alpha.30")),
+            ),
+        ] {
+            assert_eq!(AgentVersions::from_toml(text).expect(text), want, "{text:?}");
+            // It says nothing about the network, so nobody is asked about it.
+            assert!(!Policy::from_toml(text, Mode::Deny).expect(text).opens(), "{text:?}");
+        }
+        for text in [
+            "[agents]\ncursor = \"1.0.0\"",
+            "[agents]\nclaude = 2",
+            "agents = \"latest\"",
+        ] {
+            assert!(AgentVersions::from_toml(text).is_err(), "{text:?}");
+            assert!(Policy::from_toml(text, Mode::Deny).is_err(), "{text:?}");
+        }
+        let err = AgentVersions::from_toml("[agents]\ncodex = \"npm:evil\\u001b\"").expect_err("not a version");
+        let err = err.to_string();
+        assert!(
+            err.contains("neither a whole version") && !err.contains(char::is_control),
+            "{err:?}"
+        );
+    }
+
+    /// Everything else that npm would take after the `@`.
+    #[test]
+    fn a_version_is_nothing_else() {
+        for version in [
+            "2.1.352",
+            "0.181.0-alpha.30",
+            "0.180.0-linux-x64",
+            "1.2.3-tar.1",
+            "latest",
+            "alpha-linux-x64",
+        ] {
+            assert!(is_agent_version(version), "{version:?}");
+        }
+        let long = "a".repeat(65);
+        for version in [
+            "",
+            "2",
+            "2.1",
+            "2.1.x",
+            "^2.1.0",
+            "~2.1.0",
+            ">=2.1.0",
+            "1.2.3 || 2.0.0",
+            "*",
+            "1.2.3.4",
+            "1..3",
+            "1.2.3-",
+            "1.2.3-a..b",
+            "1.2.3+build",
+            "npm:evil@1.0.0",
+            "npm:@evil/claude-code",
+            "file:x.tgz",
+            "/tmp/x",
+            "./x",
+            "../x",
+            "~/x",
+            "x.tgz",
+            "1.2.3-x.tgz",
+            "1.2.3-x.TAR.GZ",
+            "1.2.3-x.tar",
+            "evil/repo",
+            "github:evil/repo",
+            "git+https://evil.example/x.git",
+            "https://evil.example/x.tgz",
+            "-g",
+            "--registry=https://evil.example",
+            "latest evil",
+            "latest\nevil",
+            "latest@evil",
+            "\u{202e}latest",
+            &long,
+        ] {
+            assert!(!is_agent_version(version), "{version:?}");
         }
     }
 

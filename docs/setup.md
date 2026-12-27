@@ -15,6 +15,10 @@ moat run claude --setup ./tools.sh --setup-user root
 [setup]
 script = "scripts/moat-setup.sh"            # in the repository, as it was committed
 user = "root"                               # default: the user of the image
+
+[agents]                                    # versions to install if the image does not have the agent
+claude = "2.1.352"                          # default for both: latest
+codex = "0.180.0"
 ```
 
 The code is in [`moatvm-session`](../crates/moatvm-session), `src/setup.rs`.
@@ -46,8 +50,8 @@ If the image has the agent, that one runs, nothing is installed, and the policy 
 in the VM, in every session. If there is no npm either, the session ends before the VM starts and says what is missing.
 The table for users is in [agents.md](agents.md#an-image-without-the-agent).
 
-It is `@anthropic-ai/claude-code@stable`, which is about a week old, or `@openai/codex@latest`. Whoever wants another
-version, a faster start or no download makes an image with the agent in it.
+It is `@anthropic-ai/claude-code@latest` or `@openai/codex@latest`, unless somebody [says another
+version](#the-version). Whoever wants a faster start or no download makes an image with the agent in it.
 
 **Who says what is in the image?** The host, not the VM. While an image is
 [converted](rootfs.md#from-image-to-file-system), the store looks for the programs in the directories of the image's
@@ -59,6 +63,26 @@ because the policy opens no other registry. Its cache is removed at once. npm 12
 only if they are [allowed](https://docs.npmjs.com/cli/v12/commands/npm-install-scripts), and Claude Code needs its own
 to put its program into place. npm warns when it has left one out but does not fail, so Moat starts the agent once with
 `--version` afterwards, as the user who gets it. The version is on the screen then.
+
+### The version
+
+`--agent-version VERSION` says it for one session, `[agents]` in `moat.toml` for everybody who works on the project. The
+first wins over the second, and without both it is `latest`.
+
+```bash
+moat run claude --agent-version stable      # a tag on npm: Claude Code's stable is about a week old
+moat run codex --agent-version 0.180.0
+```
+
+- **It is a whole version or a tag**, and nothing else: `1.2.3`, `1.2.3-alpha.4`, `latest`. npm would take much more after
+  the `@`, such as another package (`npm:…`), a URL, a file or a Git repository. `moat.toml` can be somebody else's, so
+  Moat refuses all of that before there is a VM. Ranges such as `^2.1` are refused as well.
+- **It opens nothing**, so nobody is [asked](policy.md#whose-policy-it-is) about it. The package and the registry stay the
+  same. A repository can ask for an old version with known holes; what that can do is limited by the VM, as for
+  [everything in it](threat-model.md).
+- **An agent in the image is never replaced.** Moat says that the version in `moat.toml` is not installed then, and goes
+  on. With `--agent-version` the session ends before the VM starts, because it cannot do what the user wants.
+- **Not every version works behind the proxy.** Moat's settings are for current ones.
 
 ## The network
 
@@ -100,7 +124,7 @@ session does not need.
 Before npm starts, `moat run` says what it does, why, and how to avoid it:
 
 ```
-moat: This image has no claude. Installing @anthropic-ai/claude-code@stable in the VM, for this session only.
+moat: This image has no claude. Installing @anthropic-ai/claude-code@latest in the VM, for this session only.
 moat: The session may read packages from registry.npmjs.org for that.
 moat: To skip this, use an image that has it: https://github.com/moatvm/moat/blob/main/docs/agents.md#images
 ```
@@ -125,7 +149,7 @@ fails, the log ends as that of any session, with what the firewall has stopped a
 
 | Test | Needs | Command |
 |---|---|---|
-| `[setup]`, `--setup` and `--setup-user`; which programs an image has; what a policy says about npm | nothing | `make test` |
+| `[setup]`, `--setup` and `--setup-user`; `[agents]` and `--agent-version`, and that npm gets nothing but a version from them; which programs an image has; what a policy says about npm | nothing | `make test` |
 | Several programs on one terminal: order, users, a step that fails, Ctrl-C, signals, control characters, leaving and coming back | Linux | `make test` |
-| The agent is in the image: nothing is installed and npm stays closed. It is not: Claude Code and Codex are installed and reach their APIs. No npm: a clear error. Scripts of the project and of the user | [as the others there](run.md#how-it-is-tested) | `make test-session` |
+| The agent is in the image: nothing is installed and npm stays closed. It is not: Claude Code and Codex are installed and reach their APIs. A version from `moat.toml` and from the command line. No npm: a clear error. Scripts of the project and of the user | [as the others there](run.md#how-it-is-tested) | `make test-session` |
 | A hostile script of the project, as root, reaches nothing more than the agent and leaves nothing for the next session. With npm open for the installation, publishing stays closed | the same | `make test-red-team` |

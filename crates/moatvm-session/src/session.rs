@@ -234,9 +234,15 @@ impl Session {
 
         // Before there is a VM: nothing in it has a say in what the policy allows.
         let mut setup = Vec::new();
-        if let Some(install) = agent.install.filter(|install| !image.has(install.program)) {
-            let opens = install.open(|program| image.has(program), &mut policy, server.has_terminal())?;
-            setup.push(Step::Install { install, opens });
+        if let Some(install) = agent.install.clone() {
+            if image.has(install.program) {
+                if let Some(notice) = install.is_in_the_image()? {
+                    server.say(&notice);
+                }
+            } else {
+                let opens = install.open(|program| image.has(program), &mut policy, server.has_terminal())?;
+                setup.push(Step::Install { install, opens });
+            }
         }
         setup.extend(scripts.into_iter().map(Step::Script));
 

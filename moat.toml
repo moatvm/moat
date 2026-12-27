@@ -1,0 +1,6 @@
+# What an agent that works on Moat in Moat may reach (docs/development.md).
+[network]
+presets = [
+    "cargo",       # the crates in Cargo.lock
+    "github-read", # make advisories: the database of known vulnerabilities
+]
