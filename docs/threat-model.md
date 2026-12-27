@@ -53,7 +53,7 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | 2 | Leak through the model API | a prompt to an Anthropic or OpenAI account of the attacker; an image by URL, an MCP server or a hosted tool, with which the provider contacts the attacker's server | the proxy puts in the key; requests with another key are denied, and so are requests that make the provider's servers contact another server ([how](proxy.md#what-a-preset-can-demand)). Go's module mirror, which would do the same for a module it does not know, is told [not to](policy.md#services-that-pass-something-on) |
 | 3 | Leak through DNS | resolving `secret.attacker.tld` | the host's [resolver](dns.md) answers only names from the policy and forwards nothing |
 | 4 | Get around the host list | domain fronting, shared CDN addresses, forged DNS answers | the proxy resolves names itself and compares SNI, the `Host` header and the policy after terminating TLS |
-| 5 | Reach internal systems | router, NAS, metadata endpoint, tailnet, Docker networks, the host's `localhost` | no routing out of the VM: its network namespace has no link to the host, and a firewall denies the rest; the proxy refuses private, link-local and Tailscale ranges and the networks of the host's own interfaces after resolving |
+| 5 | Reach internal systems | router, NAS, metadata endpoint, tailnet, Docker networks, the host's `localhost` | no routing out of the VM: its network namespace has no link to the host, and a firewall denies the rest; the proxy refuses private, link-local and Tailscale ranges, Azure's `168.63.129.16` and the networks of the host's own interfaces after resolving |
 | 6 | Steal credentials | API keys, Git tokens, SSH keys from `~` | no secrets in the VM, only placeholders; the home directory is not mounted |
 | 7 | Change the host | files outside the project, Git hooks, `.envrc`, a crafted Git object | the workspace is a copy; the result comes back as a branch, goes through a [quarantine and Git's checks](run.md#workspace), and nothing from it runs on the host |
 | 8 | Break out of the VM | a bug in the kernel or the VMM | hardware virtualization, the Firecracker jailer or the hypervisor's sandbox, a user of its own, seccomp |
@@ -129,10 +129,6 @@ What Moat does not protect against:
 - **Networks the host cannot see.** The proxy refuses private addresses and the networks of the host's interfaces. A
   device with a public address in another network, which trusts the host for its address (behind a VPN or a firewall
   rule), can be reached if the policy allows a name that resolves to it.
-- **Azure's platform address.** The proxy refuses the link-local and private addresses at which clouds have their metadata
-  services. Azure has [another one](https://learn.microsoft.com/en-us/azure/virtual-network/what-is-ip-address-168-63-129-16)
-  that its VMs talk to, `168.63.129.16`, which counts as public. On a VM at Azure it can be reached if the policy allows
-  a name that resolves to it.
 - **The check of the Messages API is a list of what is refused.** It has the ways that Anthropic documents (December
   2026) for making its servers contact a server of the agent's choice. If Anthropic adds another one, it passes until
   Moat knows it. For OpenAI there is a list of what is allowed instead ([proxy.md](proxy.md#what-a-preset-can-demand)).

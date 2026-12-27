@@ -65,8 +65,8 @@ fn embedded(ip: IpAddr) -> IpAddr {
 }
 
 /// Whether `ip` is an address on the public internet. Everything else is refused after resolving a name: private,
-/// loopback, link-local (cloud metadata), ULA, carrier-grade NAT (Tailscale), multicast, documentation and reserved
-/// ranges.
+/// loopback, link-local and Azure's own (cloud metadata), ULA, carrier-grade NAT (Tailscale), multicast, documentation
+/// and reserved ranges.
 pub fn is_public(ip: IpAddr) -> bool {
     match embedded(ip) {
         IpAddr::V4(ip) => is_public_v4(ip),
@@ -79,6 +79,7 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
         [0 | 10 | 127, ..] => true,
         [100, 64..=127, ..] => true, // carrier-grade NAT, used by Tailscale
         [169, 254, ..] => true,
+        [168, 63, 129, 16] => true, // Azure's WireServer: public, but every VM there reaches the platform behind it
         [172, 16..=31, ..] => true,
         [192, 0, 0 | 2, _] => true,
         [192, 88, 99, _] => true, // 6to4 relays
@@ -121,6 +122,9 @@ mod tests {
             ("100.100.100.100", false),
             ("127.0.0.1", false),
             ("169.254.169.254", false),
+            ("168.63.129.16", false),
+            ("168.63.129.15", true),
+            ("168.63.129.17", true),
             ("172.16.0.1", false),
             ("172.31.255.255", false),
             ("192.0.0.1", false),
@@ -136,6 +140,8 @@ mod tests {
             ("::ffff:104.16.0.34", true),
             ("::ffff:127.0.0.1", false),
             ("::ffff:169.254.169.254", false),
+            ("::ffff:168.63.129.16", false),
+            ("64:ff9b::168.63.129.16", false),
             ("64:ff9b::104.16.0.34", true),
             ("64:ff9b::10.0.0.1", false),
             ("64:ff9b:1::1", false),
