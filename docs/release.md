@@ -80,7 +80,8 @@ What cannot be taken back is in **bold**. The rest can be repeated.
    ```bash
    make release-sign   # SHA256SUMS and SHA256SUMS.sig
    ```
-5. **Tag and publish.** With [immutable
+5. **Tag and publish.** For the first release the repository has to become public before this, and our own runner goes
+   away before that: [ci.md](ci.md#when-the-repository-becomes-public). With [immutable
    releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) turned on in
    the settings of the repository, GitHub locks the tag and the files once the release is published. So it is a draft
    until all files are there:
