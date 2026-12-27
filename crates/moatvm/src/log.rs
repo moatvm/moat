@@ -149,9 +149,11 @@ impl<'a> View<'a> {
                         time.date().clone_into(&mut self.date);
                         return writeln!(out, "{}", describe(time, entry));
                     }
-                    Entry::End { .. } => {
+                    Entry::End { failed, .. } => {
                         self.day(time, out)?;
-                        return writeln!(out, "{}", describe(time, entry));
+                        writeln!(out, "{}", describe(time, entry))?;
+                        // It also says where the work is, if there is some of it.
+                        return if *failed { self.words(out) } else { Ok(()) };
                     }
                     _ => (time, describe(time, entry)),
                 }
@@ -185,13 +187,15 @@ impl<'a> View<'a> {
         if alive && !self.ended {
             writeln!(out, "session {} is still running", self.name)?;
         } else if !self.ended {
-            writeln!(
-                out,
-                "session {0} was killed or has failed. What Moat said: moat attach {0}",
-                self.name
-            )?;
+            writeln!(out, "session {} was killed or has failed", self.name)?;
+            self.words(out)?;
         }
         Ok(())
+    }
+
+    /// Where the user finds out more.
+    fn words(&self, out: &mut dyn Write) -> io::Result<()> {
+        writeln!(out, "what Moat said about it: moat attach {}", self.name)
     }
 }
 
@@ -239,13 +243,16 @@ fn describe(time: &Time, entry: &Entry) -> String {
             }
             text
         }
-        Entry::End { exit, branch, .. } => {
+        Entry::End {
+            exit, branch, failed, ..
+        } => {
             let how = match exit {
                 Some(code) => format!("with exit code {code}"),
                 None => "without an exit code".to_owned(),
             };
             let result = match branch {
                 Some(branch) => format!("branch {}", printable(branch)),
+                None if *failed => "but its work could not be taken over".to_owned(),
                 None => "nothing new".to_owned(),
             };
             format!("ended {} {how}, {result}", time.clock())
@@ -495,18 +502,25 @@ ended 20:22:03 with exit code 0, branch moat/4be1c0
             lines.join("\n")
         };
         assert!(last(&LINES[..2], &RUNS).starts_with("session 4be1c0 is still running\n20:01"));
-        let killed = last(&LINES[..2], &DEAD);
-        assert!(
-            killed.starts_with("session 4be1c0 was killed or has failed. ")
-                && killed.ends_with("\nthe last line is not complete"),
-            "{killed}"
+        let words = "what Moat said about it: moat attach 4be1c0";
+        assert_eq!(
+            shown(&args, &[], &DEAD),
+            format!("the last line is not complete\nsession 4be1c0 was killed or has failed\n{words}\n")
         );
-        assert!(last(&[], &OVER).starts_with("session 4be1c0 was killed"));
+        assert_eq!(
+            last(&[], &OVER),
+            format!("{words}\nsession 4be1c0 was killed or has failed")
+        );
         assert!(last(&LINES, &RUNS).starts_with("ended "), "it is just cleaning up");
         let end = r#""event":"end","exit":null,"branch":null,"commit":null"#;
         assert_eq!(
             shown(&args, &[end], &OVER),
             "2026-12-26 UTC\nended 20:00:03 without an exit code, nothing new\n"
+        );
+        let end = r#""event":"end","exit":0,"branch":null,"commit":null,"failed":true"#;
+        assert_eq!(
+            last(&[end], &OVER),
+            format!("{words}\nended 20:00:03 with exit code 0, but its work could not be taken over")
         );
     }
 

@@ -426,6 +426,7 @@ impl Session {
             exit: exit.map(|exit| exit.code),
             branch: result.map(|result| result.branch.as_str()),
             commit: result.map(|result| result.commit.as_str()),
+            failed: imported.is_err(),
         });
         let outcome = Outcome {
             result: imported?,

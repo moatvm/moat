@@ -12,7 +12,7 @@ ones.
 | `event` | Fields |
 |---|---|
 | `session` | always the first: `name` of the session, digest of the `image`, `base` (the commit the agent starts from), the policy: `mode`, `presets`, the number of `rules`, and `agent` (such as `claude`) and `repository`, the user's directory. Older logs do not have the last two |
-| `end` | `exit`: the agent's exit code, as the guest says, or null; `branch` and `commit`: the [result](run.md#workspace), null if there is nothing new |
+| `end` | `exit`: the agent's exit code, as the guest says, or null; `branch` and `commit`: the [result](run.md#workspace), null if there is nothing new; `failed` (true) if there may be something, but it could not be fetched or taken over |
 | `dns` | `name`, `type`, `answer`: `proxy` (the proxy's address), `empty` (no record of this type), `denied` (NXDOMAIN), `refused` |
 | `dns_invalid` | `reason`: what is wrong with a message to the resolver that is not a valid query. It was answered with an error (FORMERR, NOTIMP) or not at all |
 | `dns_dropped` | `queries`: how many were dropped because the guest asked too fast |
@@ -75,7 +75,8 @@ ended 20:31:12 with exit code 0, branch moat/4be1c0
 - **An event this version does not know** is shown as it is in the file. `--denied` shows it as well: it could be about
   something that was stopped. Spaces in it are shown as `\u0020`, for [the reason below](#values-from-the-guest).
 - **A log without an `end`** belongs to a session that is still running, was killed or has failed. The last line says
-  which. What Moat itself said is shown by [`moat attach`](attach.md#the-end).
+  which. What Moat itself said is shown by [`moat attach`](attach.md#the-end), also where the work is if it could not be
+  taken over.
 - It goes to standard output. If the reader closes the pipe (`moat log | head`), that is no error.
 
 `moat ls --all` adds the sessions that have ended, the last one first. For all it says when they started and how large

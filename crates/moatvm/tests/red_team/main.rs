@@ -58,10 +58,10 @@ fn shown_log(ended: &Ended) -> String {
     let shown = String::from_utf8(output.stdout).expect("UTF-8");
     let harmful = |c: char| c != '\n' && (c.is_control() || ('\u{2028}'..='\u{2069}').contains(&c));
     assert!(!shown.contains(harmful), "{shown:?}");
-    // Each event has its line. At midnight there is one more.
+    // Each event has its line. At midnight there is one more, and one if the work did not come back.
     let (lines, events) = (shown.lines().count(), ended.log.lines().count());
     assert!(
-        (events..events + 2).contains(&lines),
+        (events..events + 3).contains(&lines),
         "{lines} lines for {events} events"
     );
     assert!(!shown.contains("cannot be read"), "{shown}");
@@ -407,6 +407,7 @@ fn a_hostile_init_cannot_hold_or_harm_the_host() {
         assert_eq!(ended.code, Some(125), "{ended:#?}");
         assert!(ended.stderr.contains(say), "{ended:#?}");
         assert_eq!(ended.branch.is_some(), work, "{ended:#?}");
+        assert_eq!(ended.log.contains(r#""failed":true"#), !work, "{ended:#?}");
         assert_eq!(state(), before);
         assert_clean();
     }

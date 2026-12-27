@@ -55,6 +55,9 @@ pub enum Event<'a> {
         branch: Option<&'a str>,
         /// The commit the branch points to.
         commit: Option<&'a str>,
+        /// There may be something new, but it could not be fetched or taken over.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        failed: bool,
     },
     /// The resolver answered a query.
     Dns {

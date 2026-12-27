@@ -32,6 +32,9 @@ pub enum Entry {
         exit: Option<u8>,
         branch: Option<String>,
         commit: Option<String>,
+        #[serde(default)]
+        #[cfg_attr(test, serde(skip_serializing_if = "std::ops::Not::not"))]
+        failed: bool,
     },
     Dns {
         name: String,
@@ -328,6 +331,7 @@ mod tests {
                 exit: Some(0),
                 branch: Some("moat/4be1c0"),
                 commit: None,
+                failed: true,
             },
         ];
         let kind = |event: &Event<'_>| match event {
