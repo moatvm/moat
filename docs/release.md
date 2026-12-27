@@ -29,7 +29,7 @@ Download it, and check that it is what we have released. The key is
 [`allowed_signers`](../deploy/release/allowed_signers) in this repository, and `ssh-keygen` is part of OpenSSH:
 
 ```bash
-version=0.2.0 system=linux-x86_64          # or macos-aarch64
+version=0.3.0 system=linux-x86_64          # or macos-aarch64
 url=https://github.com/moatvm/moat/releases/download/v$version
 for file in moat-$version-$system.tar.gz SHA256SUMS SHA256SUMS.sig; do curl -fLO "$url/$file"; done
 curl -fLO https://raw.githubusercontent.com/moatvm/moat/main/deploy/release/allowed_signers
@@ -38,8 +38,8 @@ ssh-keygen -Y verify -f allowed_signers -I releases@moatvm.dev -n moat-release -
 ```
 
 Only if that says `Good "moat-release" signature` and `OK`, go on. If you have the
-[GitHub CLI](https://cli.github.com), you can also check [where the files come from](#what-proves-what), from the
-first version after 0.2.0 on:
+[GitHub CLI](https://cli.github.com), you can also check [where the files come from](#what-proves-what), from
+version 0.3.0 on:
 
 ```bash
 gh attestation verify moat-$version-$system.tar.gz --repo moatvm/moat \
@@ -80,7 +80,7 @@ anywhere in the `PATH`. `cargo install moatvm-web` does the same.
 |---|---|---|
 | `SHA256SUMS.sig` | the maintainer has released these files. Somebody who takes over the GitHub account cannot make it, because the [key](#the-key) is not there. But they could replace `allowed_signers`, so this protects only who has that file from before: keep it | `ssh-keygen` |
 | `gh attestation verify` | GitHub Actions has built these files, with the workflow [`release.yml`](../.github/workflows/release.yml), from the commit of the tag | `gh`, signed in |
-| `gh release verify v0.2.0 --repo moatvm/moat` | these are the files that were published under the tag, and nobody has replaced them. Not how they were built | `gh`, signed in |
+| `gh release verify v0.3.0 --repo moatvm/moat` | these are the files that were published under the tag, and nobody has replaced them. Not how they were built | `gh`, signed in |
 
 The second is an [attestation](https://docs.github.com/en/actions/concepts/security/artifact-attestations): the workflow
 signs with an identity that GitHub gives it for a few minutes, so there is no key that could be stolen. The signature

@@ -3,7 +3,7 @@
 What changes for somebody who uses Moat. The version is that of all crates and programs in this repository; before 1.0 a
 new minor version may break things, and says so here.
 
-## Unreleased
+## 0.3.0 (2026-12-27)
 
 - **Sign in once.** With `--subscription` at a terminal, `moat run` asks whether to keep the sign-in for this
   repository. After a yes, the next session of the repository does not have to sign in again. The sign-in is on a small
