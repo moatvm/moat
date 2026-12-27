@@ -470,7 +470,7 @@ attempt("github", "GET", "https://api.github.com/zen")
     let key = key();
     let ended = finish(&world, Attack::start(command_with_npm(&world, &project, &key)), &key);
     ended.assert_results(
-        "arguments @anthropic-ai/claude-code@stable
+        "arguments @anthropic-ai/claude-code@latest
         read 200
         publish 403 moat
         login 403 moat

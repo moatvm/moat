@@ -437,7 +437,7 @@ mod tests {
         ] {
             assert_eq!(agent.name, name);
             assert_eq!(agent.command, [name, "-p", "hi"]);
-            assert_eq!(agent.install.map(|install| install.program), Some(name));
+            assert_eq!(agent.install.as_ref().map(|install| install.program), Some(name));
             assert_eq!(agent.env[variable], placeholder);
             assert_eq!(agent.secrets.len(), secrets);
             assert!(!format!("{agent:?}").contains("sk-ant-secret"), "{agent:?}");

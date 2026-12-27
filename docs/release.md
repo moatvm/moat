@@ -194,6 +194,7 @@ deploy/images/push-base.sh 20261227-2 --push
 2. The script says the digest of `base`. It goes into `BASE_IMAGE` in
    [`session.rs`](../crates/moatvm-session/src/session.rs) and the tag into the example in
    [agents.md](agents.md#an-image-of-your-own), with a pull request. Only then `moat` uses the image.
+   `images/dev/Dockerfile` starts from it as well.
 
 **What was published is never replaced**, and an image whose digest is in a release is never deleted: that version of
 Moat stops working without it. The script takes no tag that is there already, and an image with a new one gets the

@@ -8,6 +8,7 @@ is the command, the environment, the image, and which credentials the proxy puts
 moat run claude                                   # Claude Code
 moat run codex                                    # Codex
 moat run shell                                    # a shell, to look around or to try a policy
+moat run claude --agent-version 2.1.352           # a certain version of it
 moat run claude --setup ./my-setup.sh             # with a script of your own before the agent starts
 moat run --policy npm -- npm test                 # any program, without an agent
 moat run --image ./my-image --allow api.mistral.ai \
@@ -130,7 +131,8 @@ Then Moat installs the agent in the VM, with `npm install -g`, in every session:
 | | no | no | the session ends before the VM starts, and says that the image needs the agent or npm |
 | `moat run shell`, `moat run -- <command>` | does not matter | does not matter | nothing is installed |
 
-- **The version** is `@anthropic-ai/claude-code@stable`, which is about a week old, or `@openai/codex@latest`.
+- **The version** is the `latest` on npm. `--agent-version 2.1.352`, or `[agents]` in `moat.toml`, says
+  [another one](setup.md#the-version).
 - **It costs a download at every start**, and nothing of it is kept:
 
   | | Download | On the VM's disk |

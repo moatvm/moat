@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use moatvm_log::{Event, Log};
-use moatvm_policy::{Decision, HostName, Policy, Preset, Request, RequestPath, Source};
+use moatvm_policy::{Decision, HostName, Policy, Preset, Request, RequestPath, Source, is_agent_version};
 use moatvm_proto::host::{Dial, Guest};
 use moatvm_proto::{Exec, Exit, printable};
 
@@ -54,8 +54,28 @@ const PROCESSOR: &str = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64
 /// How long it may take to get there.
 const COPY: Duration = Duration::from_secs(60);
 
+/// Which version of an agent is installed, and who says so. The text is one that [`is_agent_version`] takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Version {
+    /// Nobody has said anything.
+    Default(&'static str),
+    /// `[agents]` in `moat.toml`.
+    Project(String),
+    /// `--agent-version`
+    User(String),
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Default(version) => f.write_str(version),
+            Self::Project(version) | Self::User(version) => f.write_str(version),
+        }
+    }
+}
+
 /// How an agent gets into a VM whose image does not have it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Install {
     /// What the agent is called in the `PATH`.
     pub program: &'static str,
@@ -63,7 +83,7 @@ pub struct Install {
     scope: &'static str,
     name: &'static str,
     /// The version, or the tag of one.
-    version: &'static str,
+    version: Version,
     /// Whether the package has a script of its own, without which it does not work.
     has_script: bool,
     /// Whether the program is in packages of their own, one for each platform, such as `claude-code-linux-x64`. Codex has
@@ -72,12 +92,11 @@ pub struct Install {
 }
 
 impl Install {
-    /// `stable` is about a week old, which leaves time to notice that a version does not work behind the proxy.
     pub const CLAUDE: Self = Self {
         program: "claude",
         scope: "anthropic-ai",
         name: "claude-code",
-        version: "stable",
+        version: Version::Default("latest"),
         has_script: true,
         has_platforms: true,
     };
@@ -85,7 +104,7 @@ impl Install {
         program: "codex",
         scope: "openai",
         name: "codex",
-        version: "latest",
+        version: Version::Default("latest"),
         has_script: false,
         has_platforms: false,
     };
@@ -95,6 +114,35 @@ impl Install {
     /// The programs that decide what has to be done, for the store of the images.
     pub(crate) fn programs() -> Vec<&'static str> {
         Self::ALL.iter().map(|install| install.program).chain([NPM]).collect()
+    }
+
+    /// Installs this version instead. It is checked again here, because npm would take much more than a version.
+    pub fn set_version(&mut self, version: Version) -> Result<()> {
+        let text = version.to_string();
+        if !is_agent_version(&text) {
+            return Err(Error::Invalid(format!(
+                "{text:?} is no version of {}: it takes a whole one such as 1.2.3, or a tag such as latest",
+                self.program
+            )));
+        }
+        self.version = version;
+        Ok(())
+    }
+
+    /// What to do about a version if the image has the agent, which then is the one that runs. The project's is for
+    /// whoever has no agent in the image, so it is left out, which the text says. The user's cannot be left out.
+    pub(crate) fn is_in_the_image(&self) -> Result<Option<String>> {
+        let program = self.program;
+        match &self.version {
+            Version::Default(_) => Ok(None),
+            Version::Project(version) => Ok(Some(format!(
+                "this image has its own {program}, so {version} from moat.toml is not installed"
+            ))),
+            Version::User(version) => Err(Error::Invalid(format!(
+                "--agent-version {version}: this image has its own {program}, and Moat installs none over it. Leave out \
+                 --agent-version, or use an image without {program}"
+            ))),
+        }
     }
 
     /// The arguments for [`INSTALL`].
@@ -514,7 +562,7 @@ mod tests {
                     install: Install::CLAUDE,
                     opens: true,
                 },
-                "@anthropic-ai/claude-code@stable",
+                "@anthropic-ai/claude-code@latest",
                 "0:0",
                 "/",
                 None,
@@ -548,6 +596,44 @@ mod tests {
     }
 
     #[test]
+    fn another_version_can_be_installed() {
+        let mut codex = Install::CODEX;
+        codex
+            .set_version(Version::Project("0.179.0".to_owned()))
+            .expect("a version");
+        assert_eq!(
+            codex.arguments().last().map(String::as_str),
+            Some("@openai/codex@0.179.0")
+        );
+        // Whoever has read it, npm gets nothing but a version.
+        for version in ["npm:evil@1.0.0", "https://evil.example/x.tgz", "^1.0.0", "--global", ""] {
+            for version in [Version::Project(version.to_owned()), Version::User(version.to_owned())] {
+                codex.set_version(version.clone()).expect_err("no version");
+                assert_eq!(codex.to_string(), "@openai/codex@0.179.0", "{version:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_version_for_an_agent_that_is_in_the_image() {
+        let mut claude = Install::CLAUDE;
+        assert_eq!(claude.is_in_the_image().ok(), Some(None));
+        claude
+            .set_version(Version::Project("2.1.0".to_owned()))
+            .expect("a version");
+        let said = claude.is_in_the_image().expect("goes on").expect("a notice");
+        assert!(said.contains("2.1.0 from moat.toml is not installed"), "{said}");
+        claude
+            .set_version(Version::User("2.1.0".to_owned()))
+            .expect("a version");
+        let err = claude.is_in_the_image().expect_err("cannot be done").to_string();
+        assert!(
+            err.contains("--agent-version 2.1.0") && err.contains("its own claude"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn the_user_is_told_what_happens_and_why() {
         let text = |opens| {
             Step::Install {
@@ -558,7 +644,7 @@ mod tests {
         };
         assert_eq!(
             text(true),
-            "This image has no claude. Installing @anthropic-ai/claude-code@stable in the VM, for this session only.\n\
+            "This image has no claude. Installing @anthropic-ai/claude-code@latest in the VM, for this session only.\n\
              The session may read packages from registry.npmjs.org for that.\n\
              To skip this, use an image that has it: https://github.com/moatvm/moat/blob/main/docs/agents.md#images"
         );

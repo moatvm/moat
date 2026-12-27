@@ -6,9 +6,9 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
-use moatvm_policy::{HostName, HostPattern, Mode, Policy, Preset, Setup};
+use moatvm_policy::{AgentVersions, HostName, HostPattern, Mode, Policy, Preset, Setup};
 use moatvm_session::agent::{self, Access, Agent, Provider};
-use moatvm_session::setup::{Origin, Script};
+use moatvm_session::setup::{Origin, Script, Version};
 use moatvm_session::sign_ins::SignIn;
 use moatvm_session::{
     BASE_IMAGE, Error, Imported, Machine, Repository, Server, Session, Spec, User, Viewed, client, dir_from_env,
@@ -67,6 +67,8 @@ pub struct RunArgs {
     /// A file with a script that runs in the VM before the program, and who runs it there.
     pub setup: Option<String>,
     pub setup_user: Option<String>,
+    /// Which version of the agent to install, instead of the one in `moat.toml`.
+    pub agent_version: Option<String>,
     /// For the program.
     pub args: Vec<String>,
 }
@@ -233,6 +235,11 @@ fn session(request: Request, server: &Arc<Server>) -> Result<u8, Error> {
         (Program::Shell, _) => Agent::shell(args.args),
         _ => Agent::command(args.args),
     };
+    if let Some(install) = &mut agent.install
+        && let Some(version) = agent_version(args.program, args.agent_version, file.as_deref())?
+    {
+        install.set_version(version)?;
+    }
     for (secret, value) in args.secrets.iter().zip(&values.secrets) {
         let host = HostName::parse(&secret.host)
             .ok_or_else(|| Error::Invalid(format!("--secret {}: not the name of a host", secret.name)))?;
@@ -312,6 +319,18 @@ fn session(request: Request, server: &Arc<Server>) -> Result<u8, Error> {
     }
     let exit = ended?;
     Ok(if exit.code == 0 { EXIT_OK } else { exit.code })
+}
+
+/// Which version of the agent somebody wants: the user, or else the project in `file`, the text of `moat.toml`.
+fn agent_version(program: Program, asked: Option<String>, file: Option<&str>) -> Result<Option<Version>, Error> {
+    let versions = AgentVersions::from_toml(file.unwrap_or_default());
+    let AgentVersions { claude, codex } = versions.map_err(|e| Error::Invalid(format!("moat.toml: {e}")))?;
+    let project = match program {
+        Program::Claude => claude,
+        Program::Codex => codex,
+        Program::Shell | Program::Command => None,
+    };
+    Ok(asked.map(Version::User).or(project.map(Version::Project)))
 }
 
 /// The most that a script may have.
@@ -445,6 +464,39 @@ mod tests {
             let err = err.expect_err("a token").to_string();
             assert!(err.contains("--subscription") && !err.contains("secret"), "{err}");
         }
+    }
+
+    #[test]
+    fn who_says_which_version_of_the_agent() {
+        let file = "[agents]\nclaude = \"2.1.352\"";
+        let user = || Some("latest".to_owned());
+        for (program, asked, file, want) in [
+            (Program::Claude, None, None, None),
+            (
+                Program::Claude,
+                None,
+                Some(file),
+                Some(Version::Project("2.1.352".to_owned())),
+            ),
+            (
+                Program::Claude,
+                user(),
+                Some(file),
+                Some(Version::User("latest".to_owned())),
+            ),
+            (Program::Codex, None, Some(file), None),
+            (Program::Codex, user(), None, Some(Version::User("latest".to_owned()))),
+            (Program::Shell, None, Some(file), None),
+        ] {
+            assert_eq!(
+                agent_version(program, asked, file).expect("versions"),
+                want,
+                "{program:?}"
+            );
+        }
+        let err = agent_version(Program::Codex, None, Some("[agents]\nclaude = \"npm:evil\""));
+        let err = err.expect_err("not a version").to_string();
+        assert!(err.starts_with("moat.toml: agents: \"npm:evil\""), "{err}");
     }
 
     #[test]

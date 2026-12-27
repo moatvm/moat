@@ -24,6 +24,9 @@ make fmt      # format the code
 Development works on Linux and macOS. Running a real microVM needs Linux on x86_64 with `/dev/kvm`, or a Mac with Apple
 silicon and macOS 26 or newer. The tests that do so are not part of `make check`: `make help` lists them.
 
+An agent can work on Moat inside of Moat, in an image that has all of these tools:
+[docs/development.md](docs/development.md).
+
 ## Changes
 
 - Everything in the repository is in English: code, comments, documentation and commit messages.

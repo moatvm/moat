@@ -77,6 +77,7 @@ or let rustup install it on first use. To change the Rust version, edit both fil
 | Tests with real microVMs, on Linux with KVM as root, or on macOS on Apple silicon | `make test-vm` |
 | The pinned `mke2fs` for the tests of `moatvm-rootfs` (`make test` runs it) | `make mke2fs` |
 | The image of `moat run` (`images/Dockerfile`) for the tests; the published one is pinned in the code ([docs/release.md](docs/release.md#the-image-base)) | `make image` |
+| The image for working on Moat in Moat ([docs/development.md](docs/development.md)), into `target/dev-image` | `make dev-image` |
 | `moat` with the kernel and on Linux Firecracker, into `target/dist` | `make dist` |
 | On Linux: install that with the service `moat-vmd` ([docs/vmd.md](docs/vmd.md)), before the next three | `sudo make install` |
 | Attacks on `moat-vmd` by a user in the group `moat`, on Linux with KVM | `make test-vmd` |
