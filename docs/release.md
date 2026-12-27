@@ -160,18 +160,19 @@ A new key is one more line there. The old line stays, so that old releases can s
 
 ### Testing a bundle
 
-The suites take the programs from `MOAT_LIB_DIR` and `MOAT`. On Linux, after installing the bundle, and with the source
-of the same commit:
+The suites take the programs from `MOAT_LIB_DIR` and `MOAT`, and make images of their own from the one in
+`MOAT_TEST_IMAGE`. On Linux, after installing the bundle, and with the source of the same commit:
 
 ```bash
+make image                                  # target/test-image, needs Docker or Podman
 MOAT_LIB_DIR=/usr/local/lib/moat MOAT=/usr/local/bin/moat MOAT_STATE_DIR=$HOME/.cache/moat/release-test \
-  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E" \
+  MOAT_TEST_IMAGE=$PWD/target/test-image CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E" \
   cargo test -p moatvm --test red_team --locked -- --ignored --test-threads=1
 ```
 
-`--test session` runs without the runner, as a user in the group `moat`, and needs `MOAT_AS_ROOT="sudo -E"` for the
-tests that stop the service: without `-E` root does not know `MOAT_STATE_DIR`. On macOS the paths are those of the
-unpacked bundle, and neither suite needs root.
+`--test session` needs the same, but runs without the runner, as a user in the group `moat`, and with
+`MOAT_AS_ROOT="sudo -E"` for the tests that stop the service: without `-E` root does not know `MOAT_STATE_DIR`. On macOS
+the paths are those of the unpacked bundle, and neither suite needs root.
 
 ## The crates
 

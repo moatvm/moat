@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Output};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use moatvm_session::Machine;
@@ -224,6 +224,15 @@ fn assert_hidden_in_proc(sessions: &[Pid], has_key: impl Fn(&[u8]) -> bool) {
         }
         assert_eq!(File::open(dir.join("mem")).is_ok(), root, "the memory");
     }
+}
+
+/// Has Moat download and convert its image, which can take longer than a test waits for something on a terminal.
+#[allow(dead_code, reason = "not every suite uses that image")]
+pub fn get_image(project: &Project) {
+    let mut moat = command(from_env("MOAT"));
+    moat.args(["run", "shell", "--", "-c", "true"]).current_dir(&project.0);
+    let output = moat.stdin(Stdio::null()).output().expect("moat");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
 
 /// Runs `moat` for a session that is there already.

@@ -22,7 +22,7 @@ use moatvm_policy::{Mode, Preset};
 use moatvm_session::agent::{self, Access, Agent, Provider};
 use moatvm_session::{BASE_IMAGE, Outcome, Repository, Server, Session, Spec, User};
 
-use common::{Project, Terminal, assert_clean, assert_hidden, command, from_env, machine, moat};
+use common::{Project, Terminal, assert_clean, assert_hidden, command, from_env, get_image, machine, moat};
 use image::with_programs;
 
 /// It looks like a key, but Anthropic does not know it.
@@ -708,6 +708,7 @@ fn images_go_when_nobody_uses_them() {
 #[ignore = "needs more than cargo test: make test-session"]
 fn claude_code_is_left_and_shown_again() {
     let project = Project::new("detach");
+    get_image(&project);
     let mut run = Command::new(from_env("MOAT"));
     run.args(["run", "claude"]).current_dir(&project.0);
     run.env("ANTHROPIC_API_KEY", KEY).env("TERM", "xterm-256color");
