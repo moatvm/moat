@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::io::Write;
 
-use moatvm_policy::{HostName, is_user};
+use moatvm_policy::{HostName, is_agent_version, is_user};
 use moatvm_session::NETWORK_PROCESS;
 
 use crate::images;
@@ -70,6 +70,9 @@ Options:
       --subscription      Sign in to Claude or ChatGPT inside the VM instead of using an API key. At a terminal Moat
                           asks whether to keep the sign-in for the next sessions of this repository
       --image <IMAGE>     Use another image than Moat's own: a name in a registry, or a directory such as ./my-image
+      --agent-version <VERSION>
+                          Install this version of claude or codex, such as 1.2.3 or latest, if the image has none.
+                          Wins over [agents] in moat.toml
       --setup <FILE>      Run a script of yours in the VM before the agent starts, after the one in moat.toml
       --setup-user <USER>
                           Who runs it there, such as root. Default: the user of the image
@@ -485,6 +488,15 @@ fn parse_run(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misuse
                 }
                 run.setup_user = Some(user);
             }
+            "--agent-version" => {
+                let version = take()?;
+                if !is_agent_version(&version) {
+                    return Err(misuse(format!(
+                        "--agent-version {version:?}: neither a whole version such as 1.2.3 nor a tag such as latest"
+                    )));
+                }
+                run.agent_version = Some(version);
+            }
             "--subscription" => run.subscription = true,
             "--trust-policy" => run.trust_policy = true,
             _ if name.starts_with('-') => return Err(misuse(format!("unknown option '{name}'"))),
@@ -517,6 +529,9 @@ fn parse_run(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misuse
     };
     if run.subscription && run.program.provider().is_none() {
         return Err(misuse("--subscription is for claude and codex".to_owned()));
+    }
+    if run.agent_version.is_some() && run.program.provider().is_none() {
+        return Err(misuse("--agent-version is for claude and codex".to_owned()));
     }
     if run.setup_user.is_some() && run.setup.is_none() {
         return Err(misuse(
@@ -622,14 +637,16 @@ mod tests {
             trust_policy: true,
             setup: Some("./a=b.sh".to_owned()),
             setup_user: Some("0:adm".to_owned()),
+            agent_version: Some("0.180.0".to_owned()),
             args: strings(&["-p", "--image=x", "--"]),
         };
         for args in [
             "run --policy npm,github-read --allow a.example.com --allow *.example.net --secret A_KEY=a.example.com \
-             --secret B=b.example.net:X-Key --image oci:/a=b --subscription --trust-policy --setup ./a=b.sh --setup-user 0:adm codex -- -p --image=x --",
+             --secret B=b.example.net:X-Key --image oci:/a=b --subscription --trust-policy --setup ./a=b.sh --setup-user 0:adm \
+             --agent-version 0.180.0 codex -- -p --image=x --",
             "run codex --policy=npm --policy=github-read --allow=a.example.com --allow=*.example.net \
              --secret=A_KEY=A.example.com --secret=B=b.example.net:X-Key --image=oci:/a=b --subscription --trust-policy \
-             --setup=./a=b.sh --setup-user=0:adm -- -p --image=x --",
+             --setup=./a=b.sh --setup-user=0:adm --agent-version=0.180.0 -- -p --image=x --",
         ] {
             let args: Vec<_> = args.split_whitespace().collect();
             assert_eq!(parse(&args), Ok(Command::Run(want.clone())), "{args:?}");
@@ -657,6 +674,10 @@ mod tests {
             ("run claude --subscription=yes", "takes no value"),
             ("run shell --subscription", "for claude and codex"),
             ("run --subscription -- npm", "for claude and codex"),
+            ("run claude --agent-version", "needs a value"),
+            ("run claude --agent-version npm:evil@1", "neither a whole version"),
+            ("run shell --agent-version latest", "for claude and codex"),
+            ("run --agent-version latest -- claude", "for claude and codex"),
             ("run claude --setup", "needs a value"),
             ("run claude --setup-user root", "is for the script of --setup"),
             ("run claude --setup a --setup-user a/b", "not a user"),

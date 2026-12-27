@@ -3,6 +3,12 @@
 What changes for somebody who uses Moat. The version is that of all crates and programs in this repository; before 1.0 a
 new minor version may break things, and says so here.
 
+## Unreleased
+
+- `--agent-version` and `[agents]` in `moat.toml` say which version of Claude Code or Codex is installed when the image
+  has none ([docs/setup.md](docs/setup.md#the-version)). An older `moat` refuses a `moat.toml` with `[agents]`.
+- Without one, Claude Code is now `latest`, as Codex is, and no longer `stable`. `claude = "stable"` brings that back.
+
 ## 0.3.0 (2026-12-27)
 
 - **Sign in once.** With `--subscription` at a terminal, `moat run` asks whether to keep the sign-in for this

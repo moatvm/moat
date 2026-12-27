@@ -23,6 +23,8 @@ DIST ?= target/dist
 RELEASE_FILES ?= target/release-files
 # Where image leaves the image base, from which the tests make theirs.
 TEST_IMAGE ?= target/test-image
+# Where dev-image leaves the image for working on Moat in Moat.
+DEV_IMAGE ?= target/dev-image
 # Where `sudo make install` puts it. All directories up to / have to be root's.
 PREFIX ?= /usr/local
 # Where the commits that signoff checks begin.
@@ -32,7 +34,7 @@ FIRECRACKER ?= $(shell command -v firecracker)
 BUSYBOX ?= $(shell command -v busybox)
 
 .DEFAULT_GOAL := help
-.PHONY: help bootstrap build build-init image mke2fs dist web release release-sign release-crates install uninstall installed test test-root test-vm \
+.PHONY: help bootstrap build build-init image dev-image tools mke2fs dist web release release-sign release-crates install uninstall installed test test-root test-vm \
 	test-init-vm test-vmd test-session test-red-team test-sleep test-web lint lint-versions lint-fmt lint-clippy \
 	lint-docs lint-deps advisories fmt check signoff clean
 
@@ -56,6 +58,9 @@ build-init: ## Build moat-init, the static binary that is PID 1 in the VM
 
 image: ## Build the image base for the tests, or to try a change of it (needs docker or podman)
 	deploy/build-image.sh "$(TEST_IMAGE)"
+
+dev-image: ## Build the image for working on Moat in Moat (docs/development.md; needs docker or podman)
+	deploy/build-image.sh "$(DEV_IMAGE)" dev
 
 mke2fs: ## Build the pinned mke2fs, which makes the root file systems
 	deploy/build-mke2fs.sh "$(ARTIFACTS)"
@@ -217,6 +222,9 @@ $(CARGO_DENY):
 
 lint-deps: $(CARGO_DENY)
 	"$(CARGO_DENY)" --locked check bans licenses sources
+
+# So that the image for working on Moat has them already.
+tools: $(CARGO_DENY) mke2fs ## Build the pinned tools that lint and test use
 
 # Not part of lint: it needs the network, and what it finds changes without a change here.
 advisories: $(CARGO_DENY) ## Look for known vulnerabilities in the crates of Cargo.lock (needs the network)
