@@ -147,8 +147,9 @@ impl Fake {
     }
 
     /// Asks for `host`. Only the first question counts for the page.
-    pub fn ask(&self, question: u64, request: u64, host: &str, url: &str) {
+    pub fn ask(&self, question: u64, request: impl Into<Option<u64>>, host: &str, url: &str) {
         self.lock().questions = 1;
+        let request = request.into();
         let about = json!({"destination": {"host": host, "encrypted": true, "sends": false, "rule": null}});
         let question = json!({
             "id": question, "request": request, "method": "GET", "url": url, "hidden": 0, "length": 0, "about": about,

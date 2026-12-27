@@ -160,20 +160,19 @@ impl Screen {
     /// not follow and has forgotten what was on the screen.
     #[must_use]
     pub fn push(&mut self, input: &[u8], out: &mut Vec<u8>) -> bool {
-        let mut start = out.len();
+        let (mut start, mut followed) = (out.len(), true);
         self.filter.asked.clear();
         self.filter.push(input, out);
         // An answer is about what was before the question, whatever comes after it.
         for (at, asked) in std::mem::take(&mut self.filter.asked) {
-            if !self.feed(&out[start..at]) {
-                return false;
-            }
+            // The program waits for the answer also if the emulator has lost the screen.
+            followed &= self.feed(&out[start..at]);
             start = at;
             if self.answers.len() < MAX_ANSWERS {
                 self.answer(asked);
             }
         }
-        self.feed(&out[start..])
+        self.feed(&out[start..]) && followed
     }
 
     /// Gives the emulator what the filter has written: whole characters and sequences.

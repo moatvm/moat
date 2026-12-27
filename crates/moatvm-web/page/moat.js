@@ -470,27 +470,21 @@ function question(next) {
     item.textContent = note;
     return item;
   }));
-  const { question: id } = asked;
+  const { question: id, request } = asked;
   // The one that writes a rule into moat.toml is only in the terminal.
   const choices = asked.choices.filter(({ key }) => key !== "p");
-  const buttons = $("asks-choices");
-  const keys = choices.map(({ key }) => key).join("");
-  // For another request to the same question they stay: an agent that changes it all the time must not be able to take
-  // the no away from under the mouse.
-  if (isOther || buttons.dataset.keys !== keys) {
-    buttons.replaceChildren(...choices.map(({ key, is_yes: isYes }) => {
-      const choice = button("", () => answer(id, asked.request, key));
-      choice.dataset.yes = isYes;
-      return choice;
-    }));
-    buttons.dataset.keys = keys;
+  const make = ({ key, text, is_yes: isYes }) => {
+    const choice = button(text[0].toUpperCase() + text.slice(1), () => answer(id, request, key));
+    choice.dataset.yes = isYes;
+    return choice;
+  };
+  // For another request to the same question the ones for a no stay, and what they are above can become longer without
+  // moving them: an agent that changes its request all the time must not be able to take them away from under the mouse.
+  // A no counts whatever the request is. A yes that was begun for another request does not, so those are new each time.
+  if (isOther) {
+    $("asks-no").replaceChildren(...choices.filter((choice) => !choice.is_yes).map(make));
   }
-  choices.forEach(({ text }, at) => {
-    const label = text[0].toUpperCase() + text.slice(1);
-    if (buttons.children[at].textContent !== label) {
-      buttons.children[at].textContent = label;
-    }
-  });
+  $("asks-yes").replaceChildren(...choices.filter((choice) => choice.is_yes).map(make));
   $("question").hidden = false;
   allow();
 }
@@ -507,7 +501,7 @@ function allow() {
   const isVisible = document.visibilityState === "visible";
   const no = isVisible && now - since >= READING;
   const yes = no && wholeSince !== null && now - wholeSince >= READING;
-  for (const choice of $("asks-choices").children) {
+  for (const choice of $("question").querySelectorAll("button")) {
     choice.disabled = !(choice.dataset.yes === "true" ? yes : no);
   }
   $("asks-larger").hidden = wholeSince !== null || now - since < READING;

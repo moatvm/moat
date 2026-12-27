@@ -280,7 +280,7 @@ fn a_question_is_answered_only_after_it_was_read() {
     setup.fake.ask(1, 10, "docs.rs", "https://docs.rs/<b>x</b>");
     browser.wait_text("#question", "docs.rs");
     assert_eq!(browser.eval("document.title"), "Moat has a question");
-    let is_off = "[...document.querySelectorAll('#asks-choices button')].every((button) => button.disabled)";
+    let is_off = "[...document.querySelectorAll('#question button')].every((button) => button.disabled)";
     assert_eq!(browser.eval(is_off), true, "nobody has read it yet");
     browser.write("yo n");
     browser.key("Enter", 0, "\r");
@@ -288,19 +288,19 @@ fn a_question_is_answered_only_after_it_was_read() {
     assert!(browser.text("#question").contains("https://docs.rs/<b>x</b>"));
     // The one that writes into moat.toml is not there.
     assert!(!browser.text("#question").to_lowercase().contains("moat.toml"));
-    browser.wait("document.querySelector('#asks-choices button').disabled === false");
+    browser.wait("document.querySelector('#asks-yes button').disabled === false");
     browser.picture("question");
 
     // Another request comes for the same question: from then on it counts again how long that one was there.
     setup.fake.ask(1, 11, "docs.rs", "https://docs.rs/other");
     browser.wait_text("#question", "https://docs.rs/other");
     assert_eq!(
-        browser.eval("document.querySelector('#asks-choices button').disabled"),
+        browser.eval("document.querySelector('#asks-yes button').disabled"),
         true
     );
     assert!(setup.fake.controls("answer").is_empty());
-    browser.wait("document.querySelector('#asks-choices button').disabled === false");
-    browser.click("#asks-choices button");
+    browser.wait("document.querySelector('#asks-yes button').disabled === false");
+    browser.click("#asks-yes button");
     wait_for("the answer is there", || !setup.fake.controls("answer").is_empty());
     let answers = setup.fake.controls("answer");
     assert_eq!(
@@ -313,16 +313,19 @@ fn a_question_is_answered_only_after_it_was_read() {
     setup.wait_typed("z");
 
     // An agent that shows another request all the time does not get a yes, but cannot prevent a no.
-    let no = "#asks-choices [data-yes=false]";
+    let no = "#asks-no button";
     setup.fake.ask(3, 100, "docs.rs", "https://docs.rs/100");
     browser.wait_text("#question", "https://docs.rs/100");
     browser.wait(&format!("document.querySelector('{no}').disabled === false"));
     let place = browser.place(no);
     browser.mouse("mousePressed", place, &json!({"button": "left", "clickCount": 1}));
     for request in 101..140 {
+        // Shorter and longer, and for a moment without any request.
+        let path = "path/".repeat(if request % 2 == 0 { 100 } else { 0 });
+        let url = format!("https://docs.rs/{path}{request}");
         setup
             .fake
-            .ask(3, request, "docs.rs", &format!("https://docs.rs/{request}"));
+            .ask(3, (request % 5 != 0).then_some(request), "docs.rs", &url);
         sleep(Duration::from_millis(20));
     }
     browser.wait_text("#question", "https://docs.rs/139");
@@ -337,11 +340,11 @@ fn a_question_is_answered_only_after_it_was_read() {
     browser.wait_text("#asks-larger", "");
     browser.picture("question-small");
     sleep(Duration::from_millis(700));
-    let can_say = "[...document.querySelectorAll('#asks-choices button')].filter((one) => !one.disabled)
+    let can_say = "[...document.querySelectorAll('#question button')].filter((one) => !one.disabled)
         .every((one) => one.dataset.yes === 'false')";
     assert_eq!(browser.eval(can_say), true);
     browser.size(1100, 900);
-    browser.wait("document.querySelector('#asks-choices [data-yes=true]').disabled === false");
+    browser.wait("document.querySelector('#asks-yes button').disabled === false");
     setup.check(&mut browser);
 }
 

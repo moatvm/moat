@@ -119,7 +119,7 @@ td.path { overflow-wrap: anywhere; }
 }
 
 /* Over the terminal, so that the agent does not get another size for each question. */
-#question-place { position: absolute; inset: 0 0 auto; max-height: 100%; overflow: auto; }
+#question-place { position: absolute; inset: 0 0 auto; max-height: 100%; overflow: auto; scrollbar-gutter: stable; }
 
 #question, #elsewhere {
   background: var(--raised);
@@ -134,7 +134,11 @@ td.path { overflow-wrap: anywhere; }
 #question p { margin: 0.3rem 0; overflow-wrap: anywhere; }
 #asks-larger { color: var(--ask); }
 #asks-notes { margin: 0.3rem 0; padding-left: 1.2rem; color: var(--quiet); }
-#asks-choices { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.6rem; }
+/* The ones for a no are first, so nothing that the agent writes can move them. */
+#asks-no, #asks-yes { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+#asks-no { float: right; justify-content: end; margin: 0 0 0.4rem 1rem; }
+#asks-yes { clear: both; padding-top: 0.6rem; }
+@media (width < 60rem) { #asks-no { float: none; justify-content: start; margin-left: 0; } }
 
 #elsewhere { position: absolute; inset: 30% 0 auto; max-width: 30rem; margin: 0 auto; text-align: center; }
 

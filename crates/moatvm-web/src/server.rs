@@ -256,6 +256,7 @@ impl Web {
                 let Some(key) = self.access.key(&code).map_err(failed)? else {
                     return failure(StatusCode::FORBIDDEN, "the link was used already, or it is too old");
                 };
+                self.connections.know(connection);
                 (self.signed_in)();
                 Ok(json(StatusCode::OK, &Key { key }))
             }

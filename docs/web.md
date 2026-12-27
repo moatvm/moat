@@ -121,7 +121,8 @@ terminal is, and a click there answers nothing. What a question shows is the sam
   press the same button for the next question.
 - A yes counts only after the whole question, with this request, has been visible for half a second. In a window that is
   too small for that there is no yes. For a no it is enough that the question has, whatever request it showed, and its
-  button stays where it is: an agent that changes the request all the time cannot take the no away.
+  button stays where it is, above everything that the agent can make longer. So an agent that changes the request all
+  the time cannot take the no away.
 - An answer names the question and the request it was shown with, and `moat-web` counts the half second itself, too.
 
 **What comes from the guest is text** everywhere else, too. Names and paths in the log are
@@ -161,9 +162,10 @@ first.
 ends and the session goes on, as with any [terminal](attach.md#the-screen). When the connection of a view ends, so does
 the view. A request has 20 s to arrive and at most 4 KiB, or 2 MiB for what is typed.
 
-**Whoever has no key keeps nobody out.** Everybody on the machine can connect. A connection on which nobody has shown a
+**Whoever has no key cannot simply keep others out.** Everybody on the machine can connect. A connection on which nobody has shown a
 key lasts 20 s, whatever happens on it, and there are at most 64 of them: for another one the oldest is closed. Those
-with a key are counted for themselves.
+with a key are counted for themselves. Somebody who opens many connections all the time can still disturb a browser that
+is about to sign in.
 
 `moatvm-session` has a public way to attach without a terminal of its own for this (`remote`). The
 [messages](attach.md#the-socket) are the same.
