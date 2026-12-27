@@ -104,6 +104,39 @@ What cannot be taken back is in **bold**. The rest can be repeated.
    once and then one every ten minutes, so the first release takes more than an hour. The script waits, and goes on
    where it was when it is started again.
 
+### The image `base`
+
+`base` in [`images/Dockerfile`](../images/Dockerfile) is an ordinary image for x86_64 and arm64, without an agent. It is
+published on GitHub's registry as `ghcr.io/moatvm/base`, so that nobody has to build it. It has a version of its own, a
+date, and changes only when somebody publishes a new one, not with every release.
+
+**The Debian packages in it are as Debian has made them**, and many are under the GPL. Their licenses are in the image,
+in `/usr/share/doc/<package>/copyright`, and `/usr/share/doc/moat-base/sources` says where their source is: a line for
+each source package with its exact version and its page on [snapshot.debian.org](https://snapshot.debian.org), which
+keeps every version that Debian ever had. That includes what a program was built with and has parts of, such as the
+crates in ripgrep. Node and npm are not Debian's; their licenses are in the image as well.
+
+```bash
+docker run --rm ghcr.io/moatvm/base:20261227-2 cat /usr/share/doc/moat-base/sources
+```
+
+The maintainer publishes it, on a machine with Docker and its containerd image store. CI does not: its `GITHUB_TOKEN`
+stays read-only.
+
+```bash
+deploy/images/push-base.sh 20261227-2           # builds it and pushes nothing
+docker login ghcr.io                            # a token with write:packages, for this only
+deploy/images/push-base.sh 20261227-2 --push
+```
+
+1. **Test it before `--push`:** `deploy/build-image.sh base my-base` gives the image for this machine's processor, for
+   `moat run --image ./my-base`.
+2. The script says the digest of `base`.
+
+**What was published is never replaced**, and an image whose digest is in a release is never deleted: that version of
+Moat stops working without it. The script takes no tag that is there already, and an image with a new one gets the
+packages that Debian has at that time.
+
 ### The key
 
 Releases are signed with an SSH key that is used for nothing else and is only on the maintainer's machine, never where
