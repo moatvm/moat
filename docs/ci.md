@@ -12,7 +12,7 @@ because it needs the network and can turn red without a change here.
 agent wrote is signed off by the person who sends it. `make signoff` checks your branch the same way.
 
 The workflows follow the rules of the `moatvm` organization: only actions made by GitHub, pinned to a full commit
-SHA, and a read-only `GITHUB_TOKEN`.
+SHA, and a read-only `GITHUB_TOKEN`. There is [one exception](#building-releases).
 
 ## Lint
 
@@ -30,6 +30,51 @@ An exception to a clippy lint goes on the smallest item and says why:
 `#[allow(clippy::expect_used, reason = "the length is checked above")]`.
 
 The first `make lint` builds the pinned cargo-deny, which takes a few minutes. It stays in `~/.cache/moat/tools`.
+
+## Building releases
+
+[`release.yml`](../.github/workflows/release.yml) builds the files of a [release](release.md#making-one) when a tag `v*`
+is pushed, or without attesting them when somebody starts it by hand. It publishes nothing.
+
+| Job | Where | What |
+|---|---|---|
+| `check` | Linux | the tag is on `main` and has the version in `Cargo.toml` |
+| `kernel` | Linux on arm64 | the guest kernel for macOS. It is built in a container, and GitHub's Macs cannot start one. The Mac's build takes it only with the checksum in `deploy/versions.env` |
+| `linux`, `macos` | Linux on x86_64, macOS on arm64 | `make release`; the files stay with the run |
+| `attest` | Linux | attests all files of the release |
+
+**The exception.** `attest` has `id-token: write`, with which it proves to [Sigstore](https://www.sigstore.dev) which
+workflow it is, and `attestations: write`, to store the result here. Whoever runs code in that job can sign in the name
+of the workflow, so it only downloads the files, compares their names and calls GitHub's action. It checks out nothing
+and starts nothing that was built. No job may write to the repository.
+
+**No caches.** Other workflows, those of pull requests among them, can write what a cache gives back. So this one uses
+none, and builds everything from pinned sources.
+
+**Who can start it.** Two settings of the repository protect it, and the workflow alone does not: whoever can push a tag
+can change the workflow in the commit under it.
+
+- The ruleset [`release-tags.json`](../.github/rulesets/release-tags.json): only an admin makes, moves or deletes a tag
+  `v*`.
+- The environment `release`: `attest` waits until the maintainer approves it, and it takes only tags `v*`. **It has to
+  exist before the first tag**, because GitHub makes one without any protection if a workflow names one that is not
+  there.
+
+An admin of the repository makes both once. The number is the maintainer's, from `gh api user --jq .id`:
+
+```bash
+gh api -X POST repos/moatvm/moat/rulesets --input .github/rulesets/release-tags.json
+gh api -X PUT repos/moatvm/moat/environments/release --input - <<'JSON'
+{
+  "reviewers": [{ "type": "User", "id": 448556 }],
+  "deployment_branch_policy": { "protected_branches": false, "custom_branch_policies": true }
+}
+JSON
+gh api -X POST repos/moatvm/moat/environments/release/deployment-branch-policies -f name='v*' -f type=tag
+```
+
+The user of an attestation has to look at the tag, too: a workflow of the same name on another branch can attest what it
+wants, and only `--source-ref` [tells them apart](release.md#what-proves-what).
 
 ## The runner
 
