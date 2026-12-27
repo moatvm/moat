@@ -12,6 +12,8 @@ use moatvm_log::{Content, Entry, Line, Reader, Time};
 use crate::client::{Choice, choose, files};
 use crate::{Error, Result, state};
 
+pub mod text;
+
 /// How often to look whether a session has written more.
 const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 250 });
 

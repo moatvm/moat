@@ -32,8 +32,8 @@ FIRECRACKER ?= $(shell command -v firecracker)
 BUSYBOX ?= $(shell command -v busybox)
 
 .DEFAULT_GOAL := help
-.PHONY: help bootstrap build build-init image mke2fs dist release release-sign release-crates install uninstall installed test test-root test-vm \
-	test-init-vm test-vmd test-session test-red-team test-sleep lint lint-versions lint-fmt lint-clippy \
+.PHONY: help bootstrap build build-init image mke2fs dist web release release-sign release-crates install uninstall installed test test-root test-vm \
+	test-init-vm test-vmd test-session test-red-team test-sleep test-web lint lint-versions lint-fmt lint-clippy \
 	lint-docs lint-deps advisories fmt check signoff clean
 
 help: ## List targets
@@ -80,6 +80,11 @@ else
 	install -m 644 "$(ARTIFACTS)"/firecracker-licenses/* "$(DIST)/licenses/firecracker/"
 endif
 	@echo "$(DIST)/bin/moat"
+
+web: ## Build moat-web, the optional program behind `moat web`, next to moat in target/dist
+	$(CARGO) build --release --locked -p moatvm-web
+	mkdir -p "$(DIST)/bin"
+	install -m 755 target/release/moat-web "$(DIST)/bin/moat-web"
 
 release: ## Build the bundle of a release for this system from the commit, into target/release-files (docs/release.md)
 	ARTIFACTS="$(ARTIFACTS)" deploy/release/build.sh "$(RELEASE_FILES)"
@@ -149,6 +154,10 @@ test-red-team: installed image ## Attacks from inside of whole sessions, all of 
 test-sleep: dist ## What a session does when the Mac sleeps, on macOS: says when to put it to sleep
 	MOAT_LIB_DIR="$(CURDIR)/$(DIST)/lib/moat" MOAT_STATE_DIR="$(ARTIFACTS)/sessions" MOAT="$(CURDIR)/$(DIST)/bin/moat" \
 	$(CARGO) test -p moatvm --test sleep --locked -- --ignored --nocapture
+
+# The page of moat-web, with a session that is made up. No VM and no Node.
+test-web: ## Tests of `moat web` in a real browser: Chromium or Chrome, or MOAT_TEST_BROWSER=<program>
+	$(CARGO) test -p moatvm-web --test web --locked -- --ignored browser::
 
 # Unprivileged: in a user and network namespace of its own the test may have a tap device. On Debian
 # mkfs.ext4 is in /usr/sbin, which is not in the PATH of a normal user.

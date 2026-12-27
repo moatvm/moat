@@ -2,6 +2,7 @@
 
 use std::fs::{self, File};
 use std::io;
+use std::net::Shutdown;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -11,13 +12,16 @@ use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Duration;
 
+use moatvm_proto::frame::{self, Kind};
 use moatvm_proto::host::{Dial, Guest};
-use moatvm_proto::{Exec, Exit, frame};
+use moatvm_proto::{Exec, Exit, WinSize};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::agent::SHELL;
 use crate::keys::Key;
+use crate::remote::Remote;
+use crate::screen::clamp;
 use crate::signals::Signals;
 use crate::terminal::Streams;
 use crate::user::{self, User};
@@ -225,6 +229,43 @@ impl Running {
     /// Ends the agent, and shows how its work comes back.
     pub fn stop(&self) -> Result<Viewed> {
         self.view(Op::Stop, Key::default())
+    }
+
+    /// Shows the agent on something that is not a terminal of this process. If it is shown somewhere else already, it
+    /// leaves that with `take`, and without it this is `None`.
+    pub fn show(&self, size: WinSize, take: bool) -> Result<Option<Remote>> {
+        if !take && self.info()?.state == State::Attached {
+            return Ok(None);
+        }
+        let size = clamp(size);
+        let stream = self.open(Op::Attach { size })?;
+        let first = frame::read(&stream)
+            .and_then(|frame| frame.ok_or(moatvm_proto::Error::Closed))
+            .map_err(|e| self.error(e))?;
+        if first.kind == Kind::Request
+            && let Event::Error { message } = frame::decode(&first).map_err(|e| self.error(e))?
+        {
+            return Err(self.error(message));
+        }
+        stream.set_read_timeout(None).map_err(|e| self.error(e))?;
+        Remote::start(stream, size, first).map(Some).map_err(|e| self.error(e))
+    }
+
+    /// Ends the agent as [`Running::stop`] does, and does not wait for what comes after that.
+    pub fn stop_soon(&self) -> Result<()> {
+        let stream = self.open(Op::Stop)?;
+        // Not just closed: macOS refuses the session almost everything on a connection whose other side is gone, so it
+        // would never get to the request. Now it knows that nothing more comes, and closes the connection after it has
+        // told the agent. If this fails, it has done that already.
+        let _ = stream.shutdown(Shutdown::Write);
+        while let Some(frame) = frame::read(&stream).map_err(|e| self.error(e))? {
+            if frame.kind == Kind::Request
+                && let Event::Error { message } = frame::decode(&frame).map_err(|e| self.error(e))?
+            {
+                return Err(self.error(message));
+            }
+        }
+        Ok(())
     }
 
     fn view(&self, op: Op, key: Key) -> Result<Viewed> {

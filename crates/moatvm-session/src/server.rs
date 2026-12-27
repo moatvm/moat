@@ -729,7 +729,7 @@ impl Shared {
         };
         if let Some(before) = terminal.attached.take() {
             before.push(wire::encode(&Event::Detached {
-                why: "the session is attached to another terminal now".to_owned(),
+                why: "the session is shown somewhere else now".to_owned(),
             }));
             before.close();
             followers.retain(|follower| !Arc::ptr_eq(follower, &before));

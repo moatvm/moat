@@ -9,6 +9,8 @@ use crate::modes::Modes;
 
 /// The longest control sequence. Those that draw are far shorter.
 const MAX_CSI: usize = 128;
+/// How many questions to the terminal are kept until somebody looks. A program waits for the answers, so it has few.
+const MAX_ASKED: usize = 64;
 /// How much of a title is shown, in bytes.
 const MAX_TITLE: usize = 256;
 
@@ -39,6 +41,22 @@ pub struct Filter {
     colored: bool,
     /// Whether the title is Moat's right now. The program's is only remembered then, in `modes`.
     pub(crate) keeps_title: bool,
+    /// What the program has asked the terminal, since somebody has last looked, and how long `out` was then. At most
+    /// [`MAX_ASKED`].
+    pub(crate) asked: Vec<(usize, Asked)>,
+}
+
+/// Questions to a terminal that it answers as if the answer were typed. A real one does that by itself; for the others
+/// this says what to answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asked {
+    /// Which keyboard flags are set: these.
+    Keyboard(u16),
+    Status,
+    /// Where the cursor is.
+    Cursor,
+    /// What kind of terminal it is. Programs ask this last: with the answer they know that there are no others.
+    Attributes,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -176,6 +194,16 @@ impl Filter {
         out.extend_from_slice(b"\x1b[");
         out.extend_from_slice(&self.pending);
         out.push(last);
+        let asked = match (self.pending.as_slice(), last) {
+            (b"?", b'u') => Asked::Keyboard(self.modes.keyboard_flags()),
+            (b"5", b'n') => Asked::Status,
+            (b"6", b'n') => Asked::Cursor,
+            (b"" | b"0", b'c') => Asked::Attributes,
+            _ => return,
+        };
+        if self.asked.len() < MAX_ASKED {
+            self.asked.push((out.len(), asked));
+        }
     }
 
     fn ground(&mut self, byte: u8, out: &mut Vec<u8>) {

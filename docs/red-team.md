@@ -68,7 +68,9 @@ the VM stands still while the Mac sleeps, and has to be right again after that.
 
 Attack 8, a bug in the kernel or the VMM, has no test here: there is none we know. That Firecracker is locked up in case
 of one is checked by `make test-vm`. Attack 12, on the socket of a session, comes from the host and not from the VM:
-`make test` has it. So does attack 13, on the service with root: `make test-vmd` has it.
+`make test` has it. So does attack 13, on the service with root: `make test-vmd` has it. Attack
+17, through the browser, is in the tests of `moat-web`: `make test` and `make test-web` have it. What the agent could do
+about it from the VM is to connect to the host's `localhost`, and that is in `no_name_leads_inside`.
 
 ## On macOS
 

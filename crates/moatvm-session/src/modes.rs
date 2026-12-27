@@ -140,6 +140,31 @@ impl Modes {
         }
     }
 
+    /// Whether this private mode is set.
+    pub fn is_set(&self, mode: u16) -> bool {
+        self.set.contains(&mode)
+    }
+
+    /// How the mouse is reported: the mode that was set last.
+    pub fn mouse(&self) -> Option<u16> {
+        self.set
+            .iter()
+            .rfind(|mode| [9, 1000, 1002, 1003].contains(mode))
+            .copied()
+    }
+
+    pub fn keyboard_flags(&self) -> u16 {
+        self.keyboard[usize::from(self.alternate)].flags
+    }
+
+    pub fn other_keys(&self) -> u16 {
+        self.other_keys
+    }
+
+    pub fn cursor(&self) -> u16 {
+        self.cursor
+    }
+
     fn keyboard(&mut self) -> &mut Keyboard {
         &mut self.keyboard[usize::from(self.alternate)]
     }

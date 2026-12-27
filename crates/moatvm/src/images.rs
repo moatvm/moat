@@ -4,10 +4,9 @@ use std::io::Write;
 use std::time::SystemTime;
 
 use moatvm_rootfs::{Removed, Stored};
-use moatvm_session::{Error, User, printable};
+use moatvm_session::{Error, User, printable, units};
 
 use crate::cli::{EXIT_MOAT, EXIT_OK};
-use crate::run::state;
 use crate::sessions::say;
 use crate::table;
 
@@ -17,7 +16,7 @@ const DAY: u64 = 86_400;
 
 /// `moat images`: a line for each image.
 pub fn list(out: &mut dyn Write) -> Result<u8, Error> {
-    let images = moatvm_session::images(&state(&User::current()?)?)?.list()?;
+    let images = moatvm_session::images(&User::current()?.state()?)?.list()?;
     let now = SystemTime::now();
     let rows: Vec<_> = images.iter().map(|image| row(image, now)).collect();
     let header = ["IMAGE", "DIGEST", "SIZE", "LAST USED"];
@@ -33,10 +32,10 @@ fn row(image: &Stored, now: SystemTime) -> Vec<String> {
     let seconds = now.duration_since(image.used).unwrap_or_default().as_secs();
     let used = match seconds / DAY {
         _ if image.in_use => "in use".to_owned(),
-        0 => format!("{} ago", table::duration(seconds)),
+        0 => format!("{} ago", units::duration(seconds)),
         days => format!("{days}d ago"),
     };
-    vec![name(image), digest(image), table::size(image.size), used]
+    vec![name(image), digest(image), units::size(image.size), used]
 }
 
 fn name(image: &Stored) -> String {
@@ -50,7 +49,7 @@ fn digest(image: &Stored) -> String {
 
 /// `moat images prune`
 pub fn prune() -> Result<u8, Error> {
-    let result = moatvm_session::images(&state(&User::current()?)?)?.prune()?;
+    let result = moatvm_session::images(&User::current()?.state()?)?.prune()?;
     for line in describe(&result) {
         say(&line);
     }
@@ -61,12 +60,12 @@ pub fn prune() -> Result<u8, Error> {
 
 fn describe(result: &Removed) -> Vec<String> {
     let line = |image: &Stored| {
-        let size = table::size(image.size);
+        let size = units::size(image.size);
         format!("removed {} ({}), {size}", name(image), digest(image))
     };
     let mut lines: Vec<_> = result.removed.iter().map(line).collect();
     lines.extend(result.failed.iter().map(|error| format!("still there: {error}")));
-    let size = table::size(result.removed.iter().map(|image| image.size).sum());
+    let size = units::size(result.removed.iter().map(|image| image.size).sum());
     let removed = match result.removed.len() {
         0 => "no image was removed".to_owned(),
         1 => format!("1 image removed, {size}"),
@@ -120,7 +119,7 @@ fn describe_copies(moatvm_vmd::Forgotten { copies, freed }: moatvm_vmd::Forgotte
     };
     Some(format!(
         "{copies} for VMs removed from moat-vmd, {}{later}",
-        table::size(freed)
+        units::size(freed)
     ))
 }
 

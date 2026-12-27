@@ -94,6 +94,11 @@ impl Outbox {
         let _ = self.stream.shutdown(Shutdown::Both);
     }
 
+    /// Whether [`Outbox::wait_for_space`] would not wait.
+    pub fn has_space(&self) -> bool {
+        self.lock().bytes <= MAX_QUEUED
+    }
+
     pub fn wait_for_space(&self) {
         drop(self.wait(self.lock(), |queue| !queue.done && queue.bytes > MAX_QUEUED));
     }

@@ -41,6 +41,7 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | VM to session process | packets on the network device, DNS queries, vsock messages (terminal, ports, files), disk images |
 | Image to host | the layers of a container image, which the host turns into a file system without root and without unpacking them ([limits](rootfs.md#from-image-to-file-system)) |
 | User's commands to session process | requests on the session's [socket](attach.md#the-socket). Not from the adversary, but the session process holds the API key |
+| Session process to the browser, only with [`moat web`](web.md) | what the agent has drawn, as text; keys, answers and requests of the page. Websites in the same browser and other users of the machine can connect as well |
 | Session process to `moat-vmd` | [numbers and an open image](vmd.md#messages), from a process of the user to one with root |
 | Session process to the internet | only connections the proxy opens itself, after the policy allowed them |
 | Result to the developer's repository | commits on a branch, as a Git bundle |
@@ -65,6 +66,7 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | 14 | Get a yes the user did not mean | a drawn copy of Moat's menu, a question that comes up while the user types, a request that is swapped before the answer, so many questions that the user gives in | an answer counts only [behind the Moat key](ask.md#against-a-hostile-agent), after all of the question has been on the screen for a moment (a terminal that is too small takes no yes), and for the request it was shown with; one question per destination, few at a time, and one key that ends them; nothing leaves before the answer, no DNS query either |
 | 15 | Leave something for the next session | root in the VM changes the agent's program on the disk that other sessions start from | that disk is [read-only](vm.md#disks) for the guest, for Firecracker and for the VM's user, and each user has copies of their own; what a session writes is on a disk that is gone with the VM |
 | 16 | Bring a policy | a `moat.toml` in a repository that the user clones, or on a branch of the agent's that is merged, with `mode = "allow"` or a rule that turns off the checks of a preset | a policy that opens something counts only [once the user has agreed to it](policy.md#whose-policy-it-is), after Moat has shown what it opens; that is asked again for each other policy, and without a terminal nothing starts. A [script](setup.md#the-scripts) in `[setup]` needs no yes: it runs in the VM, also as root, and has no way out that the agent does not have |
+| 17 | Get to the sessions through the browser, only while [`moat web`](web.md) runs | a website the user has open, or a program of another user, connects to its port; the agent prints something that becomes a script in the page, which would have a way past the proxy | nothing without a [key](web.md#who-gets-in) from a link that works once; checks of `Host` and `Origin`, no cookies and no WebSockets; `127.0.0.1` only, which the proxy refuses to the VM; the browser gets [text instead of terminal sequences](web.md#the-page), and the page may [run and load nothing](web.md#what-the-page-may-load) but its own files; questions are answered only outside of the terminal, under the rules of attack 14 |
 
 **On macOS** six things differ, and four of them are weaker ([vm-macos.md](vm-macos.md#what-holds-the-vm)).
 The [red-team suite](red-team.md#on-macos) runs there as well, with the same attacks.
@@ -108,6 +110,9 @@ What Moat does not protect against:
 - **Programs of the user can use the user's sessions.** Whatever runs on the host with the user's rights can attach to a
   session, as it can read the user's files. The API key is not to be had there, and the memory of the session process
   is closed to them (`PR_SET_DUMPABLE`; not on macOS). They can of course get it where the user has it from.
+- **A browser is one more program that sees the session**, if the user starts `moat web`: its extensions can read the page,
+  and whoever has the key of the page can type to the agent and say yes to a destination
+  ([web.md](web.md#limits)).
 - **Sessions of one user can notice each other.** They share a CPU and the cache of the disk they start from, so one can
   measure what another one has just read there. That tells which parts of the image are in use, and two hostile sessions
   could pass bits to each other that way.

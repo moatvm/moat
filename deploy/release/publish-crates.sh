@@ -22,7 +22,7 @@ fi
 
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
-for crate in log policy proto rootfs net dns proxy stack vm vmd session ""; do
+for crate in log policy proto rootfs net dns proxy stack vm vmd session web ""; do
   crate=moatvm${crate:+-$crate}
   # The index: one JSON object per version.
   index=$(curl -fsS "https://index.crates.io/mo/at/$crate" 2>/dev/null || true)

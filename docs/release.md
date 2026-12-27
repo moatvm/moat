@@ -8,6 +8,7 @@ A release is a version `vMAJOR.MINOR.PATCH`: a tag on `main`, files on GitHub, a
 |---|---|
 | `moat-VERSION-linux-x86_64.tar.gz` | `moat`, the service `moat-vmd`, Firecracker, the jailer, the guest kernel, `mke2fs`, `moat-init`, and the script that installs all of it |
 | `moat-VERSION-macos-aarch64.tar.gz` | the same for macOS on Apple silicon, without what only Linux needs |
+| `moat-web-VERSION-linux-x86_64.tar.gz`, `moat-web-VERSION-macos-aarch64.tar.gz` | `moat-web`, the optional program behind [`moat web`](web.md) |
 | `moat-VERSION-sources.tar` | the source of the guest kernel and of `mke2fs`, with our configuration, patch and build scripts: both are under the GPL |
 | `SHA256SUMS`, `SHA256SUMS.sig` | checksums of the files above, and our signature of them |
 
@@ -20,7 +21,7 @@ package on npm ([setup.md](setup.md#installing-the-agent)). It is not open sourc
 run it: among other things the program must not be modified, no way to sign in may be taken away, and every user signs
 in with an account or a key of their own.
 
-`licenses/` in the bundle has the license of every program and crate that is compiled in.
+`licenses/` in each archive has the license of every program and crate that is compiled in.
 
 ## Installing a release
 
@@ -33,7 +34,7 @@ url=https://github.com/moatvm/moat/releases/download/v$version
 for file in moat-$version-$system.tar.gz SHA256SUMS SHA256SUMS.sig; do curl -fLO "$url/$file"; done
 curl -fLO https://raw.githubusercontent.com/moatvm/moat/main/deploy/release/allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I releases@moatvm.dev -n moat-release -s SHA256SUMS.sig < SHA256SUMS &&
-  grep "$system" SHA256SUMS | shasum -a 256 -c      # or sha256sum -c
+  grep "moat-$version-$system" SHA256SUMS | shasum -a 256 -c      # or sha256sum -c
 ```
 
 Only if that says `Good "moat-release" signature` and `OK`, go on:
@@ -60,6 +61,10 @@ of a running session have to match. `sudo deploy/install.sh uninstall /usr/local
 `PATH`; `moat` finds `lib/` next to it. The program has no Developer ID, only an ad-hoc signature, so macOS refuses it
 when a browser has downloaded it. After `curl` it starts. Whoever has used a browser can remove the mark, after checking
 the signature above: `xattr -dr com.apple.quarantine moat-*`.
+
+**The sessions in a browser** ([web.md](web.md)) are optional. Whoever wants them downloads and checks the archive
+`moat-web-VERSION-…` of the same version in the same way, and puts the program `moat-web` in it next to `moat`, or
+anywhere in the `PATH`. `cargo install moatvm-web` does the same.
 
 `cargo install moatvm` gives you only the program `moat`, without the kernel and everything else a session needs.
 
@@ -94,7 +99,7 @@ What cannot be taken back is in **bold**. The rest can be repeated.
    ```bash
    git tag -a v0.1.0 -m "Moat 0.1.0" && git push origin v0.1.0
    gh release create v0.1.0 --draft --verify-tag --title "Moat 0.1.0" --notes-file NOTES.md \
-     target/release-files/moat-0.1.0-* target/release-files/SHA256SUMS*
+     target/release-files/moat-0.1.0-* target/release-files/moat-web-0.1.0-* target/release-files/SHA256SUMS*
    ```
 
    Look at the draft, then **publish it**.

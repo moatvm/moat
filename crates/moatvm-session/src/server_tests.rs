@@ -14,6 +14,7 @@ use super::*;
 use crate::client::{self, Found, Running};
 use crate::keys::Key;
 use crate::pty::Pty;
+use crate::remote::{End, Look, Remote, Typed};
 use crate::setup::{self, Origin, Script, Step};
 use crate::state::{self, SessionDir};
 use crate::terminal::{self, Streams};
@@ -340,7 +341,7 @@ fn the_agent_gets_the_size_of_the_terminal_that_shows_it() {
         "what was there before: {:?}",
         second.seen
     );
-    first.wait_for("attached to another terminal");
+    first.wait_for("shown somewhere else");
     first.wait_for("<Left(None)>");
     assert!(first.canonical());
     assert!(run.wait().expect("wait").success());
@@ -724,6 +725,189 @@ fn a_question_waits_for_whoever_comes_back() {
     second.type_in(b"0");
     second.wait_for("<Ended(0)>");
     assert!(attach.wait().expect("wait").success());
+}
+
+/// Looks until it is as wanted.
+fn wait_to_see(remote: &Remote, what: &str, is: impl Fn(&Look, &str) -> bool) -> Look {
+    let until = Instant::now() + Duration::from_secs(30);
+    let mut words = Vec::new();
+    loop {
+        let mut look = remote.look();
+        words.append(&mut look.words);
+        let text = screen_text(&look);
+        if is(&look, &text) {
+            return Look { words, ..look };
+        }
+        assert!(Instant::now() < until, "waiting for {what}: {look:?}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn screen_text(look: &Look) -> String {
+    let rows = look.picture.rows.iter();
+    let rows = rows.map(|row| row.iter().map(|run| run.text.as_str()).collect::<String>());
+    rows.collect::<Vec<_>>().join("\n")
+}
+
+fn text(text: &str) -> Typed {
+    Typed::Text(text.to_owned())
+}
+
+const PAGE: WinSize = WinSize { rows: 30, cols: 90 };
+
+/// What `moat web` does, and `moat attach` next to it.
+#[test]
+fn a_page_takes_a_session_over_and_gives_it_back() {
+    let setup = Setup::new("page");
+    let mut first = Pty::new(24, 80);
+    let mut run = setup.start(&mut first, ECHO, "ready");
+    first.type_in(b"a");
+    first.wait_for("key 61");
+
+    // Not without being told to.
+    let session = setup.session();
+    assert!(session.show(PAGE, false).expect("show").is_none());
+    let page = session.show(PAGE, true).expect("show").expect("a view");
+    first.wait_for("shown somewhere else");
+    first.wait_for("<Left(None)>");
+    assert!(run.wait().expect("wait").success());
+    let look = wait_to_see(&page, "the screen", |_, text| text.contains("ready key 61"));
+    assert_eq!((look.picture.size, look.picture.mouse), (PAGE, Some(1003)));
+    assert!(page.type_in(&text("b")));
+    wait_to_see(&page, "the key", |_, text| text.contains("key 62"));
+
+    // Another page, and then a terminal.
+    let other = session.show(PAGE, true).expect("show").expect("a view");
+    let look = wait_to_see(&page, "the end", |look, _| look.end.is_some());
+    assert!(matches!(look.end, Some(End::Displaced(_))), "{look:?}");
+    // It has nothing to say any more.
+    page.type_in(&text("x"));
+    let mut second = Pty::new(24, 80);
+    let mut attach = setup.on(&second, ATTACH, "");
+    second.wait_for("key 62");
+    assert!(!second.seen.contains("key 78"), "{:?}", second.seen);
+    wait_to_see(&other, "the end", |look, _| look.end.is_some());
+    second.type_in(b"\x11");
+    second.wait_for("leave: the agent goes on");
+    second.type_in(b"d");
+    assert!(attach.wait().expect("wait").success());
+    setup.wait_for_state(State::Detached);
+
+    // Whoever leaves is gone, and the agent goes on.
+    let page = session.show(PAGE, false).expect("show").expect("a view");
+    setup.wait_for_state(State::Attached);
+    drop(page);
+    setup.wait_for_state(State::Detached);
+    let page = session.show(PAGE, false).expect("show").expect("a view");
+    assert!(page.type_in(&text("x")));
+    let look = wait_to_see(&page, "the end", |look, _| look.end.is_some());
+    assert_eq!((look.end, look.has_terminal), (Some(End::Over(4)), false));
+    assert_eq!(look.words, ["1 commit on the branch"]);
+    setup.wait_for_end();
+    assert!(session.show(PAGE, false).is_err());
+}
+
+#[test]
+fn a_page_shows_what_was_before_and_has_its_own_size() {
+    let setup = Setup::new("page-size");
+    let mut pty = Pty::new(10, 40);
+    let script = "trap 'stty size' WINCH; seq 100; printf '\\033[6n'; while :; do sleep 0.05; done";
+    let mut run = setup.start(&mut pty, script, "100");
+    let page = setup.session().show(PAGE, true).expect("show").expect("a view");
+    assert!(run.wait().expect("wait").success());
+    wait_to_see(&page, "its size", |_, text| text.contains("30 90"));
+    page.resize(WinSize { rows: 12, cols: 34 });
+    let look = wait_to_see(&page, "the new size", |_, text| text.contains("12 34"));
+    assert!(look.picture.above > 80, "{look:?}");
+    let wheel = |lines| {
+        let json = format!(r#"{{"mouse":{{"action":{{"wheel":{lines}}},"row":0,"col":0}}}}"#);
+        serde_json::from_str::<Typed>(&json).expect("the mouse")
+    };
+    for _ in 0..3 {
+        assert!(page.type_in(&wheel(-50)));
+    }
+    let look = wait_to_see(&page, "the first lines", |look, _| look.picture.above == 0);
+    assert!(screen_text(&look).starts_with("1\n2\n3\n"), "{look:?}");
+    // Whoever types sees what happens.
+    assert!(page.type_in(&text("a")));
+    wait_to_see(&page, "the last lines", |look, _| look.picture.below == 0);
+    setup.session().stop_soon().expect("stop");
+    let look = wait_to_see(&page, "the end", |look, _| look.end.is_some());
+    assert_eq!(look.end, Some(End::Over(143)));
+}
+
+#[test]
+fn a_question_is_answered_in_a_page() {
+    let setup = Setup::new("page-ask");
+    fs::create_dir_all(&setup.state).expect("directory");
+    fs::set_permissions(&setup.state, Permissions::from_mode(0o700)).expect("chmod");
+    let mut pty = Pty::new(40, 100);
+    let mut run = setup.start(&mut pty, ASKING, "ready");
+    let page = setup.session().show(PAGE, true).expect("show").expect("a view");
+    assert!(run.wait().expect("wait").success());
+    page.type_in(&text("1"));
+    let look = wait_to_see(&page, "a question", |look, _| look.question.is_some());
+    let (words, open) = look.question.expect("a question");
+    let asks = format!("{}{}{}", words.before, words.name, words.after);
+    assert_eq!((asks.as_str(), open), ("May the agent read from docs.invalid?", 1));
+    assert_eq!(words.url, "https://docs.invalid/one");
+    let (question, request) = (words.question, words.request);
+
+    // Too early, another question, another request, no such answer, and the one that would change `moat.toml`.
+    for key in ['y', 'n'] {
+        assert!(!page.answer(question, request, key), "{key}");
+    }
+    read();
+    page.look();
+    assert!(!page.answer(question + 1, request, 'y'));
+    assert!(!page.answer(question, request.map(|request| request + 1), 'y'));
+    assert!(!page.answer(question, None, 'o'));
+    for key in ['p', 'P', 'a', '\u{179}', 'd'] {
+        assert!(!page.answer(question, request, key), "{key}");
+    }
+    assert_eq!(setup.session().info().expect("info").questions, 1);
+    assert!(page.answer(question, request, 'o'));
+    assert!(!page.answer(question, request, 'o'), "only once");
+    let look = wait_to_see(&page, "the answer", |_, text| text.contains("<GET /one 502>"));
+    assert_eq!(look.question, None);
+    assert!(!setup.state.join("moat.toml").exists());
+
+    // An agent that shows another request all the time cannot keep the user from saying no, and gets no yes that was
+    // meant for another one.
+    page.type_in(&text("5"));
+    let busy = |look: &Look, _: &str| look.question.is_some();
+    let look = wait_to_see(&page, "a question", busy);
+    let (words, _) = look.question.expect("a question");
+    assert_eq!(words.name, "busy.invalid");
+    read();
+    assert!(page.answer(words.question, words.request, 'n'));
+    setup.wait_for("no question", || setup.session().info().expect("info").questions == 0);
+    page.type_in(&text("0"));
+    let look = wait_to_see(&page, "the end", |look, _| look.end.is_some());
+    assert_eq!(look.end, Some(End::Over(0)));
+}
+
+/// What one step of the setup has switched on is over for a page as well when the next one starts.
+#[test]
+fn a_page_goes_from_the_setup_to_the_agent() {
+    let setup = Setup::new("page-setup");
+    let mut pty = Pty::new(24, 80);
+    let step = r"printf 'one\033[?1049h\033[?1003h\033[?25lfull'; read -r line";
+    let script = [step, "stty size; echo ready; read -r line; exit 4"].join(NEXT);
+    let mut run = setup.start(&mut pty, &script, "full");
+    let page = setup.session().show(PAGE, true).expect("show").expect("a view");
+    assert!(run.wait().expect("wait").success());
+    let look = wait_to_see(&page, "the setup", |_, text| text.contains("full"));
+    assert_eq!((look.picture.mouse, look.picture.alternate), (Some(1003), true));
+    assert_eq!(look.picture.cursor, None);
+    assert!(page.type_in(&text("\r")));
+    let look = wait_to_see(&page, "the agent", |_, text| text.contains("30 90\nready"));
+    assert!(screen_text(&look).contains("one"), "{look:?}");
+    assert_eq!((look.picture.mouse, look.picture.alternate), (None, false));
+    assert!(look.picture.cursor.is_some());
+    assert!(page.type_in(&text("\r")));
+    let look = wait_to_see(&page, "the end", |look, _| look.end.is_some());
+    assert_eq!(look.end, Some(End::Over(4)));
 }
 
 /// The steps of the setup and the agent have one terminal, one after the other.

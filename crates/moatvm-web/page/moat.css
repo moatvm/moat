@@ -1,0 +1,151 @@
+/* Colors for text and what is behind it. The terminal has its own palette in terminal.js. */
+:root {
+  color-scheme: dark;
+  --back: #15171a;
+  --raised: #1f2227;
+  --line: #353a42;
+  --text: #dfe3e8;
+  --quiet: #9aa3ae;
+  --accent: #7cc4ff;
+  --danger: #ff8d85;
+  --ask: #ffd479;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+html, body { height: 100%; margin: 0; }
+
+body {
+  display: flex;
+  flex-direction: column;
+  background: var(--back);
+  color: var(--text);
+  font: 15px/1.45 system-ui, sans-serif;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.4rem 0.75rem;
+  background: var(--raised);
+  border-bottom: 1px solid var(--line);
+}
+
+#where { color: var(--quiet); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+nav { margin-left: auto; display: flex; gap: 0.5rem; flex: none; }
+
+button {
+  font: inherit;
+  color: var(--text);
+  background: #2b3038;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.25rem 0.7rem;
+  cursor: pointer;
+}
+
+button:hover:enabled { border-color: var(--accent); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button:disabled { opacity: 0.45; cursor: default; }
+button.danger { color: var(--danger); }
+button.sure { background: #5a211d; color: #fff; }
+
+#notice {
+  margin: 0;
+  padding: 0.4rem 0.75rem;
+  background: #2a2f1c;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+main { flex: 1; min-height: 0; }
+#sign-in, #list, #log { padding: 1rem; overflow: auto; }
+#sign-in { max-width: 40rem; }
+h1 { font-size: 1.2rem; margin-top: 0; }
+
+code, pre, #asks-request, .name {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  font-size: 0.93em;
+}
+
+table { border-collapse: collapse; width: 100%; }
+th { text-align: left; font-weight: 500; color: var(--quiet); }
+th, td { padding: 0.45rem 0.9rem 0.45rem 0; border-bottom: 1px solid var(--line); vertical-align: middle; }
+td:last-child { text-align: right; white-space: nowrap; }
+td:last-child button { margin-left: 0.4rem; }
+td.path { overflow-wrap: anywhere; }
+.asks { color: var(--ask); }
+
+#session { display: flex; flex-direction: column; }
+#stage { position: relative; flex: 1; min-height: 0; overflow: hidden; background: #101214; }
+
+/* The agent decides what is in here, so it stays in here. */
+#terminal {
+  position: absolute;
+  inset: 4px 6px;
+  overflow: hidden;
+  contain: strict;
+  isolation: isolate;
+  color: #d8dce2;
+  font: 14px/18px ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  font-variant-ligatures: none;
+  cursor: text;
+}
+
+#terminal.reverse { background: #d8dce2; color: #101214; }
+
+/* The order of the cells is that of the program, whatever is written in them. */
+.row { height: 18px; white-space: pre; overflow: hidden; direction: ltr; unicode-bidi: bidi-override; }
+.row span { display: inline-block; height: 18px; vertical-align: top; overflow: hidden; white-space: pre; }
+
+#cursor { position: absolute; pointer-events: none; border: 1px solid #d8dce2; }
+#terminal.focused #cursor { background: rgb(216 220 226 / 55%); border: 0; }
+#terminal #cursor.underline { background: none; border: 0; border-bottom: 2px solid #d8dce2; }
+#terminal #cursor.bar { background: none; border: 0; border-left: 2px solid #d8dce2; }
+
+#keys {
+  position: absolute;
+  width: 1px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  opacity: 0;
+  font: inherit;
+  pointer-events: none;
+}
+
+/* Over the terminal, so that the agent does not get another size for each question. */
+#question-place { position: absolute; inset: 0 0 auto; max-height: 100%; overflow: auto; scrollbar-gutter: stable; }
+
+#question, #elsewhere {
+  background: var(--raised);
+  border: 2px solid var(--ask);
+  border-radius: 8px;
+  margin: 0.5rem;
+  padding: 0.6rem 0.9rem;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 60%);
+}
+
+#question h2 { font-size: 1.05rem; font-weight: 500; margin: 0 0 0.3rem; overflow-wrap: anywhere; }
+#question p { margin: 0.3rem 0; overflow-wrap: anywhere; }
+#asks-larger { color: var(--ask); }
+#asks-notes { margin: 0.3rem 0; padding-left: 1.2rem; color: var(--quiet); }
+/* The ones for a no are first, so nothing that the agent writes can move them. */
+#asks-no, #asks-yes { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+#asks-no { float: right; justify-content: end; margin: 0 0 0.4rem 1rem; }
+#asks-yes { clear: both; padding-top: 0.6rem; }
+@media (width < 60rem) { #asks-no { float: none; justify-content: start; margin-left: 0; } }
+
+#elsewhere { position: absolute; inset: 30% 0 auto; max-width: 30rem; margin: 0 auto; text-align: center; }
+
+#words { margin: 0; padding: 0.5rem 0.75rem; max-height: 30%; overflow: auto; border-top: 1px solid var(--line); white-space: pre-wrap; }
+#more-keys { display: flex; flex-wrap: wrap; gap: 0.35rem; padding: 0.35rem 0.6rem; border-top: 1px solid var(--line); background: var(--raised); }
+#more-keys button { font-size: 0.85rem; padding: 0.1rem 0.55rem; }
+
+#log { display: flex; flex-direction: column; }
+#log p { margin-top: 0; }
+#lines { margin: 0; flex: 1; overflow: auto; direction: ltr; }

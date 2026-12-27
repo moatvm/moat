@@ -72,6 +72,22 @@ impl User {
         Self { home: home.to_owned() }
     }
 
+    /// Where the state of all sessions of the user is.
+    pub fn state(&self) -> Result<PathBuf, Error> {
+        if let Some(dir) = dir_from_env("MOAT_STATE_DIR")? {
+            return Ok(dir);
+        }
+        if cfg!(target_os = "macos") {
+            return Ok(self.home().join("Library/Application Support/moat"));
+        }
+        // The specification says to ignore a relative one.
+        let dir = std::env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .unwrap_or_else(|| self.home().join(".local/state"));
+        Ok(dir.join("moat"))
+    }
+
     /// A program for the user. It gets a fresh environment: ours can hold credentials.
     pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
         let mut command = Command::new(program);
@@ -86,6 +102,14 @@ impl User {
             .stdin(Stdio::null());
         command
     }
+}
+
+/// A directory from the environment. Programs that run in another directory get it as well.
+pub fn dir_from_env(name: &str) -> Result<Option<PathBuf>, Error> {
+    let dir = std::env::var_os(name).filter(|dir| !dir.is_empty()).map(PathBuf::from);
+    dir.map(|dir| std::path::absolute(&dir))
+        .transpose()
+        .map_err(|e| Error::Invalid(format!("{name}: {e}")))
 }
 
 /// Keeps other programs of the user from reading the memory of this process, which can hold an API key, and that memory

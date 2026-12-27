@@ -13,6 +13,7 @@ Not built yet, although this text describes it:
 - pass-through for hosts with certificate pinning (tools that pin a certificate do not work), and ports other than 80
   and 443;
 - the presets `github-push:<owner>/<repo>` and `apk`;
+- `moat web` [from another device](web.md#from-another-device), such as a phone;
 - a profile for OpenCode, and Go and Rust in the image;
 - secrets from the keychain, a file or a command: they come from the environment.
 
@@ -121,7 +122,8 @@ reached neither from the VM nor through the proxy.
 | Start | boot from a shared read-only disk with an overlay | the same; later perhaps a saved VM state (macOS 14 and newer) |
 
 Everything that runs at the user is Rust: the CLI, the proxy, the resolver, the init and later the host agent. The
-future control plane is Go and talks to the Rust parts only over gRPC. Platform-dependent code is behind
+future control plane is Go and talks to the Rust parts only over gRPC. The one exception is the [page of `moat
+web`](web.md#javascript), which a browser runs. Platform-dependent code is behind
 `#[cfg(target_os = "linux")]` or `"macos"`, with a clear error on other systems.
 
 ## Network: egress, DNS, ingress
@@ -273,6 +275,7 @@ moat run claude                       # Claude Code in the current repository, p
 moat run codex --policy npm,github-read -- exec "Fix the failing tests"
 moat run --image ./my-image -- python agent.py    # your own agent
 moat ls | attach <id> | log <id> | stop <id> | images [prune]
+moat web                              # optional: the sessions in a browser on the same machine
 moat diff <id> && moat apply <id>     # take over the result (copy mode)
 moat policy learn <id>                # derive a policy from the log of a session
 ```
@@ -282,6 +285,9 @@ stream output, fetch files, collect the result as a branch. No daemon is needed:
 that holds the VM, the proxy and the resolver of a session, and ends with it. At a terminal that process is one of its
 own, so that the user can [leave and come back](attach.md). An optional serve mode holds several
 sessions for servers and CI runners.
+
+Whoever wants to can also see and use their sessions in a browser: `moat web` is a separate program that nothing else
+depends on ([web.md](web.md)).
 
 Connected to GitHub Actions that means: a runner with KVM,
 `moat run claude --workspace git -- -p "<issue text>"`, and the result becomes a pull request, pushed with a token
