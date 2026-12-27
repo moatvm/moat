@@ -4,15 +4,9 @@ Moat lets a coding agent run unattended in a microVM. This document says what Mo
 countermeasure answers which attack. It is the reference for design and for review: a change that weakens a
 countermeasure listed here is a security change.
 
-**Status:** in progress. Implemented so far and joined by [`moat run`](run.md): the [resolver](dns.md) (attack
-3), the [proxy](proxy.md) (attacks 1, 2, 4, the proxy's part of 5), placeholders and a VM without the user's files
-(attack 6), the workspace as a clone and the result as a branch (attack 7), the VM ([vm.md](vm.md)) with its part of the
-countermeasures to attacks 5, 8 and 9: no route out, the jail, and limits on CPU, memory, disk and bandwidth, and the
-host's side of the [guest protocol](proto.md) and of the [terminal](run.md#terminal) (attacks 10 and 11), the
-[socket](attach.md) of a session (attack 12), a [small service](vmd.md) as the only part with root (attack 13),
-[upload limits](ask.md#upload-limits) (attacks 1 and 9), [questions](ask.md) to the user (attack 14), and a shared disk
-that no session can write to (attack 15). The [phases](concept.md#phases) say when each countermeasure comes, and each
-phase ends with a test that tries to get around it.
+**Status:** every countermeasure in the [table](#attacks-and-countermeasures) is implemented, on Linux and on macOS, and
+[`moat run`](run.md) joins them. What they do not cover is under [Limits](#limits), and how they are tested under
+[How it is checked](#how-it-is-checked). Nobody outside of the project has audited Moat.
 
 ## What Moat protects
 
@@ -33,10 +27,10 @@ tries to break out.
 Inside the VM the adversary can do everything: run any code as root, send any packet on the VM's network interface,
 ask any DNS question, write any bytes to the vsock channel and put any content into the workspace that comes back.
 
-Trusted are the user, the host's operating system and the hypervisor. The session process belongs to the user, but it reads
-what the adversary sends. So the part of Moat with root, [`moat-vmd`](vmd.md), trusts neither it nor any other process of
-the user. A second layer (the jailer, a user of its own
-per VM, seccomp) limits the damage if the hypervisor fails.
+Trusted are the user, the [policy](policy.md#whose-policy-it-is), the host's operating system and the hypervisor. The
+session process belongs to the user, but it reads what the adversary sends. So the part of Moat with root,
+[`moat-vmd`](vmd.md), trusts neither it nor any other process of the user. A second layer (on Linux the jailer, a user
+of its own per VM and seccomp, on macOS Apple's sandbox) limits the damage if the hypervisor fails.
 
 ## Boundaries
 
@@ -49,19 +43,19 @@ Everything that crosses one of these boundaries is input from the adversary and 
 | User's commands to session process | requests on the session's [socket](attach.md#the-socket). Not from the adversary, but the session process holds the API key |
 | Session process to `moat-vmd` | [numbers and an open image](vmd.md#messages), from a process of the user to one with root |
 | Session process to the internet | only connections the proxy opens itself, after the policy allowed them |
-| Result to the developer's repository | commits on a branch (mode `git`) or a diff (mode `copy`) |
+| Result to the developer's repository | commits on a branch, as a Git bundle |
 
 ## Attacks and countermeasures
 
 | # | Attack | Example | Countermeasure |
 |---|---|---|---|
-| 1 | Leak data through an allowed domain | `npm publish`, creating a gist, an issue comment, an upload to PyPI | L7 rules per protocol: only reading methods and paths, no body, no foreign credentials ([presets](policy.md#presets)); an optional [upload limit](ask.md#upload-limits) for whatever is allowed |
+| 1 | Leak data through an allowed domain | `npm publish`, creating a gist, an issue comment, an upload to PyPI | L7 rules per protocol: only reading methods and paths, no body (except for what Git asks for when it clones), no foreign credentials ([presets](policy.md#presets)); an optional [upload limit](ask.md#upload-limits) for whatever is allowed |
 | 2 | Leak through the model API | a prompt to an Anthropic or OpenAI account of the attacker; an image by URL, an MCP server or a hosted tool, with which the provider contacts the attacker's server | the proxy puts in the key; requests with another key are denied, and so are requests that make the provider's servers contact another server ([how](proxy.md#what-a-preset-can-demand)). Go's module mirror, which would do the same for a module it does not know, is told [not to](policy.md#services-that-pass-something-on) |
 | 3 | Leak through DNS | resolving `secret.attacker.tld` | the host's [resolver](dns.md) answers only names from the policy and forwards nothing |
 | 4 | Get around the host list | domain fronting, shared CDN addresses, forged DNS answers | the proxy resolves names itself and compares SNI, the `Host` header and the policy after terminating TLS |
 | 5 | Reach internal systems | router, NAS, metadata endpoint, tailnet, Docker networks, the host's `localhost` | no routing out of the VM: its network namespace has no link to the host, and a firewall denies the rest; the proxy refuses private, link-local and Tailscale ranges and the networks of the host's own interfaces after resolving |
 | 6 | Steal credentials | API keys, Git tokens, SSH keys from `~` | no secrets in the VM, only placeholders; the home directory is not mounted |
-| 7 | Change the host | files outside the project, Git hooks, `.envrc`, a crafted Git object | the workspace is a copy; the result comes back as a branch or a patch, goes through a [quarantine and Git's checks](run.md#workspace), and nothing from it runs on the host |
+| 7 | Change the host | files outside the project, Git hooks, `.envrc`, a crafted Git object | the workspace is a copy; the result comes back as a branch, goes through a [quarantine and Git's checks](run.md#workspace), and nothing from it runs on the host |
 | 8 | Break out of the VM | a bug in the kernel or the VMM | hardware virtualization, the Firecracker jailer or the hypervisor's sandbox, a user of its own, seccomp |
 | 9 | Use up resources | mining, a fork bomb, filling the disk | cgroup limits, a disk image of fixed size, a limit on bandwidth, an optional [upload limit](ask.md#upload-limits) for each rule and preset |
 | 10 | Attack the session process over vsock | oversized or malformed messages, replies that never come, escape sequences in an error message | the host opens every connection and offers the guest none; frames, waiting times and collected output are bounded ([proto.md](proto.md#what-the-host-may-rely-on)) |
@@ -83,18 +77,26 @@ The [red-team suite](red-team.md#on-macos) runs there as well, with the same att
 | 12, 13 | There is no part with root, and so nothing to attack there. **Weaker:** other programs of the user can read the environment of `moat run`, which has the API key, because macOS has nothing like `PR_SET_DUMPABLE` ([limits](#limits)) |
 | 15 | Sessions share no disk: each starts from a clone of the image of its own, which its guest can only read ([vm-macos.md](vm-macos.md#the-vm)) |
 
-Every denial is written to the session log together with every connection and every DNS lookup, so that an attempt
-is visible afterwards: `moat log --denied` shows them.
+Every request to the outside is written to the session log before it leaves, and so are DNS lookups and denials, so that
+an attempt is visible afterwards: `moat log --denied` shows the denials. Some things that ended at the host are not in
+the log or only counted ([log.md](log.md#the-events)).
 
 ## Limits
 
-What Moat does not protect against, by design:
+What Moat does not protect against:
 
 - **The model provider sees what the agent sends.** That is the purpose of the connection.
+- **The policy is trusted, and it comes with the repository.** `moat run` takes `moat.toml` from the user's checkout and
+  does not say what it opens. In a repository of somebody else that file is theirs: with `mode = "allow"`, or a rule for
+  a host of theirs, whatever steers the agent can send the workspace there. The other countermeasures hold: no private
+  networks, and the key only for its host. Look at the file first ([policy.md](policy.md#whose-policy-it-is)).
+- **The agent gets the history, not only the files.** Everything `HEAD` can reach is in the VM, so also a password that
+  was committed and removed again. So are the user's name and email from Git and the time zone
+  ([run.md](run.md#workspace)).
 - **Packages the agent installs can be malicious.** They run only in the VM, under the same rules as the agent. A
   package cache with a minimum age for new versions is a later extension (phase 4).
-- **The result needs review.** The branch or patch that comes back was written by the adversary. Moat does not run
-  anything from it on the host, but a person has to read it before merging, building or running it.
+- **The result needs review.** The branch that comes back was written by the adversary. Moat does not run anything from it on
+  the host, but a person has to read it before merging, building or running it.
 - **The agent has the user's terminal.** It can draw something that looks like the user's shell, or like Moat, and ask
   for a password ([run.md](run.md#terminal)).
 - **Programs of the user can use the user's sessions.** Whatever runs on the host with the user's rights can attach to a
@@ -125,9 +127,13 @@ What Moat does not protect against, by design:
 - **Networks the host cannot see.** The proxy refuses private addresses and the networks of the host's interfaces. A
   device with a public address in another network, which trusts the host for its address (behind a VPN or a firewall
   rule), can be reached if the policy allows a name that resolves to it.
-- **Pass-through hosts get only an SNI check.** For hosts with certificate pinning the proxy cannot terminate TLS, so
-  there are no path rules and no check of the `Host` header for them. Pass-through is off unless the policy names the
-  host, and it is marked in the log.
+- **Azure's platform address.** The proxy refuses the link-local and private addresses at which clouds have their metadata
+  services. Azure has [another one](https://learn.microsoft.com/en-us/azure/virtual-network/what-is-ip-address-168-63-129-16)
+  that its VMs talk to, `168.63.129.16`, which counts as public. On a VM at Azure it can be reached if the policy allows
+  a name that resolves to it.
+- **The check of the Messages API is a list of what is refused.** It has the ways that Anthropic documents (December
+  2026) for making its servers contact a server of the agent's choice. If Anthropic adds another one, it passes until
+  Moat knows it. For OpenAI there is a list of what is allowed instead ([proxy.md](proxy.md#what-a-preset-can-demand)).
 - **An allowed channel is still a channel.** Rules, presets and upload limits bound what can leave through a
   destination the policy allows; they do not make it zero. There are no upload limits unless the user sets them, and a
   `default` one does not hold for the presets of model APIs, which need one by their name. A rule the user adds, or a
@@ -140,6 +146,7 @@ What Moat does not protect against, by design:
 
 Each countermeasure gets a test that plays the adversary. The [red-team suite](red-team.md) does so in a whole session:
 as root in the VM it tries to get data out, to get in and to harm the host, and the tests count what arrives outside of
-the VM instead of believing the attacker. Its table says which test is for which attack. The suite gates every phase and
-runs in CI on a runner with KVM from the first public version on; until then, `make test-red-team` runs it by hand. A
-way around a countermeasure that the suite misses is a vulnerability: see [SECURITY.md](../SECURITY.md).
+the VM instead of believing the attacker. Its table says which test is for which attack. CI does not run the suite,
+because it needs root and KVM: `make test-red-team` runs it by hand, on Linux and on macOS, for every change to a
+countermeasure. A way around a countermeasure that the suite misses is a vulnerability: see
+[SECURITY.md](../SECURITY.md).

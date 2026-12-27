@@ -90,7 +90,8 @@ What a server does beyond that, such as ignoring upper and lower case or cutting
 | `apt` | `deb.debian.org`, `security.debian.org`, `archive.ubuntu.com`, `security.ubuntu.com`, `ports.ubuntu.com` | `GET`, also over [unencrypted HTTP](#unencrypted-apt) |
 | `github-read` | `github.com`, `api.github.com`, `codeload.github.com`, `raw.githubusercontent.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`, `uploads.github.com` | on `github.com` cloning and fetching, releases, archives and raw files; nothing on `uploads.github.com`; on the others `GET` |
 
-Presets hold only for HTTPS (except `apt`), `GET` includes `HEAD`, and a request that reads may not have a body.
+Presets hold only for HTTPS (except `apt`), `GET` includes `HEAD`, and a request that reads may not have a body. Cloning
+and fetching from GitHub is the exception: Git asks for what it wants with a `POST`, whose body is not checked.
 Credentials must be the session's own ([proxy.md](proxy.md#what-a-preset-can-demand)), except with
 `anthropic:subscription` and `openai:subscription`.
 
@@ -146,5 +147,11 @@ path. Credentials of the session are never sent without encryption.
 ## Whose policy it is
 
 Moat reads `moat.toml` before the VM starts, from the user's checkout and never from the VM. But the file is part of the
-repository, and the agent can change it on its branch: whoever merges that branch gives the next session the new
-policy. Look at changes to `moat.toml` in a review.
+repository, and Moat does not ask whether the user agrees with it:
+
+- **A repository of somebody else brings their policy.** A `moat.toml` with `mode = "allow"`, or with a rule for a host
+  of theirs, opens the way out for everything in the VM, and `moat run` does not say so. Look at the file before the
+  first session in a repository you have cloned. Addresses in private networks stay closed, and a key still goes only to
+  the host it belongs to.
+- **The agent can change it on its branch:** whoever merges that branch gives the next session the new policy. Look at
+  changes to `moat.toml` in a review.

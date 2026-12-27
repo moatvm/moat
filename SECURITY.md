@@ -5,9 +5,11 @@ and we want to hear about it before it is public.
 
 ## Status
 
-Moat is in early development and has no release yet. The countermeasures in the
-[threat model](docs/threat-model.md) are a design and are not implemented. There is no supported version to patch;
-reports about the design are welcome all the same.
+The countermeasures in the [threat model](docs/threat-model.md) are implemented, and a
+[red-team suite](docs/red-team.md) attacks them from inside of the VM. Nobody outside of the project has audited them.
+
+Moat is in early development and has no release yet, so there is no supported version to patch. Reports about `main` are
+welcome.
 
 ## What counts as a vulnerability
 
@@ -20,7 +22,7 @@ Anything that lets code inside the VM do what the [threat model](docs/threat-mod
 - read a real credential, or use one for a host it is not registered for;
 - read or change files on the host, or make the host run something from the workspace;
 - break out of the VM, or get around the resource limits of a session;
-- open a connection that does not appear in the session log.
+- make the host open a connection to the outside that does not appear in the session log.
 
 What the threat model lists under [Limits](docs/threat-model.md#limits) is known and not a vulnerability. If you
 think one of those limits is wider than described, tell us.
