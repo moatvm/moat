@@ -29,7 +29,8 @@ if [ "$got" != "$FIRECRACKER_SHA256" ]; then
   echo "fetch-firecracker: $name does not have the pinned checksum" >&2
   exit 1
 fi
-tar -xzf "$work/$name" -C "$work"
+# Root in a container of rootless Podman cannot give files to the users that the archive names.
+tar -xzf "$work/$name" --no-same-owner -C "$work"
 for binary in firecracker jailer; do
   install -m 0755 "$work/release-$FIRECRACKER_VERSION-x86_64/$binary-$FIRECRACKER_VERSION-x86_64" "$out/$binary"
 done
