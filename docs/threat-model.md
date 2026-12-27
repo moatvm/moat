@@ -87,9 +87,11 @@ What Moat does not protect against:
 
 - **The model provider sees what the agent sends.** That is the purpose of the connection.
 - **The policy is trusted, and it comes with the repository.** `moat run` takes `moat.toml` from the user's checkout and
-  does not say what it opens. In a repository of somebody else that file is theirs: with `mode = "allow"`, or a rule for
-  a host of theirs, whatever steers the agent can send the workspace there. The other countermeasures hold: no private
-  networks, and the key only for its host. Look at the file first ([policy.md](policy.md#whose-policy-it-is)).
+  does not say what it opens. In a repository of somebody else that file is theirs, and it can turn off the
+  countermeasures to attacks 1 and 2: with `mode = "allow"`, or a rule for a host of theirs, whatever steers the agent
+  can send the workspace there. A rule for `api.anthropic.com` is enough, because it [replaces the
+  checks](policy.md#order) of the preset. Private networks stay closed, and a key goes only to its host. Look at the
+  file first ([policy.md](policy.md#whose-policy-it-is)).
 - **The agent gets the history, not only the files.** Everything `HEAD` can reach is in the VM, so also a password that
   was committed and removed again. So are the user's name and email from Git and the time zone
   ([run.md](run.md#workspace)).
