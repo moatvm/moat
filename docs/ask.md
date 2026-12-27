@@ -53,11 +53,12 @@ question that somebody might click away. A rule with `action = "ask"` asks in ev
 and that host, and there is no `p`, because the rule already says what the user wants. There is none for a destination
 that is not encrypted either: a rule with `http = true` holds for the encrypted one as well, and nobody asked about that.
 
-**`p` writes to a file of the user's.** Moat appends a `[[network.rule]]` with the host, `GET` and `HEAD` if it was about
-reading. It does so only if the file is still a policy that Moat understands
-and is the same one plus this rule afterwards. The host is the only thing in it that comes from the agent, and it is a valid
-host name. If it does not work, the answer counts as `y`, and Moat says at the end of the session what was not written.
-The change is not committed: it shows up in `git diff`.
+**`p` writes to a file of the user's.** Moat appends a `[[network.rule]]` with the host, `GET` and `HEAD` if it was
+about reading. It does so only if the file is still a policy that Moat understands and is the same one plus this rule
+afterwards. The host is the only thing in it that comes from the agent, and it is a valid host name. If it does not
+work, the answer counts as `y`, and Moat says at the end of the session what was not written. The change is not
+committed: it shows up in `git diff`. The next session [does not ask](policy.md#whose-policy-it-is) about the new file
+because of this rule.
 
 ## While nobody answers
 

@@ -237,6 +237,8 @@ pub struct Terminal {
     program: Child,
     /// Everything it was ever sent.
     pub seen: Vec<u8>,
+    /// Whether a test that fails ends all sessions of the user.
+    ends_sessions: bool,
 }
 
 impl Drop for Terminal {
@@ -246,6 +248,9 @@ impl Drop for Terminal {
         if std::thread::panicking() {
             let _ = self.program.kill();
             let _ = self.program.wait();
+            if !self.ends_sessions {
+                return;
+            }
             for pid in session_processes() {
                 let _ = kill_process(pid, Signal::KILL);
             }
@@ -280,7 +285,15 @@ impl Terminal {
             screen: screen.into(),
             program,
             seen: Vec::new(),
+            ends_sessions: true,
         }
+    }
+
+    /// For tests that people run while they have sessions of their own.
+    #[allow(dead_code, reason = "only the tests without a VM use it")]
+    pub fn beside_sessions(mut self) -> Self {
+        self.ends_sessions = false;
+        self
     }
 
     pub fn type_in(&mut self, keys: &[u8]) {

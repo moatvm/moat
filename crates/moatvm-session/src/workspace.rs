@@ -31,8 +31,8 @@ const MAX_RESULT: u64 = 1 << 30;
 const LONG: Duration = Duration::from_secs(600);
 /// How long Git may take for a question.
 const SHORT: Duration = Duration::from_secs(30);
-/// The largest policy file.
-const MAX_POLICY: u64 = 1 << 20;
+/// The largest policy file. With escapes it still has to fit into a frame, together with the arguments.
+const MAX_POLICY: u64 = 256 << 10;
 /// Address space in KiB of a Git process that reads what the guest wrote. A pack of a few kilobytes can describe an
 /// object of many gigabytes.
 const MEMORY_KIB: u64 = 4 << 20;
@@ -199,6 +199,16 @@ impl Repository {
 
     pub(crate) fn object_format(&self) -> &str {
         &self.object_format
+    }
+
+    /// The directory of Git that all worktrees of the repository share.
+    pub(crate) fn common_dir(&self) -> Result<PathBuf> {
+        let dir = self
+            .ask(&["rev-parse", "--git-common-dir"])
+            .map_err(|e| Error::Workspace(format!("find the repository: {e}")))?;
+        // It can be relative to the root.
+        let dir = self.root.join(dir);
+        dir.canonicalize().map_err(|e| Error::io(&dir.display().to_string(), e))
     }
 
     /// Whose repository it is, or who called `sudo`.
@@ -444,7 +454,7 @@ fn read_policy(root: &Path) -> Result<Option<String>> {
     let metadata = file.metadata().map_err(failed)?;
     if !metadata.is_file() || metadata.len() > MAX_POLICY {
         return Err(Error::Workspace(format!(
-            "{} is not a regular file of at most 1 MiB",
+            "{} is not a regular file of at most 256 KiB",
             path.display()
         )));
     }
@@ -454,19 +464,23 @@ fn read_policy(root: &Path) -> Result<Option<String>> {
 }
 
 /// Adds `rule` to the end of the user's `moat.toml`, with a comment. What is there already stays as it is.
-pub(crate) fn add_rule(root: &Path, rule: &Rule, comment: &str) -> Result<()> {
+/// Returns the texts before and after.
+pub(crate) fn add_rule(root: &Path, rule: &Rule, comment: &str) -> Result<(String, String)> {
     let path = root.join(POLICY);
     let failed = |e| Error::io(&path.display().to_string(), e);
     let before = read_policy(root)?;
-    let text = before.as_deref().unwrap_or_default();
-    let after = with_rule(text, rule, comment).map_err(|e| Error::Workspace(format!("{POLICY}: {e}")))?;
+    let is_new = before.is_none();
+    let before = before.unwrap_or_default();
+    let after = with_rule(&before, rule, comment).map_err(|e| Error::Workspace(format!("{POLICY}: {e}")))?;
     let mut options = File::options();
-    match before {
-        Some(_) => options.append(true).custom_flags(OFlags::NOFOLLOW.bits().cast_signed()),
-        None => options.write(true).create_new(true),
-    };
+    if is_new {
+        options.write(true).create_new(true);
+    } else {
+        options.append(true).custom_flags(OFlags::NOFOLLOW.bits().cast_signed());
+    }
     let mut file = options.open(&path).map_err(failed)?;
-    file.write_all(&after.as_bytes()[text.len()..]).map_err(failed)
+    file.write_all(&after.as_bytes()[before.len()..]).map_err(failed)?;
+    Ok((before, after))
 }
 
 /// Settings for Git when it reads what the guest wrote: check objects, run nothing, and do not take all of the memory.

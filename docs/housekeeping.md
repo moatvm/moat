@@ -15,6 +15,7 @@ moat ls              # the running sessions, with what each takes of the CPUs an
 | Copies of images for the VMs, only on Linux | [`moat-vmd`](vm.md#disks), only for root | at most 4 per user, after 30 days, and `prune` |
 | What a VM has written | `moat-vmd`, on macOS `vms/` | with the VM |
 | Session logs | `sessions/` in the state directory | they stay, until [`moat log prune`](log.md#moat-log-prune) |
+| Which policies the user [has agreed to](policy.md#whose-policy-it-is) | `policies/` in the state directory | the last 16 of each repository stay. Without the directory Moat asks again |
 | Images in Docker or Podman, and directories for `--image` | the user's | not Moat's |
 
 ## `moat images`

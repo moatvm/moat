@@ -32,8 +32,8 @@ How it works:
 The details are in [docs/concept.md](docs/concept.md), the attacks this is built against in
 [docs/threat-model.md](docs/threat-model.md). Read its [limits](docs/threat-model.md#limits) before you rely on Moat.
 
-**The policy is a file in the repository.** `moat run` takes `moat.toml` from the current checkout. If the repository is
-not yours, look at that file first: it can allow more than you want
+**The policy is a file in the repository**, `moat.toml`. In a repository that is not yours, it is somebody else's. So
+`moat run` shows what a new or changed file opens and asks before it uses it
 ([docs/policy.md](docs/policy.md#whose-policy-it-is)).
 
 ## Installing
