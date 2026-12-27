@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::disk::copy_blocks;
 use crate::error::Context;
-use crate::{Error, Result};
+use crate::{Error, Forgotten, Result};
 
 /// How many copies a user has at most. The one that was not used for the longest time makes room.
 const MAX: usize = 4;
@@ -139,6 +139,27 @@ pub fn remove_old(bases: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Removes all copies of `user` that are finished, for somebody who wants the space back. VMs that run have links to
+/// theirs, and whoever is about to make one has the lock that this waits for.
+pub fn forget(bases: &Path, user: u32, go_on: &dyn Fn() -> io::Result<()>) -> io::Result<Forgotten> {
+    let dir = bases.join(user.to_string());
+    let _lock = match wait(&dir.join(LOCK), go_on) {
+        // This user never had one.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Forgotten::default()),
+        other => other?,
+    };
+    let mut forgotten = Forgotten::default();
+    for (_, path) in copies(&dir)? {
+        let metadata = fs::symlink_metadata(&path)?;
+        fs::remove_file(&path)?;
+        forgotten.copies += 1;
+        if metadata.nlink() == 1 {
+            forgotten.freed += metadata.blocks() * 512;
+        }
+    }
+    Ok(forgotten)
 }
 
 /// Makes the directory if there is none, and opens its lock.
@@ -333,6 +354,51 @@ mod tests {
         fs::write(&unfinished, "half").expect("write");
         remove_old(&dir.bases()).expect("remove");
         assert!(!unfinished.exists());
+    }
+
+    #[test]
+    fn a_user_can_have_the_space_back() {
+        let dir = Dir::new();
+        let forget = |user| forget(&dir.bases(), user, &|| Ok(())).expect("forget");
+        assert_eq!(forget(1), Forgotten::default());
+        assert!(!dir.bases().exists(), "nothing is made for that");
+
+        let images = ["a", "b"].map(|name| dir.image(name, &name.repeat(100_000)));
+        let paths = images
+            .each_ref()
+            .map(|image| get(&dir.bases(), 1, image).expect("copy").path.clone());
+        let others = get(&dir.bases(), 2, &images[0]).expect("copy").path.clone();
+        // A VM runs from the first, and somebody makes another copy.
+        let link = dir.0.join("link");
+        fs::hard_link(&paths[0], &link).expect("link");
+        fs::write(dir.bases().join("1").join(UNFINISHED), "half").expect("write");
+        let blocks = fs::metadata(&paths[1]).expect("metadata").blocks();
+        let want = Forgotten {
+            copies: 2,
+            freed: blocks * 512,
+        };
+        assert_eq!(forget(1), want);
+        assert!(blocks > 0 && !paths[0].exists() && !paths[1].exists() && others.exists());
+        assert_eq!(fs::read_to_string(link).expect("the VM keeps it"), "a".repeat(100_000));
+        assert_eq!(dir.count(), 1, "the one that is not finished");
+        assert_eq!(forget(1), Forgotten::default());
+        assert_eq!(
+            read(&get(&dir.bases(), 1, &images[0]).expect("again")),
+            "a".repeat(100_000)
+        );
+    }
+
+    /// Whoever has found a copy gets it, and whoever asks for the space waits only as long as they want.
+    #[test]
+    fn a_copy_that_was_just_found_stays_until_the_vm_has_it() {
+        let dir = Dir::new();
+        let base = get(&dir.bases(), 1, &dir.image("a", "a")).expect("copy");
+        let enough = || Err(io::Error::other("enough"));
+        let error = forget(&dir.bases(), 1, &enough).expect_err("somebody starts a VM");
+        assert!(error.to_string().contains("enough"), "{error}");
+        assert_eq!(read(&base), "a");
+        drop(base);
+        assert_eq!(forget(&dir.bases(), 1, &enough).expect("now").copies, 1);
     }
 
     /// Several VMs start at once, and the image is new for all of them.

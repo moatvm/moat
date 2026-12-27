@@ -57,14 +57,16 @@ the operation and up to three values. An answer is three numbers, a text if some
 
 | Request | Values | Open files | Answer |
 |---|---|---|---|
-| `prepare` | vCPUs, memory in MiB, the session's number for the host name | the image, for reading | the five sockets of the VM's network, the firewall's log, the [notice](#when-moat-vmd-has-to-stop) |
+| `prepare` | vCPUs, memory in MiB, the session's number for the host name | the image, for reading | the five sockets of the VM's network, the firewall's log, [what the kernel counts for the VM](housekeeping.md#cpu-and-memory-in-moat-ls) (two files, for reading), the [notice](#when-moat-vmd-has-to-stop) |
 | `boot` | | | |
 | `connect` | | | a new connection to Firecracker's vsock device |
 | `counters` | | | how many packets the firewall has stopped |
 | `end` | | | after everything is removed |
+| `forget` | | | how many copies of images it has removed, and how many bytes that has freed |
 
-They come in this order: one `prepare`, one `boot`, then the others. Anything else ends the connection, and so does the
-first request if it takes longer than 10 s.
+They come in this order: one `prepare`, one `boot`, then the others. Only `forget` comes instead of all of them, for
+[`moat images prune`](housekeeping.md#the-copies-of-moat-vmd): it removes the copies of whoever asks. Anything else ends
+the connection, and so does the first request if it takes longer than 10 s.
 
 **Why numbers:** there is nothing in them to parse and nothing that could mean something else to a program they are passed
 on to. The host name is `moat-` and the number as six hexadecimal digits.
@@ -135,12 +137,13 @@ session process from inside of a VM.
 
 | Attack | Countermeasure |
 |---|---|
-| Become root with odd requests | only numbers, each checked against its limits; five operations in a fixed order; a message that is cut off or has too many files ends the connection |
+| Become root with odd requests | only numbers, each checked against its limits; six operations in a fixed order; a message that is cut off or has too many files ends the connection |
 | Have root read a file the user cannot | no paths; the file is opened by the user, has to be a regular file and at least 1 MiB (what the kernel shows in `/proc` says 0) |
 | Get at the VM of somebody else | a connection can only name its own VM; jails and locks are in directories of root's; the VM's user is new for each |
 | Exchange the image after it was checked | the size is read once, a file that has another one afterwards is refused, and nobody can write to the copy |
 | Have the VM of somebody else start from an image of the attacker's | each user has copies of their own, and `SO_PEERCRED` says who the user is |
 | Pass off a changed image as one that is there already | the copy is found by the time of the file's last change, which users cannot set, and an image that changes while it is copied is refused |
+| Remove the copies of somebody else, or one that a VM needs | `forget` names nothing, and `SO_PEERCRED` says who asks; a VM that runs has a link to its copy, and one that starts holds a lock until it has |
 | Fill the disk with copies | four for each user, one more for each VM that still runs from an older one, and none that was not used for 30 days |
 | Get out through a socket of the VM's network | there is no interface to anywhere, and a socket cannot change its namespace |
 | Hold things up: say nothing, take no answers, give a file that never ends reading | 10 s for the first request and for taking an answer; the rest costs only the user's own 8 places. An image that takes forever to read holds up only VMs of the same user that need a new copy, as long as reading it hangs |

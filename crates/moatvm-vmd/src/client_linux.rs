@@ -8,7 +8,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use moatvm_vm::{Counters, Denials, Error, Result, Sockets};
+use moatvm_vm::{Counters, Denials, Error, Forgotten, Result, Sockets, Usage};
 use rustix::fs::Access;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with};
 
@@ -30,6 +30,8 @@ pub struct NewVm {
     pub sockets: Sockets,
     /// What the firewall stops.
     pub denials: Denials,
+    /// What the VM takes from this machine.
+    pub usage: Usage,
     /// Nothing is ever written to it. When it closes, `moat-vmd` has to end or has ended: the session has about a minute
     /// to fetch what it needs from the VM.
     pub notice: PipeReader,
@@ -70,7 +72,8 @@ pub fn prepare(socket: &Path, size: Size, session: u32, image: &File) -> Result<
         session: session.into(),
     };
     let (_, files) = connection.ask(request, &[image.as_fd()]).map_err(context)?;
-    let Ok([http, https, proxy, dns_udp, dns_tcp, denials, notice]) = <[OwnedFd; 7]>::try_from(files) else {
+    let Ok([http, https, proxy, dns_udp, dns_tcp, denials, cpu, memory, notice]) = <[OwnedFd; 9]>::try_from(files)
+    else {
         return Err(context(io::ErrorKind::InvalidData.into()));
     };
     Ok(NewVm {
@@ -83,8 +86,24 @@ pub fn prepare(socket: &Path, size: Size, session: u32, image: &File) -> Result<
             dns_tcp: TcpListener::from(dns_tcp),
         },
         denials: Denials::from(denials),
+        usage: Usage {
+            cpu: cpu.into(),
+            memory: memory.into(),
+        },
         notice: PipeReader::from(notice),
     })
+}
+
+/// Removes the copies of images that `moat-vmd` keeps for this user. The next VM needs a new one.
+pub fn forget(socket: &Path) -> Result<Forgotten> {
+    check(socket)?;
+    let context = |source| Error::Io {
+        what: "moat-vmd".to_owned(),
+        source,
+    };
+    let connection = Connection(Mutex::new(dial(socket).map_err(context)?));
+    let ([copies, freed], _) = connection.ask(Request::Forget, &[]).map_err(context)?;
+    Ok(Forgotten { copies, freed })
 }
 
 fn dial(socket: &Path) -> io::Result<OwnedFd> {

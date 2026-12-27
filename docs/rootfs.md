@@ -68,7 +68,8 @@ Of the extended attributes only file capabilities are kept, because mke2fs takes
 `/lost+found` has to be a directory if the image has it.
 
 The cache key covers the image digest, the init binary and a format version. A new init gives new
-file systems; the old ones stay until somebody deletes them (there is no clean-up yet).
+file systems. The old ones go when nobody has used them for a while, or with `moat images prune`:
+[housekeeping.md](housekeeping.md). An `Image` keeps its file system from being removed as long as it exists.
 
 ## Use and size
 

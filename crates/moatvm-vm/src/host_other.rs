@@ -3,9 +3,10 @@
 use std::fs::File;
 use std::io;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::time::Duration;
 
-use crate::{Counters, Denial, Error, HostConfig, NewVm, Result, VmSpec};
+use crate::{Counters, Denial, Error, Forgotten, HostConfig, NewVm, Result, VmSpec};
 
 /// This machine as a place for VMs.
 #[derive(Debug)]
@@ -25,6 +26,11 @@ impl Host {
     /// See the Linux version.
     pub fn base(&self, _: u32, _: &File, _: u64, _: &dyn Fn() -> io::Result<()>) -> Result<Base> {
         match *self {}
+    }
+
+    /// Returns an error: there are no copies.
+    pub fn forget(_: &Path, _: u32, _: &dyn Fn() -> io::Result<()>) -> Result<Forgotten> {
+        Err(Error::Unsupported("only Linux has copies of images".to_owned()))
     }
 
     /// See the Linux version.

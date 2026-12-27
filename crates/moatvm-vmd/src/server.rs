@@ -8,7 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use moatvm_vm::{Error, Host, HostConfig, NewVm, Prepared, Result, Vm, VmSpec};
+use moatvm_vm::{Error, Forgotten, Host, HostConfig, NewVm, Prepared, Result, Vm, VmSpec};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::net::sockopt::{Timeout, set_socket_timeout, socket_peercred};
 
@@ -93,6 +93,12 @@ pub fn serve(connection: OwnedFd, stop: impl AsFd, config: &Config, say: &dyn Fn
             Err(e) => return failed(&e),
         };
         let done = |a, b, files: &[BorrowedFd<'_>]| tell(Answer::Done(a, b), files);
+        // While something takes long, the other side has nothing to say. So if there is something, it has gone.
+        let go_on = || match wait(connection.as_fd(), stop, Some(Instant::now()))? {
+            Ready::TimeOut => Ok(()),
+            Ready::Message => Err(io::Error::other("the session has ended")),
+            Ready::Stop => Err(io::Error::other("moat-vmd is being stopped")),
+        };
         state = match (request, state) {
             (
                 Request::Prepare {
@@ -102,12 +108,6 @@ pub fn serve(connection: OwnedFd, stop: impl AsFd, config: &Config, say: &dyn Fn
                 },
                 State::None,
             ) => {
-                // The other side has nothing to say now. So if there is something, it has gone.
-                let go_on = || match wait(connection.as_fd(), stop, Some(Instant::now()))? {
-                    Ready::TimeOut => Ok(()),
-                    Ready::Message => Err(io::Error::other("the session has ended")),
-                    Ready::Stop => Err(io::Error::other("moat-vmd is being stopped")),
-                };
                 let made = spec(vcpus, memory_mib, session, files).and_then(|(spec, image, size)| {
                     let host = Host::open(config.host.clone())?;
                     for problem in host.problems() {
@@ -115,7 +115,12 @@ pub fn serve(connection: OwnedFd, stop: impl AsFd, config: &Config, say: &dyn Fn
                     }
                     host.prepare(&spec, host.base(user, &image, size, &go_on)?)
                 });
-                let NewVm { vm, sockets, denials } = match made {
+                let NewVm {
+                    vm,
+                    sockets,
+                    denials,
+                    usage,
+                } = match made {
                     Ok(made) => made,
                     Err(e) => return failed(&e),
                 };
@@ -129,6 +134,8 @@ pub fn serve(connection: OwnedFd, stop: impl AsFd, config: &Config, say: &dyn Fn
                     sockets.dns_udp.as_fd(),
                     sockets.dns_tcp.as_fd(),
                     denials.as_fd(),
+                    usage.cpu.as_fd(),
+                    usage.memory.as_fd(),
                     reader.as_fd(),
                 ];
                 done(0, 0, &files)?;
@@ -160,6 +167,16 @@ pub fn serve(connection: OwnedFd, stop: impl AsFd, config: &Config, say: &dyn Fn
             (Request::End, State::Running(vm)) => {
                 return match vm.kill() {
                     Ok(()) => done(0, 0, &[]),
+                    Err(e) => failed(&e),
+                };
+            }
+            // What it removes is said by who asks, and by nothing in the request.
+            (Request::Forget, State::None) if files.is_empty() => {
+                return match Host::forget(&config.host.dir, user, &go_on) {
+                    Ok(Forgotten { copies, freed }) => {
+                        say(&format!("has removed the {copies} copies of images there were"));
+                        done(copies, freed, &[])
+                    }
                     Err(e) => failed(&e),
                 };
             }
@@ -303,7 +320,7 @@ mod tests {
             let missing = PathBuf::from("/nowhere");
             let config = Config {
                 host: HostConfig {
-                    dir: missing.clone(),
+                    dir: places.0.join("state"),
                     firecracker: missing.clone(),
                     jailer: missing.clone(),
                     kernel: missing.clone(),
@@ -423,6 +440,37 @@ mod tests {
         let mut service = Service::new();
         rustix::io::write(&service.connection, b"GET / HTTP/1.1\r\n").expect("write");
         assert!(service.refusal().contains("does not know"));
+    }
+
+    /// What the copies are is tested with them, in `moatvm-vm`.
+    #[test]
+    fn copies_go_for_whoever_asks() {
+        let dir = tempdir::Dir::new();
+        let user = rustix::process::geteuid().as_raw();
+        let bases = dir.0.join("state/bases");
+        let [own, others] = [user, user + 1].map(|user| bases.join(user.to_string()).join("a-copy"));
+        for copy in [&own, &others] {
+            std::fs::create_dir_all(copy.parent().expect("a directory")).expect("create");
+            std::fs::write(copy, vec![b'x'; 10_000]).expect("write");
+        }
+        let mut service = Service::with(dir);
+        Request::Forget.send(&service.connection, &[]).expect("send");
+        let (answer, files) = Answer::receive(&service.connection).expect("an answer");
+        assert!(
+            matches!(answer, Answer::Done(1, freed) if freed >= 10_000) && files.is_empty(),
+            "{answer:?}"
+        );
+        // That was all: nothing comes after it on this connection.
+        let said = service.thread.take().expect("a thread").join().expect("it ends");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(!own.exists() && others.exists());
+
+        let mut service = Service::new();
+        let null = File::open("/dev/null").expect("open");
+        Request::Forget
+            .send(&service.connection, &[null.as_fd()])
+            .expect("send");
+        assert!(service.refusal().contains("does not expect"), "with a file");
     }
 
     #[test]

@@ -31,6 +31,7 @@ mod workspace;
 
 use std::fmt;
 use std::io;
+use std::path::Path;
 
 pub use agent::Agent;
 pub use filter::Filter;
@@ -42,11 +43,17 @@ pub use session::{Machine, Outcome, Session, Spec};
 pub use terminal::interactive;
 pub use user::{User, hide_memory};
 pub use view::Viewed;
-pub use wire::{Info, State};
+pub use wire::{Info, State, Usage};
 pub use workspace::{GUEST_DIR, Imported, Repository};
 
 /// The result of everything in this crate.
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// The images that sessions have converted so far, in the directory [`Machine::state`]. It fails if somebody else could
+/// have put some there.
+pub fn images(state: &Path) -> Result<moatvm_rootfs::Images> {
+    state::images(state).map(moatvm_rootfs::Images::new)
+}
 
 /// Why a session failed. The text is safe to show in a terminal, although parts of it can come from the guest.
 #[derive(Debug)]

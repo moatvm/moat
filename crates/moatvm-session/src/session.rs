@@ -16,7 +16,7 @@ use moatvm_policy::{Mode, Policy};
 use moatvm_proto::host::{Dial, Guest};
 use moatvm_proto::{Exec, Exit, PORT};
 use moatvm_proxy::{Proxy, Questions};
-use moatvm_rootfs::{Reference, Store, StoreConfig};
+use moatvm_rootfs::{Image, Reference, Store, StoreConfig};
 use moatvm_vm::{Denials, HOST_ADDRESS};
 use rustix::process::{Resource, getrlimit, setrlimit};
 use tokio::net::unix::pipe;
@@ -29,7 +29,7 @@ use crate::server::{About, Server};
 use crate::signals::Signals;
 use crate::state::{self, SessionDir};
 use crate::timezone::{self, TimeZone};
-use crate::vm::{NewVm, Source, Vm};
+use crate::vm::{MEMORY_MIB, NewVm, Source, Vm};
 use crate::workspace::{self, GUEST_DIR, Imported, Repository};
 use crate::{Error, Result, terminal, user};
 
@@ -144,6 +144,8 @@ pub struct Session {
     runtime: Runtime,
     log: Arc<Log>,
     dir: SessionDir,
+    /// Nobody removes it as long as it is here. The VM does not need it, but somebody may want the same one soon.
+    image: Image,
     repository: Repository,
     /// The agent, without a terminal. Other programs in the guest run in the same way.
     exec: Exec,
@@ -186,7 +188,9 @@ impl Session {
 
         progress("preparing the image (the first time this takes some minutes)");
         let config = StoreConfig::new(machine.state.join("images"), part("moat-init"), part("mke2fs"));
-        let image = Store::open(config)?.get(&image)?;
+        let store = Store::open(config)?;
+        let image = store.get(&image)?;
+        clean_up(&store, server, progress);
 
         let presets: Vec<_> = policy.presets.iter().map(|preset| preset.name()).collect();
         log.record(&Event::Session {
@@ -208,6 +212,7 @@ impl Session {
             vm,
             sockets,
             denials,
+            usage,
             notice,
         } = source.prepare(dir.number(), &image.open()?, &|files| {
             signals.also_remove(files.to_owned());
@@ -237,6 +242,9 @@ impl Session {
         let denials = DenialLog::start(denials, Arc::clone(&log));
 
         let vm = Arc::new(vm.boot()?);
+        if let Some(usage) = usage {
+            server.measure(usage, u64::from(MEMORY_MIB) << 20);
+        }
         let guest = Arc::new(Guest::new(Dialer(Arc::clone(&vm))));
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut, reason = "the pulse comes later"))]
         let mut session = Self {
@@ -246,7 +254,7 @@ impl Session {
                 args: agent.command,
                 env: environment(&image.config.env, agent.env),
                 cwd: GUEST_DIR.to_owned(),
-                user: image.config.user,
+                user: image.config.user.clone(),
                 tty: None,
             },
             guest,
@@ -256,6 +264,7 @@ impl Session {
             runtime,
             log,
             dir,
+            image,
             server: Door(Arc::clone(server)),
             repository,
             exit: None,
@@ -359,6 +368,7 @@ impl Session {
             signals,
             log,
             dir,
+            image: _image,
             server,
             repository,
             exec,
@@ -422,6 +432,24 @@ impl Session {
         };
         ended?;
         Ok(outcome)
+    }
+}
+
+/// Removes images that nobody needs any more. The session can go on without that.
+fn clean_up(store: &Store, server: &Server, progress: &dyn Fn(&str)) {
+    let failed = match store.images().remove_old() {
+        Ok(result) => {
+            match result.removed.len() {
+                0 => {}
+                1 => progress("removed an image that was not used for a long time"),
+                more => progress(&format!("removed {more} images that were not used for a long time")),
+            }
+            result.failed
+        }
+        Err(e) => vec![e],
+    };
+    for error in failed {
+        server.say(&format!("an old image is still there: {error}"));
     }
 }
 

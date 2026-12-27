@@ -164,7 +164,7 @@ with SIGTERM.
 
 | `MOAT_STATE_DIR`, default `~/.local/state/moat`, on macOS `~/Library/Application Support/moat` | |
 |---|---|
-| `images/` | converted images |
+| `images/` | converted images, which [go by themselves](housekeeping.md#by-themselves) |
 | `vms/` | only on macOS: the disks of running VMs, gone with them |
 | `work/<session>/` | the result of a running session on its way, gone with it |
 | `sessions/<session>.jsonl` | its log. It takes at most 1 GiB; then nothing gets through any more |
@@ -202,6 +202,6 @@ there. The [red-team suite](red-team.md) goes further, against services of its o
 ## Not here yet
 
 - `moat log`, `--publish`, a cache for dependencies: phase 2.
-- Clean-up of old images and logs.
+- Clean-up of old logs.
 - Going on with a conversation. Claude Code says `claude --resume …` when it ends, but the conversation is gone with the
   VM.

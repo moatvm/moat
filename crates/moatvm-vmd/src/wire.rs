@@ -11,9 +11,9 @@ use rustix::net::{
 };
 
 /// Raise it when a message changes its meaning. It is the first number of every request, and stays that.
-const VERSION: u64 = 2;
+const VERSION: u64 = 3;
 /// The most files of a message: those in the answer to [`Request::Prepare`].
-pub const MAX_FILES: usize = 7;
+pub const MAX_FILES: usize = 9;
 /// Longer texts are cut off.
 const MAX_TEXT: usize = 2000;
 
@@ -37,6 +37,8 @@ pub enum Request {
     Counters,
     /// The end of the VM.
     End,
+    /// Removes the copies of images that the user has. It comes instead of [`Request::Prepare`], and nothing after it.
+    Forget,
 }
 
 /// What it gets.
@@ -63,6 +65,7 @@ impl Request {
             Self::Connect => [VERSION, 3, 0, 0, 0],
             Self::Counters => [VERSION, 4, 0, 0, 0],
             Self::End => [VERSION, 5, 0, 0, 0],
+            Self::Forget => [VERSION, 6, 0, 0, 0],
         }
     }
 
@@ -77,6 +80,7 @@ impl Request {
             [VERSION, 3, 0, 0, 0] => Ok(Self::Connect),
             [VERSION, 4, 0, 0, 0] => Ok(Self::Counters),
             [VERSION, 5, 0, 0, 0] => Ok(Self::End),
+            [VERSION, 6, 0, 0, 0] => Ok(Self::Forget),
             [VERSION, ..] => Err("moat-vmd does not know this request"),
             _ => Err("moat-vmd is from another version than moat: install both again"),
         }
@@ -208,6 +212,7 @@ mod tests {
             Request::Connect,
             Request::Counters,
             Request::End,
+            Request::Forget,
         ] {
             request.send(&ours, &[null.as_fd()]).expect("send");
             let (got, files) = Request::receive(&theirs).expect("receive").expect("a message");
@@ -239,9 +244,10 @@ mod tests {
         for (what, words) in [
             ("another version", &[VERSION + 1, 2, 0, 0, 0][..]),
             ("no version", &[0; 5]),
-            ("an unknown operation", &[VERSION, 6, 0, 0, 0]),
+            ("an unknown operation", &[VERSION, 7, 0, 0, 0]),
             ("no operation", &[VERSION, 0, 0, 0, 0]),
             ("a value that nobody asked for", &[VERSION, 2, 0, 1, 0]),
+            ("the copies of somebody else", &[VERSION, 6, 1000, 0, 0]),
             ("too short", &[VERSION, 2, 0, 0]),
         ] {
             send(&ours, &bytes(words), &[]).expect("send");

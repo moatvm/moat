@@ -20,7 +20,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// Changes with every change of the messages. A session that runs keeps the version it was started with.
-pub(crate) const VERSION: u32 = 3;
+pub(crate) const VERSION: u32 = 4;
 
 /// The first message of a connection. The version is read before the rest, which another version may not understand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +116,20 @@ pub struct Info {
     pub object_format: String,
     /// How programs run in the VM: the user, the environment, the directory. Without arguments.
     pub exec: Exec,
+    /// Nothing as long as the VM starts, when it has ended, and where nobody knows.
+    pub usage: Option<Usage>,
+}
+
+/// What the VM of a session takes from this machine, by the machine's own account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    /// The time of all its CPUs together so far.
+    pub cpu: Duration,
+    /// When that was, since the session has started. What it takes at the moment is the difference between two answers.
+    pub at: Duration,
+    /// In bytes, and what the VM has at most.
+    pub memory: u64,
+    pub memory_size: u64,
 }
 
 /// Leaves out the environment.
@@ -232,13 +246,13 @@ mod tests {
     fn encoding_is_stable() {
         let size = WinSize { rows: 24, cols: 80 };
         for (op, json) in [
-            (Op::Info, r#"{"version":3,"op":"info"}"#),
+            (Op::Info, r#"{"version":4,"op":"info"}"#),
             (
                 Op::Attach { size },
-                r#"{"version":3,"op":"attach","size":{"rows":24,"cols":80}}"#,
+                r#"{"version":4,"op":"attach","size":{"rows":24,"cols":80}}"#,
             ),
-            (Op::Dial, r#"{"version":3,"op":"dial"}"#),
-            (Op::Stop, r#"{"version":3,"op":"stop"}"#),
+            (Op::Dial, r#"{"version":4,"op":"dial"}"#),
+            (Op::Stop, r#"{"version":4,"op":"stop"}"#),
         ] {
             let open = Open { version: VERSION, op };
             assert_eq!(serde_json::to_string(&open).expect("encode"), json);

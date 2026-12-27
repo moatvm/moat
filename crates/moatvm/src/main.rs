@@ -4,8 +4,10 @@ use std::io;
 use std::process::ExitCode;
 
 mod cli;
+mod images;
 mod run;
 mod sessions;
+mod table;
 
 fn main() -> ExitCode {
     // Not locked: during a session other threads write to these streams as well.
