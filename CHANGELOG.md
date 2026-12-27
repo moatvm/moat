@@ -11,6 +11,8 @@ The first release.
   macOS on Apple silicon (Virtualization.framework). The result comes back as a Git branch.
 - All traffic goes through a proxy that applies a policy per request, with presets for npm, PyPI, Cargo, Go, Maven, apt,
   GitHub, Anthropic and OpenAI. What no rule names is denied, or you are asked.
+- A `moat.toml` in the repository can open more. `moat run` asks once before it uses a new or changed one; scripts say
+  `--trust-policy`.
 - Credentials stay outside of the VM; the proxy puts them in. With a subscription you sign in inside of the VM.
 - `moat attach`, `ls`, `log` and `images` show, log and clean up what sessions do and leave.
 
