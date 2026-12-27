@@ -76,10 +76,9 @@ as an environment variable of that one program. No code on the host decrypts any
   version is another program, and it asks once after an update**: "Always Allow" ends that. The question is on the
   screen of the Mac, so `moat run` says at the terminal that it waits for it. Without a terminal, macOS is not allowed
   to ask, because that would hold up a script. The session then goes on without the sign-in, and says why.
-- **A new version cannot remove what an old one has put into the keychain** (measured on macOS 27.2). So each secret has a
-  random name, which is in `sign-ins/key-name` in the state directory. `moat sign-ins forget` removes the name first. If
-  the secret has to stay, it is good only for copies of the disks that are gone, the next one has another name, and the
-  user is told what to remove in Keychain Access.
+- **Each secret has a random name** in the keychain, which is in `sign-ins/key-name` in the state directory. `moat sign-ins
+  forget` removes the name first and then the secret. If macOS does not remove that, for example because the keychain is
+  locked, the user is told, and the next secret is another one all the same.
 - **On Linux it is a file**, `sign-ins/key` in the state directory, with mode 0600. The disks are with `moat-vmd`, in a
   directory that only root can read. So whoever gets only one of the two, for example in a backup of `/var`, has
   nothing.

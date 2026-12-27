@@ -83,9 +83,9 @@ fn file(state: &Path, name: &str) -> io::Result<PathBuf> {
     Ok(state::sign_ins(state).map_err(io::Error::other)?.join(name))
 }
 
-/// The keychain. For macOS every version of `moat` is another program, as long as it has no signature with a Developer ID. A
-/// new one cannot read what an old one has put there unless the user allows it, and it cannot remove it at all. So each
-/// secret has a name of its own, which is in a file: whoever removes the file comes to a new secret, with no question.
+/// The keychain. For macOS every version of `moat` is another program, as long as it has no signature with a Developer ID, and
+/// a new one can read what an old one has put there only if the user allows it. Each secret has a name of its own, which
+/// is in a file: without the file nobody comes to an old one, even if macOS has not removed it.
 #[cfg(target_os = "macos")]
 mod place {
     use std::io;
@@ -93,8 +93,9 @@ mod place {
 
     use moatvm_proto::seal::Key;
     use security_framework::base::{Error, Result};
+    use security_framework::item::{ItemClass, ItemSearchOptions, Reference, SearchResult};
     use security_framework::os::macos::keychain::SecKeychain;
-    use security_framework::passwords::{delete_generic_password, get_generic_password, set_generic_password};
+    use security_framework::passwords::{get_generic_password, set_generic_password};
 
     use super::{file, read_file, remove_file, write_file};
     use crate::state;
@@ -106,8 +107,6 @@ mod place {
     const NOT_FOUND: i32 = -25300;
     /// `errSecInteractionNotAllowed` and `errSecAuthFailed`: what macOS says if it may not ask.
     const MUST_ASK: [i32; 2] = [-25308, -25293];
-    /// `errSecInvalidOwnerEdit`
-    const OF_ANOTHER: i32 = -25244;
 
     pub fn read(state: &Path, ask: Option<&dyn Fn()>) -> io::Result<Option<Key>> {
         let Some(name) = name(state)? else {
@@ -131,9 +130,30 @@ mod place {
             return Ok(());
         };
         remove_file(&file(state, NAME)?)?;
-        match delete_generic_password(SERVICE, &name) {
-            Err(e) if e.code() != NOT_FOUND => Err(failed(&e)),
-            _ => Ok(()),
+        // Not with `delete_generic_password`: that refuses to remove what another version of `moat` has made.
+        for item in find(&name)? {
+            if let SearchResult::Ref(Reference::KeychainItem(item)) = item {
+                item.delete();
+            }
+        }
+        // It does not say how it went.
+        if find(&name)?.is_empty() {
+            return Ok(());
+        }
+        Err(io::Error::other(format!(
+            "macOS does not remove it from the keychain, where it is called \"{SERVICE}\""
+        )))
+    }
+
+    fn find(name: &str) -> io::Result<Vec<SearchResult>> {
+        let mut search = ItemSearchOptions::new();
+        search
+            .class(ItemClass::generic_password())
+            .service(SERVICE)
+            .account(name);
+        match search.load_refs(true).search() {
+            Err(e) if e.code() == NOT_FOUND => Ok(Vec::new()),
+            found => found.map_err(|e| failed(&e)),
         }
     }
 
@@ -165,9 +185,6 @@ mod place {
                  this Mac, it works in scripts too"
                     .to_owned()
             }
-            OF_ANOTHER => format!(
-                "another version of moat has put it into the keychain, so only you can remove it there. It is called \"{SERVICE}\""
-            ),
             _ => format!("the keychain: {e}"),
         })
     }

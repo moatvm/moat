@@ -264,16 +264,10 @@ fn who_has_signed_in_once_stays_signed_in() {
     let outcome = run("if [ -e ~/.claude ]; then echo signed in; else echo signed out; fi >got");
     assert_eq!(project.show(&outcome, "got"), "signed out");
 
-    // Not with `moat`, which is another program: on macOS it could not remove the key from the keychain.
-    let forgotten = SignIn::forget_all(&state).expect("forget");
-    assert!(forgotten.key.is_ok(), "{forgotten:?}");
-    for sign_in in &forgotten.sign_ins {
-        #[cfg(target_os = "macos")]
-        moatvm_session::sign_ins::forget_disk(&state, sign_in).expect("forget");
-        #[cfg(not(target_os = "macos"))]
-        moatvm_vmd::client::forget_kept(std::path::Path::new(moatvm_vmd::SOCKET), sign_in.number().get())
-            .expect("forget");
-    }
+    // On macOS this is another program than the one that has put the key into the keychain, as after an update.
+    let forgotten = moat(&["sign-ins", "forget"]);
+    let said = String::from_utf8_lossy(&forgotten.stderr);
+    assert!(forgotten.status.success() && !said.contains("key"), "{forgotten:?}");
     assert_eq!(SignIn::all(&state).expect("list"), []);
     assert_clean();
 }
