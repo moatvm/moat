@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs what `make dist` has made, with the service that makes the VMs (docs/vmd.md). As root:
+# Installs what `make dist` has made, or a release, with the service that makes the VMs (docs/vmd.md). As root:
 #   deploy/install.sh install <target/dist> <prefix>
 #   deploy/install.sh uninstall <prefix>
 set -eu
@@ -37,6 +37,7 @@ install)
 	for file in bin/moat lib/moat/moat-vmd lib/moat/firecracker lib/moat/jailer lib/moat/vmlinux lib/moat/mke2fs; do
 		[ -f "$dist/$file" ] || fail "$dist/$file does not exist: run make dist first, without root"
 	done
+	[ -d "$dist/lib/moat/images" ] || fail "there are no images: run deploy/build-images.sh first, without root"
 	umask 022
 	lib=$prefix/lib/moat
 	mkdir -p "$prefix/bin" "$lib"

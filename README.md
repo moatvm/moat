@@ -2,8 +2,9 @@
 
 Moat runs coding agents (Claude Code, Codex or your own) in a microVM with egress and ingress you control.
 
-> **Status: early development.** `moat run` runs Claude Code, Codex, a shell or a program of yours in a microVM, on Linux
-> and on macOS. There is no release. The rest follows in the [phases](docs/concept.md#phases) of the concept.
+> **Status: early development.** `moat run` runs Claude Code, Codex, a shell or a program of yours in a microVM, on
+> Linux and on macOS. The first release, 0.1.0, is being prepared. The rest follows in the
+> [phases](docs/concept.md#phases) of the concept.
 
 ## The idea
 
@@ -30,7 +31,14 @@ How it is meant to work:
 The details are in [docs/concept.md](docs/concept.md), the attacks this is built against in
 [docs/threat-model.md](docs/threat-model.md).
 
+## Installing
+
+[Releases](https://github.com/moatvm/moat/releases) are for Linux on x86_64 and macOS on Apple silicon. How to check,
+install and remove one is in [docs/release.md](docs/release.md#installing-a-release).
+
 ## Trying it
+
+From the source:
 
 On Linux on x86_64 with systemd, KVM, nftables, iproute2, a C compiler, CMake, and Docker or Podman to build the images:
 

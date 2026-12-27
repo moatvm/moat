@@ -5,9 +5,8 @@ and we want to hear about it before it is public.
 
 ## Status
 
-Moat is in early development and has no release yet. The countermeasures in the
-[threat model](docs/threat-model.md) are a design and are not implemented. There is no supported version to patch;
-reports about the design are welcome all the same.
+Moat is in early development. Fixes go into a new version, and only the newest one gets them
+([docs/release.md](docs/release.md)).
 
 ## What counts as a vulnerability
 

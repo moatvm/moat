@@ -181,7 +181,7 @@ disks of the VMs are with [`moat-vmd`](vmd.md#installing-it).
 
 [`images/Dockerfile`](../images/Dockerfile) makes ordinary images on Debian: `base` with Node, Python, a C compiler and
 Git, and `claude` and `codex` with the unmodified agent from npm as well, pinned by digest and version. `make images`
-builds them with Docker or Podman; there are none in a registry yet. Go and Rust are not in them: their registries have
+builds them with Docker or Podman; they are in no registry and [not in a release](release.md#what-is-in-a-release). Go and Rust are not in them: their registries have
 no preset before phase 2.
 
 `--image` takes another one, for example [one of your own](agents.md#images).

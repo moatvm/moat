@@ -82,6 +82,8 @@ or let rustup install it on first use. To change the Rust version, edit both fil
 | Attacks from inside of whole sessions ([docs/red-team.md](docs/red-team.md)), on Linux with KVM as root, or on macOS on Apple silicon | `make test-red-team` |
 | A session while the Mac sleeps: somebody has to put it to sleep | `make test-sleep` |
 | Sign-offs of the commits since `origin/main`, as CI checks them | `make signoff` |
+| The bundle of a release ([docs/release.md](docs/release.md)); tagging, signing and publishing are the maintainer's | `make release` |
+| What crates.io would get, without uploading | `make release-crates` |
 | Format | `make fmt` |
 | The static `moat-init` / its tests in a microVM (needs KVM, [docs/init.md](docs/init.md#tests)) | `make build-init` / `make test-init-vm KERNEL=…` |
 

@@ -3,7 +3,7 @@
 #
 #   deploy/macos/sign.sh PROGRAM
 #
-# The signature is ad hoc, so it is good on this machine only.
+# The signature is ad hoc: it says that the program may start VMs, not who has made it.
 set -euo pipefail
 
 # Another one may be signing it at the same time.

@@ -6,7 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+# The program for the VM, which comes with a release. Nobody builds on it.
+publish = false
 
 [[bin]]
 name = "moat-init"
