@@ -853,6 +853,7 @@ dependencies = [
  "hyper-util",
  "moatvm-proto",
  "moatvm-session",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

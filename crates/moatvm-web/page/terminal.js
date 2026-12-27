@@ -90,6 +90,10 @@ export class Terminal {
     this.typed({ focus: on });
   }
 
+  isFocused() {
+    return document.hasFocus() && document.activeElement === this.keys;
+  }
+
   /** How many cells there is room for. */
   room() {
     const probe = document.createElement("span");
@@ -188,7 +192,8 @@ export class Terminal {
     if ([...key].length === 1) {
       const makesText = event.getModifierState("AltGraph") || (!ctrl && (!alt || IS_MAC));
       const lower = key.toLowerCase();
-      if (makesText || (ctrl && !alt && lower === "v")) {
+      // On a Mac pasting is Cmd-V, and Ctrl-V is a key as any other.
+      if (makesText || (ctrl && !alt && lower === "v" && !IS_MAC)) {
         // Now it is the text field that gets it.
         this.focus();
         return;
@@ -206,7 +211,8 @@ export class Terminal {
     }
     event.preventDefault();
     this.focus();
-    if (shift && (key === "PageUp" || key === "PageDown") && this.screen?.mouse === null) {
+    const canGoBack = this.screen !== null && this.screen.mouse === null && !this.screen.alternate;
+    if (shift && (key === "PageUp" || key === "PageDown") && canGoBack) {
       const lines = Math.max(1, this.screen.size[0] - 1);
       this.typed({ mouse: { action: { wheel: key === "PageUp" ? -lines : lines }, row: 0, col: 0 } });
       return;

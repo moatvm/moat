@@ -271,6 +271,11 @@ fn a_session_is_shown_in_one_place() {
     assert_eq!(line["screen"]["rows"][0][1][1], red);
     assert!(!line.to_string().contains("aGk"), "{line}");
 
+    // The program wants to know whether anybody looks at it, but only later than the page has said so.
+    assert_eq!(setup.type_in(&key, number, &json!([{"focus": true}])), 200);
+    setup.fake.output("\x1b[?1004h");
+    wait_for("it knows", || setup.fake.take_typed() == r"\x1b[I");
+
     assert_eq!(
         setup.type_in(&key, number, &json!([{"text": "a"}, {"key": {"key": "ArrowUp"}}])),
         200
@@ -366,6 +371,34 @@ fn a_browser_that_goes_away_leaves_the_session() {
     let (mut view, _) = setup.open(&key, false);
     setup.fake.cut();
     assert_eq!(view.until("end", |line| !line["end"].is_null())["end"]["how"], "lost");
+}
+
+/// Another user of the machine can connect, too, as often as they like.
+#[test]
+fn connections_without_a_key_keep_nobody_out() {
+    let setup = Setup::new("flood");
+    let key = setup.key();
+    let (mut view, _) = setup.open(&key, false);
+    let get = format!("GET / HTTP/1.1\r\nHost: {}\r\n\r\n", setup.address);
+    let mut flood = Vec::new();
+    for _ in 0..200 {
+        let mut stream = TcpStream::connect(setup.address).expect("connect");
+        stream.write_all(get.as_bytes()).expect("write");
+        flood.push(stream);
+    }
+    assert_eq!(setup.ask(&key, "sessions", None).status, 200);
+    // The one that was there before is not in the way, but goes on.
+    setup.fake.output("still here");
+    view.until("text", |line| line.to_string().contains("still here"));
+    let first = &mut flood[0];
+    first.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+    let mut all = Vec::new();
+    // Reset or closed.
+    let end = first.read_to_end(&mut all).map_err(|e| e.kind());
+    assert!(
+        end.is_ok() || end == Err(std::io::ErrorKind::ConnectionReset),
+        "{end:?}"
+    );
 }
 
 /// For example a tab that the browser has stopped. The agent goes on, and so does everybody else.

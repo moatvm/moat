@@ -6,6 +6,7 @@
 //! HTML. The design is in `docs/web.md`.
 
 mod access;
+mod connections;
 mod page;
 mod server;
 mod sessions;

@@ -1,13 +1,18 @@
 //! `moat-web`: shows the user's running sessions in a browser on this machine, until Ctrl-C. `moat web` starts it.
 
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, Write};
 use std::net::Ipv4Addr;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 use moatvm_session::{Error, User, hide_memory};
 use moatvm_web::{Web, serve};
+use rustix::event::{PollFd, PollFlags, poll};
+use rustix::io::Errno;
+use rustix::process::getpgrp;
+use rustix::termios::tcgetpgrp;
 use tokio::net::TcpListener;
 
 const USAGE: &str = "\
@@ -109,15 +114,34 @@ fn show(link: &str, more: &str) {
     ));
 }
 
+/// Waits until there is something to read for this program. In the background (`moat web &`) what the user types is for
+/// another one, and just trying to read it would stop the whole process. Returns false without a terminal.
+fn wait_for_line() -> bool {
+    let stdin = io::stdin();
+    loop {
+        let mut ready = [PollFd::new(&stdin, PollFlags::IN)];
+        match poll(&mut ready, None) {
+            Ok(_) if ready[0].revents().contains(PollFlags::IN) => {}
+            Err(Errno::INTR) => continue,
+            _ => return false,
+        }
+        match tcgetpgrp(&stdin) {
+            Ok(group) if group == getpgrp() => return true,
+            Ok(_) => thread::sleep(Duration::from_secs(1)),
+            Err(_) => return false,
+        }
+    }
+}
+
 /// Another link for each time the user presses Enter.
 fn print_more(web: &Web) {
-    if !io::stdin().is_terminal() {
-        return;
-    }
-    for line in io::stdin().lines() {
-        let Ok(link) = line.and_then(|_| web.access().link()) else {
+    while wait_for_line() {
+        let mut line = String::new();
+        // At the end of the input nothing comes any more.
+        if !io::stdin().read_line(&mut line).is_ok_and(|length| length > 0) {
             return;
-        };
+        }
+        let Ok(link) = web.access().link() else { return };
         show(&link, "The browsers that are signed in stay so.");
     }
 }

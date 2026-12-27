@@ -128,6 +128,21 @@ fn keys_and_the_mouse_reach_the_agent() {
     };
     browser.drag(at(2.0, 4.0), at(3.0, 5.0));
     setup.wait_typed(r"\x1b[<0;5;3M\x1b[<32;6;4M\x1b[<0;6;4m");
+    // Without the mouse of the program Shift-PageUp shows what was before, but only where there is something.
+    setup.fake.output("\x1b[?1002l");
+    let lines: String = (1..100).map(|n| format!("\r\nline {n}")).collect();
+    setup.fake.output(lines);
+    browser.wait_text("#rows", "line 99");
+    browser.key("PageUp", SHIFT, "");
+    browser.wait_text("#where", "lines back");
+    browser.key("PageDown", SHIFT, "");
+    browser.wait("!document.getElementById('where').textContent.includes('back')");
+    setup.wait_typed("");
+    setup.fake.output("\x1b[?1049h\x1b[Hall of it");
+    browser.wait_text("#rows", "all of it");
+    browser.key("PageUp", SHIFT, "");
+    setup.wait_typed(r"\x1b[5;2~");
+    setup.fake.output("\x1b[?1049l");
     // The keys that a browser keeps for itself.
     browser.click("Ctrl-W");
     setup.wait_typed(r"\x17");
@@ -290,6 +305,24 @@ fn a_question_is_answered_only_after_it_was_read() {
     browser.write("z");
     setup.wait_typed("z");
 
+    // An agent that shows another request all the time does not get a yes, but cannot prevent a no.
+    let no = "#asks-choices [data-yes=false]";
+    setup.fake.ask(3, 100, "docs.rs", "https://docs.rs/100");
+    browser.wait_text("#question", "https://docs.rs/100");
+    browser.wait(&format!("document.querySelector('{no}').disabled === false"));
+    let place = browser.place(no);
+    browser.mouse("mousePressed", place, &json!({"button": "left", "clickCount": 1}));
+    for request in 101..140 {
+        setup
+            .fake
+            .ask(3, request, "docs.rs", &format!("https://docs.rs/{request}"));
+        sleep(Duration::from_millis(20));
+    }
+    browser.wait_text("#question", "https://docs.rs/139");
+    assert_eq!(browser.eval("document.querySelector('[data-yes=true]').disabled"), true);
+    browser.mouse("mouseReleased", place, &json!({"button": "left", "clickCount": 1}));
+    wait_for("the no is there", || setup.fake.controls("answer").len() == 2);
+
     // An address that is so long that it does not fit into a small window: no yes as long as something is hidden.
     browser.size(420, 260);
     let long = format!("https://docs.rs/{}", "path/".repeat(200));
@@ -310,6 +343,7 @@ fn a_question_is_answered_only_after_it_was_read() {
 fn one_window_at_a_time_has_the_session() {
     let mut setup = Setup::new("b-one");
     setup.fake.set_elsewhere(true);
+    setup.fake.set_slow(true);
     let mut browser = setup.browser("one");
     browser.wait_text("#sessions", "attached");
     browser.click("Open");
@@ -320,9 +354,11 @@ fn one_window_at_a_time_has_the_session() {
     wait_for("it is shown here", || setup.fake.is_seen());
     setup.fake.set_elsewhere(false);
 
-    // The terminal is as large as the window, also when that changes.
+    // The terminal is as large as the window, also when that changes before the session has answered.
     let first = setup.fake.controls("attach")[0]["size"].clone();
     browser.size(700, 500);
+    sleep(Duration::from_millis(300));
+    setup.fake.set_slow(false);
     wait_for("the new size is there", || !setup.fake.controls("resize").is_empty());
     let second = setup.fake.controls("resize").pop().expect("a size")["size"].clone();
     assert!(second["cols"].as_u64() < first["cols"].as_u64(), "{first} {second}");
@@ -354,6 +390,14 @@ fn one_window_at_a_time_has_the_session() {
     browser.click("#stop");
     sleep(Duration::from_millis(600));
     assert_eq!(setup.fake.stops(), 0);
+    // The first one does not count any more after the user has left, because the next session has the same button.
+    browser.click("Leave");
+    wait_for("nobody sees it", || !setup.fake.is_seen());
+    browser.click("Open");
+    wait_for("it is shown again", || setup.fake.views() == 5);
+    browser.click("#stop");
+    sleep(Duration::from_millis(600));
+    assert_eq!(setup.fake.stops(), 0);
     browser.click("#stop");
     wait_for("it is stopped", || setup.fake.stops() == 1);
     setup.fake.event(&json!({"event": "ended"}));
@@ -370,7 +414,7 @@ fn one_window_at_a_time_has_the_session() {
     browser.wait_text("#none", "No session is running");
 
     setup.stop_web();
-    browser.wait_text("#notice", "moat web does not answer");
+    browser.wait_text("#notice", "web does not answer");
 }
 
 #[test]

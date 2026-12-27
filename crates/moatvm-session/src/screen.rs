@@ -12,11 +12,13 @@ use moatvm_proto::WinSize;
 use serde::Serialize;
 use unicode_width::UnicodeWidthChar;
 
-use crate::filter::Filter;
+use crate::filter::{Asked, Filter};
 use crate::modes::Modes;
 
 /// How many lines above the screen are kept.
 const HISTORY: usize = 1000;
+/// How much is kept of the answers to a program, in bytes, if nobody takes them.
+const MAX_ANSWERS: usize = 1024;
 /// The largest terminal the agent gets. It is far larger than any monitor and still a small amount of memory.
 const MAX_SIZE: WinSize = WinSize { rows: 500, cols: 1000 };
 
@@ -26,6 +28,8 @@ pub(crate) struct Screen {
     parser: Parser,
     terminal: Terminal,
     size: WinSize,
+    /// See [`Screen::answers`].
+    answers: String,
 }
 
 /// What a page has to draw. It holds text, numbers and nothing else.
@@ -43,6 +47,8 @@ pub struct Picture {
     pub mouse: Option<u16>,
     /// Text and background change places on the whole screen.
     pub reverse: bool,
+    /// The program has the whole screen, and there is nothing above it.
+    pub alternate: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -137,6 +143,7 @@ impl Screen {
             parser: Parser::new(),
             terminal: terminal(size),
             size,
+            answers: String::new(),
         }
     }
 
@@ -153,10 +160,25 @@ impl Screen {
     /// not follow and has forgotten what was on the screen.
     #[must_use]
     pub fn push(&mut self, input: &[u8], out: &mut Vec<u8>) -> bool {
-        let start = out.len();
+        let mut start = out.len();
+        self.filter.asked.clear();
         self.filter.push(input, out);
-        // The filter only writes whole characters.
-        let text = String::from_utf8_lossy(&out[start..]);
+        // An answer is about what was before the question, whatever comes after it.
+        for (at, asked) in std::mem::take(&mut self.filter.asked) {
+            if !self.feed(&out[start..at]) {
+                return false;
+            }
+            start = at;
+            if self.answers.len() < MAX_ANSWERS {
+                self.answer(asked);
+            }
+        }
+        self.feed(&out[start..])
+    }
+
+    /// Gives the emulator what the filter has written: whole characters and sequences.
+    fn feed(&mut self, output: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(output);
         let (parser, terminal) = (&mut self.parser, &mut self.terminal);
         let columns = self.size.cols;
         let fed = catch_unwind(AssertUnwindSafe(|| {
@@ -198,26 +220,25 @@ impl Screen {
         &self.filter.modes
     }
 
-    /// The answers to what the program has asked its terminal since the last call, as something that is typed.
+    /// The answers to what the program has asked its terminal since the last call, in the order of the questions, as
+    /// something that is typed.
     pub fn answers(&mut self) -> Vec<u8> {
-        let asked = std::mem::take(&mut self.filter.asked);
-        let mut out = String::new();
-        if asked.keyboard {
-            out.push_str(&format!("\x1b[?{}u", self.filter.modes.keyboard_flags()));
-        }
-        if asked.status {
-            out.push_str("\x1b[0n");
-        }
-        if asked.cursor {
-            let cursor = self.terminal.cursor();
-            let col = cursor.col.min(usize::from(self.size.cols) - 1);
-            out.push_str(&format!("\x1b[{};{}R", cursor.row + 1, col + 1));
-        }
-        if asked.attributes {
+        std::mem::take(&mut self.answers).into_bytes()
+    }
+
+    fn answer(&mut self, asked: Asked) {
+        let answer = match asked {
+            Asked::Keyboard(flags) => format!("\x1b[?{flags}u"),
+            Asked::Status => "\x1b[0n".to_owned(),
+            Asked::Cursor => {
+                let cursor = self.terminal.cursor();
+                let col = cursor.col.min(usize::from(self.size.cols) - 1);
+                format!("\x1b[{};{}R", cursor.row + 1, col + 1)
+            }
             // A VT220 with colors.
-            out.push_str("\x1b[?62;22c");
-        }
-        out.into_bytes()
+            Asked::Attributes => "\x1b[?62;22c".to_owned(),
+        };
+        self.answers.push_str(&answer);
     }
 
     /// The part of the screen and of the lines above it that ends `below` lines above the last one.
@@ -254,6 +275,7 @@ impl Screen {
             below,
             mouse: self.filter.modes.mouse(),
             reverse: self.filter.modes.is_set(5),
+            alternate,
         }
     }
 
@@ -674,12 +696,16 @@ mod tests {
             ("\x1b[>5u\x1b[?u", r"\x1b[?5u"),
             ("\x1b[5n\r\nab\x1b[6n", r"\x1b[0n\x1b[2;3R"),
             ("12345678901234567890\x1b[6n", r"\x1b[1;20R"),
+            // Each one gets its own, about how it was then.
+            ("\x1b[c\x1b[6n\u{6f22}\x1b[6n\x1b[H", r"\x1b[?62;22c\x1b[1;1R\x1b[1;3R"),
+            ("\x1b7\x1b[999;999H\x1b[6n\x1b8", r"\x1b[6;20R"),
+            ("\x1b[?u\x1b[>1u", r"\x1b[?0u"),
         ] {
             assert_eq!(answers(input), want, "{input:?}");
         }
-        // However often it asks, and only once.
+        // Not without a limit, and only once.
         let mut screen = after("\x1b[c".repeat(1000).as_bytes());
-        assert_eq!(screen.answers().len(), 9);
+        assert_eq!(screen.answers().len(), 64 * 9);
         assert!(screen.answers().is_empty());
     }
 

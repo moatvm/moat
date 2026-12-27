@@ -105,8 +105,9 @@ could attack.
   program in the terminal expects, by the modes it has switched on. A paste comes as one, and cannot end itself.
 - **Queries of the program**, such as the one for the cursor's position, are answered by `moat-web`. No answer has text
   of the agent's in it.
-- **Lines that have left the screen** can be read with the wheel or Shift-PageUp. With Shift the mouse selects text also
-  if the program wants it. A selection is copied by the browser, with Ctrl-C or ⌘C.
+- **Lines that have left the screen** can be read with the wheel or Shift-PageUp, unless the program uses the mouse or
+  the whole screen itself. With Shift the mouse selects text also if the program wants it. A selection is copied by the
+  browser, with Ctrl-C or ⌘C.
 - **Not shown:** links, the title that a program sets, pictures, and characters that belong to other ones but do not
   fit into their cell. Characters are always drawn from left to right in the order of the cells.
 
@@ -119,7 +120,8 @@ terminal is, and a click there answers nothing. What a question shows is the sam
   answer, and when the question changes, the keyboard is the agent's again. Otherwise the next space of a prompt could
   press the same button for the next question.
 - A yes counts only after the whole question, with this request, has been visible for half a second. In a window that is
-  too small for that there is no yes. For a no it is enough that the question has, whatever request it showed.
+  too small for that there is no yes. For a no it is enough that the question has, whatever request it showed, and its
+  button stays where it is: an agent that changes the request all the time cannot take the no away.
 - An answer names the question and the request it was shown with, and `moat-web` counts the half second itself, too.
 
 **What comes from the guest is text** everywhere else, too. Names and paths in the log are
@@ -157,8 +159,11 @@ first.
 
 **Nobody holds a session up.** If a browser takes nothing for 10 s, for example because its tab is suspended, its view
 ends and the session goes on, as with any [terminal](attach.md#the-screen). When the connection of a view ends, so does
-the view. A request has 20 s to arrive and at most 4 KiB, or 2 MiB for what is typed, and there are at most 64
-connections.
+the view. A request has 20 s to arrive and at most 4 KiB, or 2 MiB for what is typed.
+
+**Whoever has no key keeps nobody out.** Everybody on the machine can connect. A connection on which nobody has shown a
+key lasts 20 s, whatever happens on it, and there are at most 64 of them: for another one the oldest is closed. Those
+with a key are counted for themselves.
 
 `moatvm-session` has a public way to attach without a terminal of its own for this (`remote`). The
 [messages](attach.md#the-socket) are the same.
@@ -197,7 +202,7 @@ other users of the machine.
 |---|---|
 | A website the user has open talks to `moat-web` | a key in a header, no cookie, no WebSocket, checks of `Host` and `Origin` |
 | It puts the page into a frame and gets the user to click | `frame-ancestors 'none'` |
-| Another user of the machine connects | nothing but the files of the page without a key; a code works once, for two minutes, and is only in the user's terminal |
+| Another user of the machine connects, perhaps very often | nothing but the files of the page without a key; a code works once, for two minutes, and is only in the user's terminal |
 | The agent's output becomes more than text in the browser, and with that has the key of the page | the browser gets no terminal sequences; the page has no function that makes HTML out of text, and the [policy](#what-the-page-may-load) of the page forbids those |
 | **The agent uses the browser to get past the proxy:** the browser can reach the internet, the VM cannot | for that it needs a script or an element in the page: see the line above. And the page may load nothing from elsewhere and [send nothing there](#what-the-page-may-load) |
 | Another user takes the port after `moat web` has ended, and waits for the next one | another port each time, and keys that are worthless by then |

@@ -48,6 +48,8 @@ struct Inner {
     /// Shown somewhere else, as far as [`Fake`] says.
     elsewhere: bool,
     questions: usize,
+    /// Takes its time before it says that somebody has the session.
+    is_slow: bool,
     typed: Vec<u8>,
     controls: Vec<Value>,
     stops: usize,
@@ -76,8 +78,11 @@ impl Fake {
                     );
                     let _ = before.shutdown(std::net::Shutdown::Both);
                 }
-                send(&stream, &json!({"event": "started", "session": NAME}));
                 drop(inner);
+                while self.lock().is_slow {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                send(&stream, &json!({"event": "started", "session": NAME}));
                 while let Ok(Some(frame)) = frame::read(&stream) {
                     let mut inner = self.lock();
                     match frame.kind {
@@ -161,6 +166,10 @@ impl Fake {
     /// Whether another terminal shows it.
     pub fn set_elsewhere(&self, elsewhere: bool) {
         self.lock().elsewhere = elsewhere;
+    }
+
+    pub fn set_slow(&self, slow: bool) {
+        self.lock().is_slow = slow;
     }
 
     pub fn is_seen(&self) -> bool {

@@ -99,12 +99,16 @@ function button(text, click, kind = "") {
   return button;
 }
 
-/** The first click only asks. The second one has to come later than that of a double click. */
+/**
+ * The first click only asks. The second one has to come later than that of a double click. Returns a function that
+ * forgets the first one.
+ */
 function twice(button, act) {
   const text = button.textContent;
   let asked = 0;
   let timer;
   const forget = () => {
+    clearTimeout(timer);
     asked = 0;
     button.textContent = text;
     button.classList.remove("sure");
@@ -116,11 +120,11 @@ function twice(button, act) {
       button.classList.add("sure");
       timer = setTimeout(forget, 5000);
     } else if (performance.now() - asked > READING) {
-      clearTimeout(timer);
       forget();
       act();
     }
   });
+  return forget;
 }
 
 async function stop(name) {
@@ -226,6 +230,13 @@ async function openList() {
 
 /** The session that is shown: `name`, `number` of the view, `leave` to end it. */
 let view = null;
+/** The button that ends it. A click in one session does not count for the next. */
+const forgetStop = twice($("stop"), () => {
+  if (view) {
+    stop(view.name);
+  }
+  terminal.focus();
+});
 const terminal = new Terminal(typed, (size) => {
   if (view?.number) {
     ask(`views/${view.number}/size`, size).catch(() => {});
@@ -289,6 +300,7 @@ async function openSession(name, take) {
   $("words").hidden = true;
   $("words").textContent = "";
   $("stop").disabled = false;
+  forgetStop();
   say("");
   terminal.clear();
   question(null);
@@ -297,7 +309,8 @@ async function openSession(name, take) {
     let problem = null;
     try {
       const signal = mine.leave.signal;
-      const answer = await ask(`sessions/${name}/view`, { size: terminal.room(), take }, signal);
+      mine.size = terminal.room();
+      const answer = await ask(`sessions/${name}/view`, { size: mine.size, take }, signal);
       if (tries > 0) {
         say("");
       }
@@ -348,6 +361,12 @@ async function follow(mine, body) {
 function news(mine, { view: number, screen, question: asked, words, has_terminal: hasTerminal, end }) {
   if (number !== undefined) {
     mine.number = number;
+    // What has happened while there was no number.
+    const size = terminal.room();
+    if (size.rows !== mine.size.rows || size.cols !== mine.size.cols) {
+      ask(`views/${number}/size`, size).catch(() => {});
+    }
+    typed({ focus: terminal.isFocused() });
     return;
   }
   if (screen !== undefined) {
@@ -436,8 +455,8 @@ function question(next) {
   if (wholeSince !== null) {
     wholeSince = now;
   }
-  // A button that has the keyboard would take the next key for another question.
-  if ($("question").contains(document.activeElement)) {
+  // A button that has the keyboard would take the next key for something else. Only a no stays one.
+  if (isOther ? $("question").contains(document.activeElement) : document.activeElement?.dataset.yes === "true") {
     terminal.focus();
   }
   $("asks-before").textContent = asked.before;
@@ -450,14 +469,27 @@ function question(next) {
     item.textContent = note;
     return item;
   }));
-  const { question: id, request } = asked;
+  const { question: id } = asked;
   // The one that writes a rule into moat.toml is only in the terminal.
   const choices = asked.choices.filter(({ key }) => key !== "p");
-  $("asks-choices").replaceChildren(...choices.map(({ key, text, is_yes: isYes }) => {
-    const choice = button(text[0].toUpperCase() + text.slice(1), () => answer(id, request, key));
-    choice.dataset.yes = isYes;
-    return choice;
-  }));
+  const buttons = $("asks-choices");
+  const keys = choices.map(({ key }) => key).join("");
+  // For another request to the same question they stay: an agent that changes it all the time must not be able to take
+  // the no away from under the mouse.
+  if (isOther || buttons.dataset.keys !== keys) {
+    buttons.replaceChildren(...choices.map(({ key, is_yes: isYes }) => {
+      const choice = button("", () => answer(id, asked.request, key));
+      choice.dataset.yes = isYes;
+      return choice;
+    }));
+    buttons.dataset.keys = keys;
+  }
+  choices.forEach(({ text }, at) => {
+    const label = text[0].toUpperCase() + text.slice(1);
+    if (buttons.children[at].textContent !== label) {
+      buttons.children[at].textContent = label;
+    }
+  });
   $("question").hidden = false;
   allow();
 }
@@ -502,6 +534,8 @@ async function answer(question, request, key) {
 // The log.
 
 let logged = null;
+/** The number of the last request for it. An answer to an earlier one is of no use. */
+let logRequest = 0;
 
 async function openLog(name) {
   logged = name;
@@ -517,9 +551,11 @@ async function openLog(name) {
 
 async function refreshLog() {
   const name = logged;
+  logRequest += 1;
+  const mine = logRequest;
   try {
     const log = await read(`sessions/${name}/log${$("denied").checked ? "?denied" : ""}`);
-    if (logged !== name) {
+    if (logged !== name || logRequest !== mine) {
       return;
     }
     $("lines").textContent = log.lines.join("\n");
@@ -552,12 +588,6 @@ async function start() {
   $("take").addEventListener("click", () => view && openSession(view.name, true));
   $("denied").addEventListener("change", refreshLog);
   $("again").addEventListener("click", refreshLog);
-  twice($("stop"), () => {
-    if (view) {
-      stop(view.name);
-    }
-    terminal.focus();
-  });
 
   const code = location.hash.slice(1);
   if (code !== "") {

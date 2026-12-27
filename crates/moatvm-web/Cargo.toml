@@ -20,6 +20,8 @@ hyper = { version = "1.13.1", features = ["http1", "server"] }
 hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"] }
 moatvm-proto.workspace = true
 moatvm-session.workspace = true
+# Whether the program is in the foreground of its terminal.
+rustix = { version = "1.1", features = ["event", "process", "termios"] }
 serde.workspace = true
 serde_json.workspace = true
 # Codes and keys are kept only as hashes. `moatvm-session` needs it as well.

@@ -53,6 +53,9 @@ struct Inner {
     shown: Option<Shown>,
     has_terminal: bool,
     end: Option<End>,
+    /// Whether the user looks at the terminal, and whether the program knows, if it wants to.
+    focus: Option<bool>,
+    focus_is_told: bool,
 }
 
 struct Shown {
@@ -103,6 +106,8 @@ impl Remote {
                 shown: None,
                 has_terminal: true,
                 end: None,
+                focus: None,
+                focus_is_told: false,
             }),
             changed: Notify::new(),
         });
@@ -146,6 +151,12 @@ impl Remote {
             self.0.changed.notify_one();
             return true;
         }
+        if let Typed::Focus(on) = typed {
+            inner.focus = Some(*on);
+            inner.focus_is_told = false;
+            self.0.tell_focus(&mut inner);
+            return true;
+        }
         let bytes = crate::typing::encode(typed, inner.screen.modes(), inner.screen.size());
         if bytes.is_empty() || !inner.has_terminal {
             return true;
@@ -153,7 +164,7 @@ impl Remote {
         if !self.0.outbox.has_space() {
             return false;
         }
-        if !matches!(typed, Typed::Mouse(_) | Typed::Focus(_)) && std::mem::take(&mut inner.below) > 0 {
+        if !matches!(typed, Typed::Mouse(_)) && std::mem::take(&mut inner.below) > 0 {
             self.0.changed.notify_one();
         }
         self.0.outbox.push_data(&bytes);
@@ -281,6 +292,19 @@ impl Shared {
         None
     }
 
+    /// Tells the program whether the user looks at it, if it wants to know. It may want that only later, and it may have
+    /// heard something else from the terminal that the session was on before.
+    fn tell_focus(&self, inner: &mut Inner) {
+        let Some(on) = inner.focus else { return };
+        let bytes = crate::typing::encode(&Typed::Focus(on), inner.screen.modes(), inner.screen.size());
+        if bytes.is_empty() {
+            inner.focus_is_told = false;
+        } else if !inner.focus_is_told && inner.has_terminal && self.outbox.has_space() {
+            inner.focus_is_told = true;
+            self.outbox.push_data(&bytes);
+        }
+    }
+
     fn output(&self, bytes: &[u8]) {
         let mut inner = self.lock();
         // It has been through the filter of the session. This one is for the modes, and in case that one was another.
@@ -289,6 +313,7 @@ impl Shared {
         if !answers.is_empty() && self.outbox.has_space() {
             self.outbox.push_data(&answers);
         }
+        self.tell_focus(&mut inner);
         if !followed && inner.redrawn.is_none_or(|at| at.elapsed() > REDRAW) {
             inner.redrawn = Some(Instant::now());
             self.outbox.push(wire::encode(&Control::Redraw));

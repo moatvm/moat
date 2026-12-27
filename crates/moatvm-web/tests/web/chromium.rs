@@ -207,7 +207,7 @@ impl Browser {
     }
 
     /// The middle of the first visible element with this text, or that this selector finds.
-    fn place(&mut self, what: &str) -> (f64, f64) {
+    pub fn place(&mut self, what: &str) -> (f64, f64) {
         let place = self.eval(&format!(
             "(() => {{
                 const what = {};
@@ -255,6 +255,8 @@ impl Browser {
             "Tab" => 9,
             "Escape" => 27,
             "ArrowUp" => 38,
+            "PageUp" => 33,
+            "PageDown" => 34,
             _ => key.to_uppercase().bytes().next().unwrap_or(0).into(),
         };
         let mut event = json!({

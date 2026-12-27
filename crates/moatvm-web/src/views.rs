@@ -144,6 +144,7 @@ struct Screen<'a> {
     below: usize,
     mouse: Option<u16>,
     reverse: bool,
+    alternate: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -199,6 +200,7 @@ impl<'a> Screen<'a> {
             below: picture.below,
             mouse: picture.mouse,
             reverse: picture.reverse,
+            alternate: picture.alternate,
         })
     }
 }
@@ -226,6 +228,7 @@ mod tests {
                 below: 0,
                 mouse: None,
                 reverse: false,
+                alternate: false,
             },
             question: None,
             words: Vec::new(),
@@ -243,7 +246,7 @@ mod tests {
     fn only_what_has_changed_is_sent() {
         let first = look(&["a", "<b>"]);
         let row = |text: &str| format!(r#"[{{"text":"{text}","width":{},"behind":3}}]"#, text.len());
-        let rest = r#""cursor":null,"above":0,"below":0,"mouse":null,"reverse":false}"#;
+        let rest = r#""cursor":null,"above":0,"below":0,"mouse":null,"reverse":false,"alternate":false}"#;
         assert_eq!(
             news(None, &first),
             format!(

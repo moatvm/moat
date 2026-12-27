@@ -21,19 +21,18 @@ use moatvm_session::remote::Typed;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::mpsc;
 use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 
 use crate::access::{Access, Refusal};
+use crate::connections::{Connection, Connections};
 use crate::page;
 use crate::sessions::{self, Usages};
 use crate::views::{self, MAX_VIEWS, Views};
 
-/// How long a request may take to arrive, and a connection may do nothing.
+/// How long a request may take to arrive, a connection may do nothing, and one without a key may last.
 const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 20 });
-/// How many connections there can be. More than that wait.
-const MAX_CONNECTIONS: usize = 64;
 /// How large a request can be. The large one is for what is pasted.
 const MAX_BODY: usize = 4 << 10;
 const MAX_INPUT: usize = 2 << 20;
@@ -44,6 +43,7 @@ pub struct Web {
     state: PathBuf,
     access: Access,
     views: Arc<Views>,
+    connections: Connections,
     usages: Usages,
     /// Called when somebody has used a link.
     signed_in: Box<dyn Fn() + Send + Sync>,
@@ -56,6 +56,7 @@ impl Web {
             state,
             access: Access::new(port),
             views: Arc::default(),
+            connections: Connections::default(),
             usages: Usages::default(),
             signed_in: Box::new(signed_in),
         })
@@ -68,12 +69,7 @@ impl Web {
 
 /// Answers whoever connects, for as long as the process runs.
 pub async fn serve(listener: TcpListener, web: Arc<Web>) {
-    let room = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
-        // It is never closed.
-        let Ok(permit) = Arc::clone(&room).acquire_owned().await else {
-            return;
-        };
         let Ok((stream, _)) = listener.accept().await else {
             // Such as too many open files. That can pass.
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -83,15 +79,19 @@ pub async fn serve(listener: TcpListener, web: Arc<Web>) {
         let _ = stream.set_nodelay(true);
         let web = Arc::clone(&web);
         tokio::spawn(async move {
-            let service = service_fn(move |request| {
-                let web = Arc::clone(&web);
-                async move { Ok::<_, Infallible>(web.answer(request).await) }
+            let connection = web.connections.add();
+            let service = service_fn(|request| {
+                let (web, connection) = (Arc::clone(&web), Arc::clone(&connection));
+                async move { Ok::<_, Infallible>(web.answer(request, &connection).await) }
             });
             let mut http = http1::Builder::new();
             http.timer(TokioTimer::new()).header_read_timeout(PATIENCE);
-            // It fails when the browser goes away.
-            let _ = http.serve_connection(TokioIo::new(stream), service).await;
-            drop(permit);
+            tokio::select! {
+                // It fails when the browser goes away.
+                _ = http.serve_connection(TokioIo::new(stream), service) => {}
+                () = web.connections.until_closed(&connection, PATIENCE) => {}
+            }
+            web.connections.remove(&connection);
         });
     }
 }
@@ -204,8 +204,8 @@ struct Counts {
 struct Done {}
 
 impl Web {
-    async fn answer(self: Arc<Self>, request: Request<Incoming>) -> Answer {
-        let mut answer = match self.handle(request).await {
+    async fn answer(self: Arc<Self>, request: Request<Incoming>, connection: &Arc<Connection>) -> Answer {
+        let mut answer = match self.handle(request, connection).await {
             Ok(answer) => answer,
             Err(Failure(status, error)) => json(status, &Problem { error: &error }),
         };
@@ -213,7 +213,11 @@ impl Web {
         answer
     }
 
-    async fn handle(self: Arc<Self>, request: Request<Incoming>) -> Result<Answer, Failure> {
+    async fn handle(
+        self: Arc<Self>,
+        request: Request<Incoming>,
+        connection: &Arc<Connection>,
+    ) -> Result<Answer, Failure> {
         let headers = request.headers();
         self.access.check_host(headers)?;
         let (method, path) = (request.method().clone(), request.uri().path().to_owned());
@@ -229,6 +233,7 @@ impl Web {
         self.access.check_site(headers)?;
         if path != "key" {
             self.access.check_key(headers)?;
+            self.connections.know(connection);
         }
         let parts: Vec<_> = path.split('/').collect();
         let wanted = match parts.as_slice() {
