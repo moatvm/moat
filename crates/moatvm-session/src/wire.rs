@@ -132,6 +132,21 @@ pub struct Usage {
     pub memory_size: u64,
 }
 
+impl Usage {
+    /// How much the VM has taken of the CPUs since an earlier answer. One CPU is `100%`.
+    pub fn cpu_since(&self, before: &Self) -> Option<String> {
+        let time = self.at.checked_sub(before.at).filter(|time| !time.is_zero())?;
+        let taken = self.cpu.saturating_sub(before.cpu);
+        Some(format!("{:.0}%", taken.as_secs_f64() / time.as_secs_f64() * 100.0))
+    }
+
+    /// Such as `2.6 of 4.0 GiB`.
+    pub fn memory(&self) -> String {
+        let gib = |bytes: u64| bytes as f64 / f64::from(1 << 30);
+        format!("{:.1} of {:.1} GiB", gib(self.memory), gib(self.memory_size))
+    }
+}
+
 /// Leaves out the environment.
 impl fmt::Debug for Info {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -261,6 +276,37 @@ mod tests {
         let other = r#"{"version":7,"op":"fly","to":"the moon"}"#;
         assert!(serde_json::from_str::<Open>(other).is_err());
         assert_eq!(serde_json::from_str::<AnyOpen>(other).expect("decode").version, 7);
+    }
+
+    const GIB: u64 = 1 << 30;
+
+    /// So much CPU time after so much time, in milliseconds.
+    fn usage(cpu: u64, at: u64) -> Usage {
+        Usage {
+            cpu: Duration::from_millis(cpu),
+            at: Duration::from_millis(at),
+            memory: 2 * GIB + GIB * 6 / 10,
+            memory_size: 4 * GIB,
+        }
+    }
+
+    #[test]
+    fn a_vm_takes_a_share_of_the_cpus() {
+        let start = usage(10_000, 60_000);
+        for (after, want) in [
+            (usage(10_000, 60_250), Some("0%")),
+            (usage(10_338, 60_250), Some("135%")),
+            (usage(10_500, 60_250), Some("200%")),
+            // Neither is possible, so nothing can be said about it.
+            (usage(10_500, 60_000), None),
+            (usage(10_500, 59_000), None),
+            (usage(9_000, 60_250), Some("0%")),
+        ] {
+            assert_eq!(after.cpu_since(&start).as_deref(), want, "{after:?}");
+        }
+        assert_eq!(start.memory(), "2.6 of 4.0 GiB");
+        let empty = Usage { memory: 0, ..start };
+        assert_eq!(empty.memory(), "0.0 of 4.0 GiB");
     }
 
     #[test]

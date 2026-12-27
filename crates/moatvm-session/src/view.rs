@@ -25,7 +25,7 @@ use crate::{Error, Result};
 
 /// How long a question has to be on the screen before a key is an answer to it. What was typed before was not meant for
 /// it.
-const READING: Duration = Duration::from_millis(500);
+pub(crate) const READING: Duration = Duration::from_millis(500);
 
 /// How the view of a session ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +56,28 @@ struct View {
     key: Key,
 }
 
+/// The answers so far: the session may not have taken note of the last one when it sends the next list.
+#[derive(Default)]
+pub(crate) struct Answered(Vec<(Question, Answer)>);
+
+impl Answered {
+    pub fn add(&mut self, question: Question, answer: Answer) {
+        self.0.push((question, answer));
+    }
+
+    /// Leaves out the questions that have an answer.
+    pub fn still_open(&self, open: Vec<Question>) -> Vec<Question> {
+        let is_old = |question: &Question| {
+            self.0.iter().any(|(before, answer)| match answer {
+                Answer::Once => before.id == question.id && before.request == question.request,
+                Answer::Never => true,
+                _ => before.id == question.id,
+            })
+        };
+        open.into_iter().filter(|question| !is_old(question)).collect()
+    }
+}
+
 /// The user's terminal.
 struct Display {
     sink: Sink<io::Stdout>,
@@ -67,8 +89,7 @@ struct Display {
     stale: bool,
     /// The open questions, without those that were answered here.
     questions: Vec<Question>,
-    /// The answers so far: the session may not have taken note of the last one when it sends the next list.
-    answered: Vec<(Question, Answer)>,
+    answered: Answered,
     /// Whether all of the question is on the screen.
     takes_yes: bool,
     /// Since when the menu shows the first question as it is.
@@ -91,7 +112,7 @@ pub(crate) fn view(stream: UnixStream, key: Key) -> Result<Viewed> {
             menu: false,
             stale: false,
             questions: Vec::new(),
-            answered: Vec::new(),
+            answered: Answered::default(),
             takes_yes: false,
             since: Instant::now(),
             first_since: Instant::now(),
@@ -321,14 +342,7 @@ impl Display {
 
     /// The session has other questions now.
     fn ask(&mut self, open: Vec<Question>, key: Key) {
-        let is_old = |question: &Question| {
-            self.answered.iter().any(|(before, answer)| match answer {
-                Answer::Once => before.id == question.id && before.request == question.request,
-                Answer::Never => true,
-                _ => before.id == question.id,
-            })
-        };
-        let open: Vec<_> = open.into_iter().filter(|question| !is_old(question)).collect();
+        let open = self.answered.still_open(open);
         if open == self.questions {
             return;
         }
@@ -375,7 +389,7 @@ impl Display {
         if answer == Answer::Never {
             self.questions.clear();
         }
-        self.answered.push((question.clone(), answer));
+        self.answered.add(question.clone(), answer);
         self.shows_another();
         Some(question)
     }

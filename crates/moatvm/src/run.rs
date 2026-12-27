@@ -1,14 +1,16 @@
 //! `moat run`: reads the policy and the credentials, and starts a session with them.
 
 use std::io::{self, IsTerminal};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
 use moatvm_policy::{HostName, HostPattern, Mode, Policy, Preset};
 use moatvm_rootfs::Reference;
 use moatvm_session::agent::{self, Access, Agent, Provider};
-use moatvm_session::{Error, Imported, Machine, Repository, Server, Session, Spec, User, Viewed, client, hide_memory};
+use moatvm_session::{
+    Error, Imported, Machine, Repository, Server, Session, Spec, User, Viewed, client, dir_from_env, hide_memory,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{EXIT_MOAT, EXIT_OK};
@@ -119,7 +121,7 @@ pub fn run(args: RunArgs) -> Result<u8, Error> {
     hide_credentials()?;
     let values = Values::from_env(&args)?;
     // Before there is a session, so that nothing of the file counts before the user has seen it.
-    let policy = trust::policy_file(&repository(user.clone())?, &state(&user)?, args.trust_policy)?;
+    let policy = trust::policy_file(&repository(user.clone())?, &user.state()?, args.trust_policy)?;
     if moatvm_session::interactive() {
         // The session gets a process of its own, so that it can go on without this terminal.
         let key = key()?;
@@ -287,34 +289,10 @@ pub fn describe(result: &Imported) -> String {
     )
 }
 
-/// A directory from the environment. Programs that run in another directory get it as well.
-fn from_env(name: &str) -> Result<Option<PathBuf>, Error> {
-    let dir = std::env::var_os(name).filter(|dir| !dir.is_empty()).map(PathBuf::from);
-    dir.map(|dir| std::path::absolute(&dir))
-        .transpose()
-        .map_err(|e| Error::Invalid(format!("{name}: {e}")))
-}
-
-/// Where the state of all sessions of the user is.
-pub fn state(user: &User) -> Result<PathBuf, Error> {
-    if let Some(dir) = from_env("MOAT_STATE_DIR")? {
-        return Ok(dir);
-    }
-    if cfg!(target_os = "macos") {
-        return Ok(user.home().join("Library/Application Support/moat"));
-    }
-    // The specification says to ignore a relative one.
-    let dir = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .unwrap_or_else(|| user.home().join(".local/state"));
-    Ok(dir.join("moat"))
-}
-
 /// Where the parts and the state are. `make dist` lays out the first.
 fn machine(user: &User) -> Result<Machine, Error> {
     let program = std::env::current_exe().map_err(|e| Error::Invalid(format!("find this program: {e}")))?;
-    let parts = match from_env("MOAT_LIB_DIR")? {
+    let parts = match dir_from_env("MOAT_LIB_DIR")? {
         Some(dir) => dir,
         None => {
             let prefix = program.parent().and_then(|dir| dir.parent());
@@ -330,7 +308,7 @@ fn machine(user: &User) -> Result<Machine, Error> {
         )));
     }
     Ok(Machine {
-        state: state(user)?,
+        state: user.state()?,
         parts,
         #[cfg(not(target_os = "macos"))]
         service: moatvm_vmd::SOCKET.into(),

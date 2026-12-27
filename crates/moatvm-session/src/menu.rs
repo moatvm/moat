@@ -5,6 +5,7 @@ use std::fmt::Write;
 use moatvm_policy::Size;
 use moatvm_proto::WinSize;
 use moatvm_proxy::{About, Answer, Question};
+use serde::Serialize;
 
 use crate::keys::Key;
 
@@ -125,63 +126,135 @@ fn choice(out: &mut String, key: &str, what: &str) {
     let _ = write!(out, "  \x1b[1m{key}\x1b[0m  {what}\r\n");
 }
 
-fn ask(out: &mut String, question: &Question, open: usize, room: Room) {
-    let (what, yes) = match &question.about {
-        About::Destination { host, sends: false, .. } => (
-            format!("May the agent read from \x1b[1m{host}\x1b[0m?"),
-            "yes, for this session: read everything there".to_owned(),
-        ),
-        About::Destination { host, sends: true, .. } => (
-            format!("May the agent send data to \x1b[1m{host}\x1b[0m?"),
-            "yes, for this session: send and read everything there".to_owned(),
-        ),
-        About::Upload { by, sent, more } => (
-            format!(
-                "The agent has sent {} because of \x1b[1m{by}\x1b[0m. May it send more?",
-                Size(*sent)
+/// A question in words, for the menu and for the page of `moat web`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Words {
+    pub question: u64,
+    /// The request that is shown.
+    pub request: Option<u64>,
+    /// The question is these three. The name in the middle stands out.
+    pub before: String,
+    pub name: String,
+    pub after: &'static str,
+    pub method: String,
+    pub url: String,
+    /// How many characters of the URL come after that.
+    pub hidden: usize,
+    /// A line each.
+    pub notes: Vec<String>,
+    pub choices: Vec<Choice>,
+}
+
+/// What the user can say, and the key for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Choice {
+    pub key: char,
+    #[serde(skip)]
+    pub answer: Answer,
+    pub is_yes: bool,
+    pub text: String,
+}
+
+impl Words {
+    pub(crate) fn new(question: &Question) -> Self {
+        let (before, name, after, yes) = match &question.about {
+            About::Destination { host, sends: false, .. } => (
+                "May the agent read from ".to_owned(),
+                host,
+                "?",
+                "yes, for this session: read everything there".to_owned(),
             ),
-            format!("yes, this request and {} more", Size(*more)),
-        ),
-    };
+            About::Destination { host, sends: true, .. } => (
+                "May the agent send data to ".to_owned(),
+                host,
+                "?",
+                "yes, for this session: send and read everything there".to_owned(),
+            ),
+            About::Upload { by, sent, more } => (
+                format!("The agent has sent {} because of ", Size(*sent)),
+                by,
+                ". May it send more?",
+                format!("yes, this request and {} more", Size(*more)),
+            ),
+        };
+        let mut notes = Vec::new();
+        match question.length {
+            Some(0) => {}
+            Some(length) => notes.push(format!("with {} of data", Size(length))),
+            None => notes.push("with data, and it does not say how much".to_owned()),
+        }
+        if let About::Destination { encrypted, rule, .. } = &question.about {
+            if !encrypted {
+                notes.push("not encrypted: others on the way can read and change it".to_owned());
+            }
+            if let Some(rule) = rule {
+                notes.push(format!("rule {rule} in moat.toml says to ask"));
+            }
+        }
+        if question.request.is_none() {
+            notes.push("It does not wait any more. An answer holds for the next ones".to_owned());
+        }
+        let choices = [
+            ('y', yes.as_str()),
+            ('o', "yes, but only this request"),
+            ('p', "yes, and add a rule to moat.toml"),
+            ('n', "no, not in this session"),
+            ('x', "no, and ask nothing more in this session"),
+        ];
+        let choices = choices.into_iter().filter_map(|(key, text)| {
+            let answer = answer(question, key as u8)?;
+            Some(Choice {
+                key,
+                answer,
+                is_yes: answer.is_yes(),
+                text: text.to_owned(),
+            })
+        });
+        Self {
+            question: question.id,
+            request: question.request,
+            before,
+            name: name.clone(),
+            after,
+            method: question.method.clone(),
+            url: question.url.clone(),
+            hidden: question.hidden,
+            notes,
+            choices: choices.collect(),
+        }
+    }
+}
+
+fn ask(out: &mut String, question: &Question, open: usize, room: Room) {
+    let words = Words::new(question);
     let count = if open > 1 {
         format!("  (1 of {open})")
     } else {
         String::new()
     };
-    let url = question.url.get(..room.url).unwrap_or(&question.url);
-    let rest = cut(question.url.len() - url.len() + question.hidden);
-    let _ = write!(out, "  {what}{count}\r\n\r\n  {} {url}{rest}\r\n", question.method);
-    match question.length {
-        Some(0) => {}
-        Some(length) => {
-            let _ = write!(out, "  with {} of data\r\n", Size(length));
-        }
-        None => out.push_str("  with data, and it does not say how much\r\n"),
-    }
-    if let About::Destination { encrypted, rule, .. } = &question.about {
-        if !encrypted {
-            out.push_str("  not encrypted: others on the way can read and change it\r\n");
-        }
-        if let Some(rule) = rule {
-            let _ = write!(out, "  rule {rule} in moat.toml says to ask\r\n");
-        }
-    }
-    if question.request.is_none() {
-        out.push_str("  It does not wait any more. An answer holds for the next ones\r\n");
+    let url = words.url.get(..room.url).unwrap_or(&words.url);
+    let rest = cut(words.url.len() - url.len() + words.hidden);
+    let Words {
+        before,
+        name,
+        after,
+        method,
+        ..
+    } = &words;
+    let _ = write!(
+        out,
+        "  {before}\x1b[1m{name}\x1b[0m{after}{count}\r\n\r\n  {method} {url}{rest}\r\n"
+    );
+    for note in &words.notes {
+        let _ = write!(out, "  {note}\r\n");
     }
     out.push_str("\r\n");
     if !room.yes {
         out.push_str("  To say yes, make the terminal larger\r\n");
     }
-    for (key, what) in [
-        (b'y', yes.as_str()),
-        (b'o', "yes, but only this request"),
-        (b'p', "yes, and add a rule to moat.toml"),
-        (b'n', "no, not in this session"),
-        (b'x', "no, and ask nothing more in this session"),
-    ] {
-        if answer(question, key).is_some_and(|answer| room.yes || !answer.is_yes()) {
-            choice(out, &char::from(key).to_string(), what);
+    for Choice { key, is_yes, text, .. } in &words.choices {
+        if room.yes || !is_yes {
+            choice(out, &key.to_string(), text);
         }
     }
     out.push_str("\r\n");

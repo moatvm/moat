@@ -39,6 +39,21 @@ pub struct Filter {
     colored: bool,
     /// Whether the title is Moat's right now. The program's is only remembered then, in `modes`.
     pub(crate) keeps_title: bool,
+    /// What the program has asked the terminal, since somebody has last looked.
+    pub(crate) asked: Asked,
+}
+
+/// Questions to a terminal that it answers as if the answer were typed. A real one does that by itself; for the others
+/// this says what to answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Asked {
+    /// Which keyboard flags are set.
+    pub keyboard: bool,
+    pub status: bool,
+    /// Where the cursor is.
+    pub cursor: bool,
+    /// What kind of terminal it is. Programs ask this last: with the answer they know that there are no others.
+    pub attributes: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -173,6 +188,13 @@ impl Filter {
             return;
         }
         self.modes.control(&self.pending, last);
+        match (self.pending.as_slice(), last) {
+            (b"?", b'u') => self.asked.keyboard = true,
+            (b"5", b'n') => self.asked.status = true,
+            (b"6", b'n') => self.asked.cursor = true,
+            (b"" | b"0", b'c') => self.asked.attributes = true,
+            _ => {}
+        }
         out.extend_from_slice(b"\x1b[");
         out.extend_from_slice(&self.pending);
         out.push(last);

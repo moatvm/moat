@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use moatvm_session::client::{self, Found, Running};
 use moatvm_session::logs::{self, Logged};
-use moatvm_session::{Error, Info, Key, Usage, User, Viewed, printable};
+use moatvm_session::{Error, Info, Key, Usage, User, Viewed, printable, units};
 
 use crate::cli::{EXIT_MOAT, EXIT_OK};
-use crate::run::{describe, state};
+use crate::run::describe;
 use crate::table;
 
 /// The variable with the key that opens the menu.
@@ -35,7 +35,7 @@ pub fn key() -> Result<Key, Error> {
 
 /// `moat ls`: a line for each session. With `all` also for those that have ended and still have a log.
 pub fn list(all: bool, out: &mut dyn Write) -> Result<u8, Error> {
-    let state = state(&User::current()?)?;
+    let state = User::current()?.state()?;
     let sessions = client::sessions(&state);
     let infos: Vec<_> = sessions.iter().map(Running::info).collect();
     let is_measured = |info: &Result<Info, Error>| info.as_ref().is_ok_and(|info| info.usage.is_some());
@@ -75,7 +75,7 @@ fn add_logs(header: &mut Vec<&str>, rows: &mut Vec<Vec<String>>, logs: &[Logged]
         let started = log.and_then(|log| log.started.as_ref());
         [
             started.map_or_else(missing, |time| format!("{} {}", time.date(), time.clock())),
-            log.map_or_else(missing, |log| table::size(log.bytes)),
+            log.map_or_else(missing, |log| units::size(log.bytes)),
         ]
     };
     for row in rows.iter_mut() {
@@ -110,9 +110,12 @@ fn row(name: &str, info: Result<Info, Error>, later: Option<Usage>) -> Vec<Strin
                 1 => format!("{}, 1 question", info.state),
                 more => format!("{}, {more} questions", info.state),
             },
-            table::duration(info.seconds),
-            info.usage.zip(later).and_then(cpu).unwrap_or_else(|| "-".to_owned()),
-            info.usage.map_or_else(|| "-".to_owned(), memory),
+            units::duration(info.seconds),
+            info.usage
+                .zip(later)
+                .and_then(|(before, after)| after.cpu_since(&before))
+                .unwrap_or_else(|| "-".to_owned()),
+            info.usage.map_or_else(|| "-".to_owned(), |usage| usage.memory()),
             printable(&info.repository.to_string_lossy()),
         ],
         Err(e) => vec![
@@ -125,19 +128,6 @@ fn row(name: &str, info: Result<Info, Error>, later: Option<Usage>) -> Vec<Strin
             e.to_string(),
         ],
     }
-}
-
-/// How much the VM has taken of the CPUs between two answers. One CPU is 100%.
-fn cpu((before, after): (Usage, Usage)) -> Option<String> {
-    let time = after.at.checked_sub(before.at).filter(|time| !time.is_zero())?;
-    let taken = after.cpu.saturating_sub(before.cpu);
-    Some(format!("{:.0}%", taken.as_secs_f64() / time.as_secs_f64() * 100.0))
-}
-
-/// Such as `2.6 of 4.0 GiB`.
-fn memory(usage: Usage) -> String {
-    let gib = |bytes: u64| bytes as f64 / f64::from(1 << 30);
-    format!("{:.1} of {:.1} GiB", gib(usage.memory), gib(usage.memory_size))
 }
 
 /// `moat attach`
@@ -188,7 +178,7 @@ fn with_session(
     run: impl FnOnce(Running, &User) -> Result<u8, Error>,
 ) -> Result<u8, Error> {
     let user = User::current()?;
-    match client::find(&state(&user)?, name)? {
+    match client::find(&user.state()?, name)? {
         Found::Running(session) => run(session, &user),
         Found::Ended { name, words } => {
             say(&format!("session {name} has ended. It said:"));
@@ -254,25 +244,6 @@ a07f3e   codex   ended     -      -     -               2026-12-25 08:01:02  1.0
             memory: 2 * GIB + GIB * 6 / 10,
             memory_size: 4 * GIB,
         }
-    }
-
-    #[test]
-    fn a_vm_takes_a_share_of_the_cpus() {
-        let start = usage(10_000, 60_000);
-        for (after, want) in [
-            (usage(10_000, 60_250), Some("0%")),
-            (usage(10_338, 60_250), Some("135%")),
-            (usage(10_500, 60_250), Some("200%")),
-            // Neither is possible, so nothing can be said about it.
-            (usage(10_500, 60_000), None),
-            (usage(10_500, 59_000), None),
-            (usage(9_000, 60_250), Some("0%")),
-        ] {
-            assert_eq!(cpu((start, after)).as_deref(), want, "{after:?}");
-        }
-        assert_eq!(memory(start), "2.6 of 4.0 GiB");
-        let empty = Usage { memory: 0, ..start };
-        assert_eq!(memory(empty), "0.0 of 4.0 GiB");
     }
 
     #[test]

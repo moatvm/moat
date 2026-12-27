@@ -9,9 +9,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use avt::ansi::{AnsiMode, DecMode, Function, Parser, SgrOp};
 use avt::{Charset, Color, Pen, Row, ScreenKind, Terminal};
 use moatvm_proto::WinSize;
+use serde::Serialize;
 use unicode_width::UnicodeWidthChar;
 
 use crate::filter::Filter;
+use crate::modes::Modes;
 
 /// How many lines above the screen are kept.
 const HISTORY: usize = 1000;
@@ -24,6 +26,99 @@ pub(crate) struct Screen {
     parser: Parser,
     terminal: Terminal,
     size: WinSize,
+}
+
+/// What a page has to draw. It holds text, numbers and nothing else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    pub size: WinSize,
+    /// Without what is empty at the end of a line.
+    pub rows: Vec<Vec<Run>>,
+    /// `None` if it cannot be seen.
+    pub cursor: Option<Cursor>,
+    /// How many lines there are above and below these.
+    pub above: usize,
+    pub below: usize,
+    /// The mode in which the program wants to know about the mouse: 9, 1000, 1002 or 1003.
+    pub mouse: Option<u16>,
+    /// Text and background change places on the whole screen.
+    pub reverse: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Cursor {
+    pub row: usize,
+    pub col: usize,
+    /// As in `CSI shape SP q`.
+    pub shape: u16,
+}
+
+/// Characters next to each other that look the same. What is not ASCII is alone, because fonts do not agree how wide it
+/// is, and because the direction of writing can change with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Run {
+    pub text: String,
+    /// In columns.
+    pub width: usize,
+    /// The colors of the text and of what is behind it: a number of the palette, or `0x1000000` and more for one of its
+    /// own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behind: Option<u32>,
+    /// The sum of 1 for bold, 2 faint, 4 italic, 8 underlined, 16 blinking, 32 inverse, 64 struck through.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub style: u8,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "serde calls it with a reference")]
+fn is_zero(style: &u8) -> bool {
+    *style == 0
+}
+
+fn runs(row: &Row) -> Vec<Run> {
+    let cells = row.cells();
+    let end = cells.iter().rposition(|cell| !blank(cell)).map_or(0, |at| at + 1);
+    let mut runs: Vec<Run> = Vec::new();
+    for cell in cells[..end].iter().filter(|cell| cell.width() > 0) {
+        let (pen, char) = (cell.pen(), cell.char());
+        let flags = [
+            pen.is_bold(),
+            pen.is_faint(),
+            pen.is_italic(),
+            pen.is_underline(),
+            pen.is_blink(),
+            pen.is_inverse(),
+            pen.is_strikethrough(),
+        ];
+        let style = flags.iter().enumerate().map(|(bit, on)| u8::from(*on) << bit).sum();
+        let (color, behind) = (pen.foreground().map(number), pen.background().map(number));
+        match runs.last_mut() {
+            Some(last)
+                if char.is_ascii()
+                    && last.text.is_ascii()
+                    && (last.color, last.behind, last.style) == (color, behind, style) =>
+            {
+                last.text.push(char);
+                last.width += 1;
+            }
+            _ => runs.push(Run {
+                text: char.to_string(),
+                width: cell.width().into(),
+                color,
+                behind,
+                style,
+            }),
+        }
+    }
+    runs
+}
+
+fn number(color: Color) -> u32 {
+    match color {
+        Color::Indexed(index) => index.into(),
+        Color::RGB(color) => u32::from_be_bytes([1, color.r, color.g, color.b]),
+    }
 }
 
 /// A size the emulator and the guest can work with.
@@ -95,6 +190,70 @@ impl Screen {
                 self.forget();
                 b"\x1b[H\x1b[2J".to_vec()
             }
+        }
+    }
+
+    /// What the program has switched on, besides what is on the screen.
+    pub fn modes(&self) -> &Modes {
+        &self.filter.modes
+    }
+
+    /// The answers to what the program has asked its terminal since the last call, as something that is typed.
+    pub fn answers(&mut self) -> Vec<u8> {
+        let asked = std::mem::take(&mut self.filter.asked);
+        let mut out = String::new();
+        if asked.keyboard {
+            out.push_str(&format!("\x1b[?{}u", self.filter.modes.keyboard_flags()));
+        }
+        if asked.status {
+            out.push_str("\x1b[0n");
+        }
+        if asked.cursor {
+            let cursor = self.terminal.cursor();
+            let col = cursor.col.min(usize::from(self.size.cols) - 1);
+            out.push_str(&format!("\x1b[{};{}R", cursor.row + 1, col + 1));
+        }
+        if asked.attributes {
+            // A VT220 with colors.
+            out.push_str("\x1b[?62;22c");
+        }
+        out.into_bytes()
+    }
+
+    /// The part of the screen and of the lines above it that ends `below` lines above the last one.
+    pub fn picture(&self, below: usize) -> Picture {
+        let terminal = &self.terminal;
+        let rows = usize::from(self.size.rows);
+        let alternate = terminal.active_screen_kind() == ScreenKind::Alternate;
+        let screen = terminal.screen();
+        // An alternate screen has nothing above it. A screen that was drawn again starts with empty lines there.
+        let all: Vec<_> = if alternate {
+            screen.visible_rows().collect()
+        } else {
+            screen.all_rows().collect()
+        };
+        let history = all.len().saturating_sub(rows);
+        let empty = all[..history]
+            .iter()
+            .take_while(|row| row.cells().iter().all(blank))
+            .count();
+        let above = history - empty;
+        let below = below.min(above);
+        let start = history - below;
+        let cursor = terminal.cursor();
+        let is_seen = cursor.visible && cursor.row + below < rows;
+        Picture {
+            size: self.size,
+            rows: all[start..].iter().take(rows).map(|row| runs(row)).collect(),
+            cursor: is_seen.then(|| Cursor {
+                row: cursor.row + below,
+                col: cursor.col.min(usize::from(self.size.cols) - 1),
+                shape: self.filter.modes.cursor(),
+            }),
+            above: above - below,
+            below,
+            mouse: self.filter.modes.mouse(),
+            reverse: self.filter.modes.is_set(5),
         }
     }
 
@@ -440,6 +599,90 @@ mod tests {
         assert!(!text(&shown_again(&mut screen, false)).contains(&"line 1000".to_owned()));
     }
 
+    /// The lines of a picture, with `|` between runs, and the numbers of what does not look as usual.
+    fn drawn(picture: &Picture) -> Vec<String> {
+        let run = |run: &Run| {
+            let mut text = run.text.clone();
+            if (run.color, run.behind, run.style) != (None, None, 0) {
+                text += &format!("<{:x?} {:x?} {}>", run.color, run.behind, run.style);
+            }
+            text
+        };
+        let rows = picture.rows.iter();
+        rows.map(|row| row.iter().map(run).collect::<Vec<_>>().join("|"))
+            .collect()
+    }
+
+    #[test]
+    fn a_picture_has_only_text_and_numbers() {
+        let screen =
+            after("a b\x1b[1;31mred\x1b[0;4;48;2;1;2;3mx\x1b[0m \u{e9}日\u{202e}<b>\r\n\n  z\x1b[5 q".as_bytes());
+        let picture = screen.picture(0);
+        let want = [
+            "a b|red<Some(1) None 1>|x<None Some(1010203) 8>| |\u{e9}|日|<b>",
+            "",
+            "  z",
+            "",
+            "",
+            "",
+        ];
+        assert_eq!(drawn(&picture), want);
+        let widths: Vec<_> = picture.rows[0].iter().map(|run| run.width).collect();
+        assert_eq!(widths, [3, 3, 1, 1, 1, 2, 3]);
+        let cursor = |row, col, shape| Some(Cursor { row, col, shape });
+        assert_eq!(picture.cursor, cursor(2, 3, 5));
+        assert_eq!((picture.above, picture.below, picture.mouse), (0, 0, None));
+
+        // Behind the last column there is no cell.
+        assert_eq!(after(b"12345678901234567890").picture(0).cursor, cursor(0, 19, 0));
+        let screen = after(b"\x1b[?25l\x1b[?5h\x1b[?1003h\x1b[?1000h");
+        let picture = screen.picture(0);
+        assert_eq!(
+            (picture.cursor, picture.mouse, picture.reverse),
+            (None, Some(1000), true)
+        );
+    }
+
+    #[test]
+    fn a_picture_can_be_of_what_was_before() {
+        let lines: String = (1..=10).map(|n| format!("\r\n{n}")).collect();
+        let mut screen = after(lines.as_bytes());
+        let first = |screen: &Screen, below| {
+            let picture = screen.picture(below);
+            (drawn(&picture)[0].clone(), picture.above, picture.below)
+        };
+        // The first line is empty, and so nothing to look at.
+        let mut other = Screen::new(SIZE);
+        assert!(other.push(&screen.redraw(true), &mut Vec::new()));
+        for screen in [&screen, &other] {
+            assert_eq!(first(screen, 0), ("5".to_owned(), 4, 0));
+            assert_eq!(first(screen, 3), ("2".to_owned(), 1, 3));
+            assert_eq!(first(screen, 99), ("1".to_owned(), 0, 4));
+        }
+        assert_eq!(screen.picture(3).cursor, None);
+        assert!(screen.push(b"\x1b[?1049h\x1b[H-", &mut Vec::new()));
+        assert_eq!(first(&screen, 3), ("-".to_owned(), 0, 0));
+    }
+
+    #[test]
+    fn programs_get_an_answer_from_the_terminal() {
+        let answers = |input: &str| after(input.as_bytes()).answers().escape_ascii().to_string();
+        for (input, want) in [
+            ("text\x1b[?1u", ""),
+            ("\x1b[c", r"\x1b[?62;22c"),
+            ("\x1b[?u\x1b[0c", r"\x1b[?0u\x1b[?62;22c"),
+            ("\x1b[>5u\x1b[?u", r"\x1b[?5u"),
+            ("\x1b[5n\r\nab\x1b[6n", r"\x1b[0n\x1b[2;3R"),
+            ("12345678901234567890\x1b[6n", r"\x1b[1;20R"),
+        ] {
+            assert_eq!(answers(input), want, "{input:?}");
+        }
+        // However often it asks, and only once.
+        let mut screen = after("\x1b[c".repeat(1000).as_bytes());
+        assert_eq!(screen.answers().len(), 9);
+        assert!(screen.answers().is_empty());
+    }
+
     #[test]
     fn characters_on_top_of_others_take_no_column() {
         let screen = after("e\u{301}x \u{26a0}\u{fe0f}y".as_bytes());
@@ -527,6 +770,8 @@ mod tests {
                 cols: next(30) as u16,
             });
             let _ = shown_again(&mut screen, true);
+            let picture = screen.picture(3);
+            assert_eq!(picture.rows.len(), usize::from(screen.size().rows), "{input:?}");
         }
     }
 }

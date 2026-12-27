@@ -11,13 +11,16 @@ use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Duration;
 
+use moatvm_proto::frame::{self, Kind};
 use moatvm_proto::host::{Dial, Guest};
-use moatvm_proto::{Exec, Exit, frame};
+use moatvm_proto::{Exec, Exit, WinSize};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::agent::SHELL;
 use crate::keys::Key;
+use crate::remote::Remote;
+use crate::screen::clamp;
 use crate::signals::Signals;
 use crate::user::{self, User};
 use crate::view::{self, Viewed};
@@ -224,6 +227,31 @@ impl Running {
     /// Ends the agent, and shows how its work comes back.
     pub fn stop(&self) -> Result<Viewed> {
         self.view(Op::Stop, Key::default())
+    }
+
+    /// Shows the agent on something that is not a terminal of this process. If it is shown somewhere else already, it
+    /// leaves that with `take`, and without it this is `None`.
+    pub fn show(&self, size: WinSize, take: bool) -> Result<Option<Remote>> {
+        if !take && self.info()?.state == State::Attached {
+            return Ok(None);
+        }
+        let size = clamp(size);
+        let stream = self.open(Op::Attach { size })?;
+        let first = frame::read(&stream)
+            .and_then(|frame| frame.ok_or(moatvm_proto::Error::Closed))
+            .map_err(|e| self.error(e))?;
+        if first.kind == Kind::Request
+            && let Event::Error { message } = frame::decode(&first).map_err(|e| self.error(e))?
+        {
+            return Err(self.error(message));
+        }
+        stream.set_read_timeout(None).map_err(|e| self.error(e))?;
+        Remote::start(stream, size, first).map(Some).map_err(|e| self.error(e))
+    }
+
+    /// Ends the agent as [`Running::stop`] does, and does not wait for what comes after that.
+    pub fn stop_soon(&self) -> Result<()> {
+        self.open(Op::Stop).map(drop)
     }
 
     fn view(&self, op: Op, key: Key) -> Result<Viewed> {
