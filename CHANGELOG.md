@@ -3,7 +3,7 @@
 What changes for somebody who uses Moat. The version is that of all crates and programs in this repository; before 1.0 a
 new minor version may break things, and says so here.
 
-## Unreleased
+## 0.4.0 (2026-12-28)
 
 - `moat run` shows what it does while a session starts, with the time each step takes. Its questions are small menus: a
   key or the arrows select, Enter confirms, and what is pasted is no answer. The menu behind Ctrl-Q looks
