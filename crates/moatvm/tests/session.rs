@@ -1180,7 +1180,8 @@ mod service {
         let start = Instant::now();
         let killed = when_it_runs(session.log(), &["kill", "--signal=KILL", "moat-vmd@*.service"]);
         session.run().expect_err("the VM is gone");
-        session.finish().expect_err("and the work with it");
+        let outcome = session.finish().expect("finish");
+        outcome.result.expect_err("and the work with it");
         killed.join().expect("systemctl");
         assert!(start.elapsed() < MINUTE, "{:?}", start.elapsed());
 
