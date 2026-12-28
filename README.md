@@ -37,6 +37,12 @@ The details are in [docs/concept.md](docs/concept.md), the attacks this is built
 
 ## Installing
 
+On a Mac with Apple silicon and macOS 26 or newer, with [Homebrew](https://brew.sh):
+
+```bash
+brew install moatvm/tap/moat
+```
+
 [Releases](https://github.com/moatvm/moat/releases) are for Linux on x86_64 and macOS on Apple silicon. How to check,
 install and remove one is in [docs/release.md](docs/release.md#installing-a-release).
 
