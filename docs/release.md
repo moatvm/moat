@@ -37,12 +37,19 @@ The formula is in a repository of its own, [moatvm/homebrew-tap](https://github.
 nothing and installs the bundle of the release. `brew upgrade` brings the next version; end your sessions first, because
 the versions of `moat` and of a running session have to match. `brew uninstall moat` removes it.
 
-**Homebrew checks only the SHA-256 in the formula**, not the signature. The maintainer's script checks the signature when
-it changes the formula, so you trust that repository. Whoever does not want that installs by hand, as follows.
+**The sessions in a browser** ([web.md](web.md)) are optional and a formula of their own. `moat` finds the program
+`moat-web` in the `PATH`. Both have to be of the same version, so upgrade them together:
 
-It is a formula and not a cask, because macOS would refuse the program of a cask: it has no Developer ID. On Linux the
-formula does not work. Homebrew's directory belongs to a user there, and `moat-vmd` runs nothing that somebody other than
-root can change.
+```bash
+brew install moatvm/tap/moat-web
+```
+
+**Homebrew checks only the SHA-256 in a formula**, not the signature. The maintainer's script checks the signature when
+it changes the formulas, so you trust that repository. Whoever does not want that installs by hand, as follows.
+
+They are formulas and not casks, because macOS would refuse the program of a cask: it has no Developer ID. On Linux they
+do not work. Homebrew's directory belongs to a user there, and `moat-vmd` runs nothing that somebody other than root can
+change.
 
 ### By hand
 
@@ -163,7 +170,7 @@ What cannot be taken back is in **bold**. The rest can be repeated.
 
    Look at the draft, then **publish it**.
 7. **Homebrew**, in a clone of [moatvm/homebrew-tap](https://github.com/moatvm/homebrew-tap). The script checks the
-   signature and puts the version and the SHA-256 into the formula:
+   signature and puts the version and the SHA-256 into both formulas:
 
    ```bash
    ./update.sh 0.4.0       # then commit and push
