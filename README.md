@@ -1,3 +1,5 @@
+<img src="docs/logo.svg" alt="The logo of Moat: a star fort" width="96" height="96">
+
 # Moat
 
 Moat runs coding agents (Claude Code, Codex or your own) in a microVM with egress and ingress you control.
