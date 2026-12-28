@@ -18,6 +18,12 @@ new minor version may break things, and says so here.
 - `--agent-version` and `[agents]` in `moat.toml` say which version of Claude Code or Codex is installed when the image
   has none ([docs/setup.md](docs/setup.md#the-version)). An older `moat` refuses a `moat.toml` with `[agents]`.
 - Without one, Claude Code is now `latest`, as Codex is, and no longer `stable`. `claude = "stable"` brings that back.
+- **Files that are not in Git come back, too.** `moat run --out dist/ -- make dist` brings back what was built, also a
+  report after a failure. `[output]` in `moat.toml` names such paths for a project, `moat get` takes them from a session
+  that runs, and `moat outputs` shows and removes them ([docs/output.md](docs/output.md)). The files are never executable,
+  and links and repositories are left out. An older `moat` refuses a `moat.toml` with `[output]`.
+- `moat run --rev moat/<session>` starts from another commit than `HEAD`, for a clean build of a branch that you have
+  reviewed.
 
 ## 0.3.0 (2026-12-27)
 

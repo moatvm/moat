@@ -32,6 +32,10 @@ pub enum Error {
     User(String),
     /// A version of an agent that is neither a whole version nor a tag.
     Version(String),
+    /// A path in `[output]` that is not one in the workspace.
+    Output(String),
+    /// Too many of them.
+    Outputs,
 }
 
 impl fmt::Display for Error {
@@ -78,6 +82,11 @@ impl fmt::Display for Error {
                 f,
                 "agents: {version:?} is neither a whole version such as 1.2.3 nor a tag such as latest"
             ),
+            Self::Output(path) => write!(
+                f,
+                "output: {path:?} is not the path of a file or a directory in the repository, such as dist"
+            ),
+            Self::Outputs => write!(f, "output: more than {MAX_OUTPUTS} paths"),
         }
     }
 }
@@ -124,6 +133,15 @@ struct File {
     setup: Option<SetupTable>,
     #[serde(default)]
     agents: AgentsTable,
+    #[serde(default)]
+    output: OutputTable,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OutputTable {
+    #[serde(default)]
+    paths: Vec<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -240,8 +258,7 @@ impl Setup {
         };
         // The script runs in the VM, where it does no harm. This is for whoever has mistyped it.
         let path = script.strip_prefix("./").unwrap_or(&script);
-        let is_name = |part: &str| !matches!(part, "" | "." | "..") && !part.contains(char::is_control);
-        if path.len() > MAX_SCRIPT || !path.split('/').all(is_name) {
+        if !is_relative(path) {
             return Err(Error::Script(script));
         }
         if let Some(user) = user.as_ref().filter(|user| !is_user(user)) {
@@ -252,6 +269,46 @@ impl Setup {
             user,
         }))
     }
+}
+
+/// The `[output]` table: what of the workspace comes back besides the commits (`docs/output.md`).
+///
+/// It is not part of the [`Policy`], because it opens nothing: where the files go and how much there may be is up to the
+/// user.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Outputs {
+    /// As [`output_path`] returns them.
+    pub paths: Vec<String>,
+}
+
+/// The most paths that a session brings back.
+pub const MAX_OUTPUTS: usize = 64;
+
+impl Outputs {
+    /// Reads the `[output]` table of a `moat.toml`.
+    pub fn from_toml(text: &str) -> Result<Self, Error> {
+        let OutputTable { paths } = toml::from_str::<File>(text).map_err(Error::Syntax)?.output;
+        if paths.len() > MAX_OUTPUTS {
+            return Err(Error::Outputs);
+        }
+        let path = |path: String| output_path(&path).ok_or(Error::Output(path));
+        let paths = paths.into_iter().map(path).collect::<Result<_, _>>()?;
+        Ok(Self { paths })
+    }
+}
+
+/// The path of a file or a directory in the workspace, without `./` in front and `/` at the end. `None` if it leads
+/// somewhere else, or to all of the workspace.
+pub fn output_path(text: &str) -> Option<String> {
+    let path = text.strip_prefix("./").unwrap_or(text);
+    let path = path.strip_suffix('/').unwrap_or(path);
+    is_relative(path).then(|| path.to_owned())
+}
+
+/// Whether this is the path of something below a directory, in its shortest form.
+fn is_relative(path: &str) -> bool {
+    let is_name = |part: &str| !matches!(part, "" | "." | "..") && !part.contains(char::is_control);
+    path.len() <= MAX_PATH && path.split('/').all(is_name)
 }
 
 /// The `[agents]` table: which versions Moat installs if the image does not have the agent (`docs/setup.md`).
@@ -307,8 +364,8 @@ pub fn is_agent_version(version: &str) -> bool {
         && pre.is_none_or(|pre| pre.split('.').all(is_word) && !is_archive(pre))
 }
 
-/// The longest path of a script.
-const MAX_SCRIPT: usize = 1024;
+/// The longest path of a script or an output.
+const MAX_PATH: usize = 1024;
 
 /// Whether this can be a user of the VM: a name or a number, or two of them for the user and the group.
 pub fn is_user(user: &str) -> bool {
@@ -389,6 +446,48 @@ mod tests {
                 upload: None,
             }]
         );
+    }
+
+    #[test]
+    fn outputs_are_paths_in_the_workspace() {
+        let read = |paths: &str| Outputs::from_toml(&format!("[output]\npaths = [{paths}]"));
+        let paths = read(r#""dist/", "./target/release/moat", "a b", "-x", ".../y""#)
+            .expect("paths")
+            .paths;
+        assert_eq!(paths, ["dist", "target/release/moat", "a b", "-x", ".../y"]);
+        for text in ["", "[output]", "[network]"] {
+            assert_eq!(Outputs::from_toml(text).expect(text), Outputs::default());
+        }
+        for path in [
+            "",
+            ".",
+            "./",
+            "/",
+            "/etc",
+            "..",
+            "a/../b",
+            "a//b",
+            "a/.",
+            "~/../x",
+            "dist//",
+            "a\\nb",
+            "\\u001b[2J",
+        ] {
+            let err = read(&format!("\"{path}\"")).expect_err(path).to_string();
+            assert!(
+                err.starts_with("output: ") && !err.contains('\u{1b}'),
+                "{path:?}: {err}"
+            );
+        }
+        let many = "\"a\",".repeat(MAX_OUTPUTS + 1);
+        assert!(matches!(read(&many), Err(Error::Outputs)));
+        assert!(
+            Outputs::from_toml("[output]\ndir = \"/\"").is_err(),
+            "the target is the user's"
+        );
+        // It opens nothing, so nobody has to agree to it.
+        let policy = Policy::from_toml("[output]\npaths = [\"dist\"]", Mode::Deny).expect("policy");
+        assert!(!policy.opens());
     }
 
     #[test]
@@ -492,7 +591,7 @@ mod tests {
             let policy = Policy::from_toml(text, Mode::Deny).expect(text);
             assert_eq!(policy.opens(), text.contains("npm"));
         }
-        let long = "x".repeat(MAX_SCRIPT + 1);
+        let long = "x".repeat(MAX_PATH + 1);
         for script in [
             "",
             "/etc/profile",

@@ -72,6 +72,10 @@ works is in [docs/run.md](docs/run.md).
 Ctrl-Q and then `d` leaves Claude Code running, as does closing the window; `moat attach` shows it again
 ([docs/attach.md](docs/attach.md)). `moat log --denied` shows what it was not allowed to do ([docs/log.md](docs/log.md)).
 
+Files that are not in Git, such as a program that was built or a test report, come back if you name them:
+`moat run --out dist/ -- make dist`. `--rev` builds a branch that you have reviewed, without the agent
+([docs/output.md](docs/output.md)).
+
 `moat run codex` does the same with Codex, `moat run shell` starts a shell, and `moat run --image ./my-image -- program`
 runs whatever you like. How to give it credentials that it never sees, and how to make an image, is in
 [docs/agents.md](docs/agents.md).

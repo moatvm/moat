@@ -15,6 +15,7 @@ pub mod logs;
 mod menu;
 mod modes;
 mod outbox;
+pub mod output;
 #[cfg(test)]
 #[cfg(target_os = "linux")]
 mod pty;

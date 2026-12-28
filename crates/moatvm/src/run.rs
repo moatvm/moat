@@ -2,12 +2,13 @@
 
 use std::fs::File;
 use std::io::{self, IsTerminal, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use moatvm_policy::{AgentVersions, HostName, HostPattern, Mode, Policy, Preset, Setup};
+use moatvm_policy::{AgentVersions, HostName, HostPattern, Mode, Outputs, Policy, Preset, Setup};
 use moatvm_session::agent::{self, Access, Agent, Provider};
+use moatvm_session::output::Wanted;
 use moatvm_session::setup::{Origin, Script, Version};
 use moatvm_session::sign_ins::SignIn;
 use moatvm_session::tell::{self, Look, Style};
@@ -20,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::ask::can_ask;
 use crate::cli::{EXIT_MOAT, EXIT_OK};
 use crate::sessions::key;
-use crate::{sign_ins, trust};
+use crate::{outputs, sign_ins, trust};
 
 /// What `moat run` runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +72,13 @@ pub struct RunArgs {
     pub setup_user: Option<String>,
     /// Which version of the agent to install, instead of the one in `moat.toml`.
     pub agent_version: Option<String>,
+    /// What comes back besides the commits, on top of what `moat.toml` names.
+    pub out: Vec<String>,
+    /// Where that goes, and how much it may be.
+    pub out_dir: Option<String>,
+    pub out_max: Option<u64>,
+    /// The commit to start from, if not `HEAD`.
+    pub rev: Option<String>,
     /// What the user calls the session.
     pub name: Option<Label>,
     /// Only start it, and return when it runs.
@@ -119,7 +127,7 @@ impl Values {
 }
 
 /// Runs a session and returns the exit code of the program. If it is only started, its name goes to `out`.
-pub fn run(args: RunArgs, out: &mut dyn Write) -> Result<u8, Error> {
+pub fn run(mut args: RunArgs, out: &mut dyn Write) -> Result<u8, Error> {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return Err(Error::Invalid("microVMs run only on Linux and macOS".to_owned()));
     }
@@ -128,7 +136,11 @@ pub fn run(args: RunArgs, out: &mut dyn Write) -> Result<u8, Error> {
     hide_credentials()?;
     let values = Values::from_env(&args)?;
     // Before there is a session, so that nothing of the file counts before the user has seen it.
-    let (repository, state) = (repository(user.clone())?, user.state()?);
+    let (repository, state) = (repository(user.clone(), args.rev.as_deref())?, user.state()?);
+    if args.rev.is_some() {
+        // What the name stands for can change, and the user has looked at this one.
+        args.rev = Some(repository.base().to_owned());
+    }
     if can_ask() {
         greet(&args, &repository);
     }
@@ -232,9 +244,9 @@ fn finish(server: &Server, result: Result<u8, Error>) -> u8 {
 }
 
 /// The repository that this directory is in.
-fn repository(user: User) -> Result<Repository, Error> {
+fn repository(user: User, rev: Option<&str>) -> Result<Repository, Error> {
     let dir = std::env::current_dir().map_err(|e| Error::Invalid(format!("the current directory: {e}")))?;
-    Repository::open(&dir, user)
+    Repository::open_at(&dir, user, rev)
 }
 
 /// Runs the session. `moat.toml` is not read again.
@@ -248,7 +260,8 @@ fn session(request: Request, server: &Arc<Server>) -> Result<u8, Error> {
     let say = |text: &str| server.say(text);
     let user = User::current()?;
     let machine = machine(&user)?;
-    let repository = repository(user)?;
+    let repository = repository(user, args.rev.as_deref())?;
+    let outputs = wanted(&args, file.as_deref())?;
 
     let presets = presets(&args.presets)?;
     let hosts = allowed(&args.allowed)?;
@@ -312,7 +325,12 @@ fn session(request: Request, server: &Arc<Server>) -> Result<u8, Error> {
         scripts.push(Script { origin, user });
     }
 
-    if repository.dirty {
+    if args.rev.is_some() {
+        say(&format!(
+            "this session starts from the commit {}. moat.toml is that of your checkout",
+            repository.base()
+        ));
+    } else if repository.dirty {
         say("there are uncommitted changes, and the agent does not get them: it starts from the last commit");
     }
     for provider in Provider::with_a_subscription(&policy) {
@@ -328,6 +346,7 @@ fn session(request: Request, server: &Arc<Server>) -> Result<u8, Error> {
         repository,
         scripts,
         sign_in,
+        outputs,
     };
     // Between the steps there is only something to see for a person.
     let watched = interactive || io::stderr().is_terminal();
@@ -346,17 +365,53 @@ fn session(request: Request, server: &Arc<Server>) -> Result<u8, Error> {
     let ended = session.run();
     // Also when the connection to the agent broke: what it has done so far may still be there.
     let outcome = session.finish()?;
-    match outcome.result {
-        Some(result) => {
-            say(&describe(&result));
-        }
-        None => say("the agent has not changed anything"),
+    match &outcome.result {
+        Ok(Some(result)) => say(&describe(result)),
+        Ok(None) => say("the agent has not changed anything"),
+        // Said last, so that it is not missed. What did come back is there all the same.
+        Err(_) => {}
     }
     for what in &outcome.left_behind {
         say(what);
     }
+    let complete = match outcome.outputs {
+        None => true,
+        Some(Ok(unpacked)) => {
+            for line in outputs::describe(&unpacked) {
+                say(&line);
+            }
+            outputs::is_complete(&unpacked, &args.out)
+        }
+        Some(Err(e)) => {
+            say(&e.to_string());
+            args.out.is_empty()
+        }
+    };
+    outcome.result?;
+    outcome.ended?;
     let exit = ended?;
-    Ok(if exit.code == 0 { EXIT_OK } else { exit.code })
+    Ok(match exit.code {
+        0 if complete => EXIT_OK,
+        0 => EXIT_MOAT,
+        code => code,
+    })
+}
+
+/// The files that shall come back: those of the user, and those that the project names in `file`, the text of `moat.toml`.
+fn wanted(args: &RunArgs, file: Option<&str>) -> Result<Option<Wanted>, Error> {
+    let project = Outputs::from_toml(file.unwrap_or_default());
+    let project = project.map_err(|e| Error::Invalid(format!("moat.toml: {e}")))?;
+    let paths: Vec<_> = args.out.iter().cloned().chain(project.paths).collect();
+    if paths.is_empty() {
+        if args.out_dir.is_some() || args.out_max.is_some() {
+            return Err(Error::Invalid(
+                "--out-dir and --out-max are for files that come back, but neither --out nor moat.toml names any"
+                    .to_owned(),
+            ));
+        }
+        return Ok(None);
+    }
+    Wanted::new(paths, args.out_dir.as_ref().map(PathBuf::from), args.out_max).map(Some)
 }
 
 /// Which version of the agent somebody wants: the user, or else the project in `file`, the text of `moat.toml`.
@@ -392,15 +447,18 @@ fn read_script(path: &Path) -> io::Result<Origin> {
 /// The commits of a session in words.
 pub fn describe(result: &Imported) -> String {
     let Imported {
+        base,
         branch,
         commits,
         unchanged,
         ..
     } = result;
+    // Not HEAD: the session can have started from another commit.
+    let base = base.get(..12).unwrap_or(base);
     let what = if *commits == 1 { "commit" } else { "commits" };
     let nothing_new = if *unchanged { ", as before" } else { "" };
     format!(
-        "{commits} {what} on the branch {branch}{nothing_new}. Review them before you use them: git log -p HEAD..{branch}"
+        "{commits} {what} on the branch {branch}{nothing_new}. Review them before you use them: git log -p {base}..{branch}"
     )
 }
 
@@ -493,6 +551,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn files_that_come_back_are_named_by_the_user_and_the_project() {
+        let args = |out: &[&str]| RunArgs {
+            out: out.iter().map(|&path| path.to_owned()).collect(),
+            ..RunArgs::default()
+        };
+        let file = Some("[output]\npaths = [\"dist\", \"coverage/\"]");
+        for (out, file, want) in [
+            (&[][..], None, None),
+            (&[], Some(""), None),
+            (&["a"], None, Some(vec!["a"])),
+            (&["coverage", "a"], file, Some(vec!["coverage", "a", "dist"])),
+        ] {
+            let wanted = wanted(&args(out), file).expect("paths");
+            let paths = wanted.map(|wanted| wanted.paths().to_vec());
+            assert_eq!(paths, want.map(|want| want.into_iter().map(str::to_owned).collect()));
+        }
+        let limited = RunArgs {
+            out_max: Some(1),
+            ..RunArgs::default()
+        };
+        assert!(wanted(&limited, None).is_err());
+        assert!(wanted(&limited, file).is_ok());
+        assert!(wanted(&args(&[]), Some("[output]\npaths = [\"../x\"]")).is_err());
     }
 
     #[test]

@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
 use crate::label::{Label, Names};
-use crate::{Error, Result, workspace};
+use crate::{Error, Result, output, workspace};
 
 /// What a session has on disk while it runs, and its log, which stays.
 ///
@@ -23,6 +23,7 @@ use crate::{Error, Result, workspace};
 /// | `run/<name>` | the socket of a running session |
 /// | `sessions/<name>.jsonl` | its log |
 /// | `sessions/<name>.txt` | what it said to the user |
+/// | `outputs/<name>/` | files that it has brought, which stay ([`crate::output`]) |
 /// | `policies/` | which policies the user has agreed to ([`crate::agreed`]) |
 /// | `sign-ins/` | for which repositories a sign-in is kept, and on macOS the disks with them ([`crate::sign_ins`]) |
 pub(crate) struct SessionDir {
@@ -41,6 +42,8 @@ pub(crate) struct SessionDir {
 const POLICIES: &str = "policies";
 /// Where it is written down which sign-ins are kept, below the state directory.
 const SIGN_INS: &str = "sign-ins";
+/// Where the files are that sessions have brought, below the state directory.
+const OUTPUTS: &str = "outputs";
 /// The file with what the user calls a session, in its directory.
 const LABEL: &str = "label";
 /// More than so many of the largest files need.
@@ -55,6 +58,7 @@ pub(crate) fn prepare(state: &Path) -> Result<()> {
         logs(state),
         state.join(POLICIES),
         state.join(SIGN_INS),
+        outputs_in(state),
     ];
     let failed = |dir: &Path, e| Error::io(&format!("create {}", dir.display()), e);
     let make = |dir: &Path| DirBuilder::new().recursive(true).mode(0o700).create(dir);
@@ -95,6 +99,16 @@ pub(crate) fn policies(state: &Path) -> Result<PathBuf> {
 /// Where it is written down which sign-ins are kept, if there are any yet. It fails if others could have put some there.
 pub(crate) fn sign_ins(state: &Path) -> Result<PathBuf> {
     private(state, SIGN_INS)
+}
+
+/// Where the files are that sessions have brought. It fails if others could have put some there.
+pub(crate) fn outputs(state: &Path) -> Result<PathBuf> {
+    private(state, OUTPUTS)
+}
+
+/// The same without a look at it.
+pub(crate) fn outputs_in(state: &Path) -> PathBuf {
+    state.join(OUTPUTS)
 }
 
 fn private(state: &Path, name: &str) -> Result<PathBuf> {
@@ -235,6 +249,8 @@ impl SessionDir {
         // One at a time: a directory without a lock is one that was left behind.
         let _all = lock_all(state).map_err(failed)?;
         sweep(&work, &sockets(state)).map_err(failed)?;
+        let outputs = outputs_in(state);
+        output::sweep(&outputs, |name| is_dead(&work.join(name))).map_err(failed)?;
         // Those that are left live, and nobody else starts one now.
         if let Some(label) = &label
             && let Some(other) = who_has(&work, label).map_err(failed)?
@@ -248,7 +264,11 @@ impl SessionDir {
             let name = random_name().map_err(failed)?;
             let log = sessions.join(format!("{name}.jsonl"));
             let is_there = |extension| fs::symlink_metadata(log.with_extension(extension)).is_ok();
-            if is_there("txt") || is_there("bundle") || taken(&name)? {
+            if is_there("txt")
+                || is_there("bundle")
+                || output::is_taken(&outputs, &name).map_err(failed)?
+                || taken(&name)?
+            {
                 continue;
             }
             let file = match OpenOptions::new().append(true).create_new(true).mode(0o600).open(&log) {
@@ -340,7 +360,7 @@ fn sweep(work: &Path, sockets: &Path) -> io::Result<()> {
 }
 
 /// Six hexadecimal digits. Whether they are taken already shows when the log is made.
-fn random_name() -> io::Result<String> {
+pub(crate) fn random_name() -> io::Result<String> {
     random::<3>().map(|bytes| hex(&bytes))
 }
 

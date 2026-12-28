@@ -173,6 +173,27 @@ fn describe(time: &Time, entry: &Entry) -> String {
             };
             columns("setup", &printable(step), &how)
         }
+        Entry::Output {
+            paths,
+            missing,
+            files,
+            bytes,
+            left_out,
+            failed,
+            ..
+        } => {
+            let mut about = format!("{files} files, {}", size(*bytes));
+            if !paths.is_empty() {
+                let _ = write!(about, " of {}", printable(&paths.join(", ")));
+            }
+            if *left_out > 0 {
+                let _ = write!(about, ", {left_out} left out");
+            }
+            if !missing.is_empty() {
+                let _ = write!(about, ", nothing of {}", printable(&missing.join(", ")));
+            }
+            columns("output", &about, if *failed { "failed" } else { "" })
+        }
         Entry::End {
             exit, branch, failed, ..
         } => {
@@ -339,7 +360,7 @@ mod tests {
         cut_off: false,
     };
 
-    const LINES: [&str; 24] = [
+    const LINES: [&str; 25] = [
         r#""event":"session","name":"4be1c0","image":"sha256:3f0c1d9a77b2ff","base":"0e5cbc8aaaaa","mode":"deny","presets":["anthropic","npm"],"rules":1,"agent":"claude","repository":"/home/jane/app""#,
         r#""event":"dns","name":"registry.npmjs.org","type":"A","answer":"proxy""#,
         r#""event":"request","id":1,"method":"GET","scheme":"https","host":"registry.npmjs.org","path":"/left pad","decision":"allow","reason":"npm""#,
@@ -363,6 +384,7 @@ mod tests {
         r#""event":"firewall","denied":3,"spoofed":1"#,
         r#""event":"response","id":5,"status":null,"sent":2000,"received":0,"error":"a.example resolves to 10.0.0.1","denied":true"#,
         r#""event":"setup","step":"scripts/setup.sh","exit":3"#,
+        r#""event":"output","paths":["dist","a b"],"missing":["c"],"directory":"/o","files":3,"bytes":2150,"left_out":1,"failed":true"#,
         r#""event":"end","exit":0,"branch":"moat/4be1c0","commit":"00""#,
     ];
 
@@ -392,7 +414,8 @@ session 4be1c0, 2026-12-26 20:00:03 UTC, claude in /home/jane/app, from commit 0
 20:20:03  packet  in the whole session 3 denied, 1 with a forged source address
 20:21:03  deny    #5 no response, 2.0 KiB sent, 0 B received, a.example resolves to 10.0.0.1
 20:22:03  setup   scripts/setup.sh                                    exit code 3
-ended 20:23:03 with exit code 0, branch moat/4be1c0
+20:23:03  output  3 files, 2.1 KiB of dist, a b, 1 left out, nothing of c  failed
+ended 20:24:03 with exit code 0, branch moat/4be1c0
 ";
         assert_eq!(shown(false, &LINES, &OVER), want);
         let named = LINES[0].replace(r#""image""#, r#""label":"fix-login","image""#);
@@ -407,6 +430,7 @@ ended 20:23:03 with exit code 0, branch moat/4be1c0
                 " ask ",
                 " answer ",
                 " setup ",
+                " output ",
             ];
             !allowed.iter().any(|part| line.contains(part))
         };
@@ -490,7 +514,7 @@ broken
             let text = shown(false, &[&changed], &RUNS);
             assert!(!text.contains("cannot be read"), "{changed}: {text}");
             // Without a first line that has the date, there is one for it. The last one is about the session.
-            let lines = if line == LINES[0] || line == LINES[23] { 2 } else { 3 };
+            let lines = if line == LINES[0] || line == LINES[24] { 2 } else { 3 };
             assert!(text.lines().count() <= lines, "{text}");
             let bad = |c: char| c != '\n' && (c.is_control() || ('\u{2028}'..='\u{2069}').contains(&c));
             assert!(!text.contains(bad), "{text:?}");

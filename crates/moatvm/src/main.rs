@@ -7,6 +7,7 @@ mod ask;
 mod cli;
 mod images;
 mod log;
+mod outputs;
 mod run;
 mod sessions;
 mod sign_ins;

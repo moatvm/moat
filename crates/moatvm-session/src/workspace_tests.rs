@@ -10,6 +10,7 @@ use moatvm_init::serve::Server;
 use rustix::process::{getegid, geteuid};
 
 use super::*;
+use crate::output::{self, Target, Unpacked, Wanted};
 
 /// Where the guest's server listens, in the process that [`GUEST`] starts.
 const SOCKET: &str = "MOAT_TEST_GUEST_SOCKET";
@@ -137,7 +138,7 @@ impl Setup {
 
     fn collected(&self) -> Result<Collected> {
         let mut file = File::create(self.bundle()).expect("create");
-        self.repository.collect(&guest(), &self.agent, &mut file)
+        self.repository.collect(&guest(), &self.agent, &[], &mut file)
     }
 
     /// Collects, and nothing stays behind. Returns whether there is anything.
@@ -163,6 +164,214 @@ impl Drop for Setup {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+/// The files of `--out`, from `tar` in the guest to a directory of the user's.
+fn outputs(setup: &Setup, paths: &[&str], max: Option<u64>) -> Result<Unpacked> {
+    let paths = paths.iter().map(|&path| path.to_owned()).collect();
+    let wanted = Wanted::new(paths, Some(setup.dir.join("out")), max)?;
+    let archive = setup.dir.join("output.tar");
+    let _ = fs::remove_file(&archive);
+    let fetched = output::fetch(&guest(), &setup.agent, &setup.repository.guest_dir, &wanted, &archive)?;
+    let target = Target::for_now(&setup.dir, "4be1c0", &wanted)?;
+    output::unpack(&fetched, &wanted, target)
+}
+
+#[test]
+fn files_that_are_not_in_git_come_back_and_stay_out_of_the_branch() {
+    let setup = Setup::new("output");
+    setup.send();
+    setup.in_guest(
+        r#"mkdir -p dist/sub coverage/lib 'a b' tracked; echo '!dist' >.gitignore; echo built >dist/app; ln dist/app dist/sub/copy
+        ln -s /etc/passwd dist/link; echo report >coverage/index.html; echo x >'a b/[x]*'; echo x >dist2
+        git init -q coverage/lib; echo x >coverage/lib/x; echo secret >../secret; ln -s .. up
+        echo one >tracked/file; git add tracked; git commit -qm tracked; echo two >tracked/file; echo new >tracked/new"#,
+    );
+    let paths = ["dist", "coverage", "a b", "tracked", "up/secret", "none"];
+    let owned = paths.map(str::to_owned);
+    let mut file = File::create(setup.bundle()).expect("create");
+    let collected = setup.repository.collect(&guest(), &setup.agent, &owned, &mut file);
+    assert_eq!(collected.expect("collect").left_behind, [""; 0]);
+    setup.import().expect("import").expect("commits");
+    // A link out of the workspace is a file like any other for Git.
+    assert_eq!(
+        setup.user("git diff --name-only main moat/test; git show moat/test:tracked/file"),
+        ".gitignore\ndist2\ntracked/file\nup\ntwo"
+    );
+
+    let got = outputs(&setup, &paths, None).expect("outputs");
+    assert_eq!(got.paths, ["dist", "coverage", "a b", "tracked"]);
+    assert_eq!(
+        got.missing,
+        ["up/secret", "none"],
+        "what is behind a link is not in the workspace"
+    );
+    assert_eq!((got.incomplete, got.has_pages, got.left_out), (None, true, 2));
+    assert_eq!(
+        sh(
+            &setup.dir.join("out"),
+            "find . -type f | LC_ALL=C sort; cat dist/sub/copy"
+        ),
+        "./a b/[x]*\n./coverage/index.html\n./coverage/lib/x\n./dist/app\n./dist/sub/copy\n./tracked/file\n\
+         ./tracked/new\nbuilt"
+    );
+}
+
+/// The usual case: what is built is in `.gitignore`. Nothing is lost, so nobody is told that something is.
+#[test]
+fn ignored_outputs_are_no_loss() {
+    let setup = Setup::new("ignored");
+    setup.send();
+    setup.in_guest(
+        "printf 'dist/\\ncov/*\\n' >.gitignore; mkdir -p dist/sub cov; echo x >dist/x; echo x >dist/sub/x; echo x >cov/x
+        echo work >work",
+    );
+    let paths = ["dist", "dist/sub", "cov"].map(str::to_owned);
+    let mut file = File::create(setup.bundle()).expect("create");
+    let collected = setup.repository.collect(&guest(), &setup.agent, &paths, &mut file);
+    assert_eq!(collected.expect("collect").left_behind, [""; 0]);
+    setup.import().expect("import").expect("commits");
+    assert_eq!(setup.user("git diff --name-only main moat/test"), ".gitignore\nwork");
+}
+
+/// `tar` packs a link and not what is behind it. So a path below one is packed for itself, but no other one twice.
+#[test]
+fn a_path_in_another_one_comes_back_once() {
+    let setup = Setup::new("nested");
+    setup.send();
+    setup.in_guest(
+        "mkdir -p build/sub real/in; echo 1 >build/app; ln -s build dist; echo 2 >real/in/x; ln -s in real/link",
+    );
+    let paths = ["dist", "dist/app", "real/in/x", "real/in", "real", "real/link/x"];
+    let got = outputs(&setup, &paths, None).expect("outputs");
+    assert_eq!(got.missing, [""; 0], "{got:?}");
+    // The two links themselves.
+    assert_eq!((got.files, got.left_out), (3, 2), "{got:?}");
+    assert_eq!(
+        sh(&setup.dir.join("out"), "find . -type f | LC_ALL=C sort"),
+        "./dist/app\n./real/in/x\n./real/link/x"
+    );
+}
+
+/// Such a clone lacks the content of old files until somebody needs it, also with another object format.
+#[test]
+fn a_partial_clone_can_start_from_another_commit() {
+    for format in ["sha1", "sha256"] {
+        let mut setup = Setup::with(
+            &format!("partial-{format}"),
+            &format!("git init -q -b main --object-format={format}"),
+        );
+        setup.user("git config uploadpack.allowFilter true; git config uploadpack.allowAnySHA1InWant true");
+        sh(
+            &setup.dir,
+            "git clone -q --filter=blob:none \"file://$PWD/user\" partial",
+        );
+        let user = User::current().expect("user");
+        let mut repository = Repository::open_at(&setup.dir.join("partial"), user, Some("main")).expect("open");
+        repository.guest_dir.clone_from(&setup.repository.guest_dir);
+        repository.guest_transfer.clone_from(&setup.repository.guest_transfer);
+        setup.repository = repository;
+        setup.send();
+        assert_eq!(
+            setup.in_guest("git show HEAD~:file; cat file; git fsck 2>&1"),
+            "one\ntwo",
+            "{format}"
+        );
+    }
+}
+
+/// Git refuses to add anything if it does not like one of the paths. The work must come back all the same.
+#[test]
+fn paths_that_git_refuses_do_not_cost_the_work() {
+    let setup = Setup::new("refused-paths");
+    setup.send();
+    setup.in_guest(
+        "git init -q sub; cd sub; git -c user.name=a -c user.email=a@b commit -q --allow-empty -m sub; cd ..
+        git config -f .gitmodules submodule.sub.path sub; git config -f .gitmodules submodule.sub.url /nowhere
+        git add .gitmodules sub 2>/dev/null; git commit -qm sub
+        mkdir dist sub/dist real; echo x >dist/x; echo x >sub/dist/x; ln -s real link; echo x >real/x; echo work >work",
+    );
+    let paths = ["sub/dist", "link/x", "dist", "-x", ":(top)", "*"].map(str::to_owned);
+    let mut file = File::create(setup.bundle()).expect("create");
+    let collected = setup
+        .repository
+        .collect(&guest(), &setup.agent, &paths, &mut file)
+        .expect("collect");
+    let lost = |note: &String| note.contains("uncommitted");
+    assert!(!collected.left_behind.iter().any(lost), "{collected:?}");
+    setup.import().expect("import").expect("commits");
+    assert_eq!(
+        setup.user("git show moat/test:work; git ls-tree --name-only moat/test"),
+        "work\n.gitmodules\nfile\nlink\nreal\nsub\nwork"
+    );
+}
+
+#[test]
+fn a_guest_that_sends_too_much_or_has_no_tar_leaves_nothing() {
+    let mut setup = Setup::new("endless");
+    setup.send();
+    // The attacker's own, before the real one in PATH.
+    let tar = |script: &str| {
+        setup.in_guest(&format!(
+            "mkdir -p ../bin dist; printf '%s\\n' '#!/bin/sh' '{script}' >../bin/tar; chmod 755 ../bin/tar"
+        ));
+    };
+    let bin = setup.dir.join("bin").display().to_string();
+    tar("exec cat /dev/zero");
+    setup
+        .agent
+        .env
+        .insert("PATH".to_owned(), format!("{bin}:/usr/bin:/bin"));
+    let err = outputs(&setup, &["dist"], Some(1000)).expect_err("endless").to_string();
+    assert!(err.contains("more than 1 kB"), "{err}");
+    assert!(!setup.dir.join("out").exists() && !setup.dir.join("output.tar").exists());
+
+    setup.in_guest(r#"printf '%s\n' '#!/bin/sh' 'printf "\033[2Jtar: dist/x: no\nmore\n" >&2; exit 2' >../bin/tar"#);
+    let got = outputs(&setup, &["dist"], None).expect("nothing");
+    let why = got.incomplete.expect("a reason");
+    assert!(why.ends_with(r"exit code 2: \u{1b}[2Jtar: dist/x: no"), "{why}");
+    assert_eq!(got.missing, ["dist"]);
+
+    setup.in_guest("rm ../bin/tar; for tool in sh dirname; do ln -s \"$(command -v $tool)\" ../bin; done");
+    setup.agent.env.insert("PATH".to_owned(), bin);
+    let err = outputs(&setup, &["dist"], None).expect_err("no tar").to_string();
+    assert!(err.contains("there is no tar"), "{err}");
+}
+
+/// The clean build of a branch: exactly this commit, although the user has another one checked out.
+#[test]
+fn a_session_can_start_from_another_commit() {
+    let mut setup = Setup::new("rev");
+    let open = |rev: &str| {
+        let user = User::current().expect("user");
+        Repository::open_at(&setup.dir.join("user"), user, Some(rev))
+    };
+    for rev in ["none", "", "--all", "HEAD:file", "main\n"] {
+        let err = open(rev).expect_err(rev).to_string();
+        assert!(err.contains("no such commit"), "{err}");
+    }
+    let mut repository = open("private").expect("open");
+    repository.guest_dir.clone_from(&setup.repository.guest_dir);
+    repository.guest_transfer.clone_from(&setup.repository.guest_transfer);
+    setup.repository = repository;
+    let refs = "git for-each-ref; git status --porcelain; git rev-parse HEAD";
+    let before = setup.user(refs);
+    // It counts what the name stood for when it was looked up. No name leads to that commit any more.
+    let commit = setup.user("git rev-parse private");
+    setup.user("git branch -qf private main");
+    setup.send();
+    setup.user(&format!("git branch -qf private {commit}"));
+    assert_eq!(setup.user(refs), before);
+    assert_eq!(
+        setup.in_guest("git rev-parse HEAD; git branch --format='%(refname:short)'; ls"),
+        format!("{commit}\n{BRANCH}\nfile\nsecret")
+    );
+    assert!(!setup.collect().expect("nothing new"));
+
+    setup.in_guest("echo more >more");
+    assert!(setup.collect().expect("collect"));
+    let imported = setup.import().expect("import").expect("commits");
+    assert_eq!((imported.commits, imported.base), (1, commit));
 }
 
 /// The agent goes on meanwhile, so nothing in its workspace may change.

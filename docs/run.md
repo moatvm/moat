@@ -37,16 +37,19 @@ rights of the user ([vm-macos.md](vm-macos.md)). It refuses to run with `sudo`.
 7. **The result:** when the agent ends, however it ends, everything else in the VM is killed, and its work is packed
    and fetched. Then the VM is ended. Only after that does the host look at what it got.
 8. **The branch** `moat/<session>` appears in the user's repository, if there is something new. With
-   [`--name`](attach.md#names) it is `moat/<name>-<session>`.
+   [`--name`](attach.md#names) it is `moat/<name>-<session>`. Files that are not in Git come back
+   [in another way](output.md), if somebody has named them.
 
-`moat` exits with the code of the agent, or with 125 if Moat itself failed. What Moat says goes to standard error, so
+`moat` exits with the code of the agent, or with 125 if Moat itself failed or a file of
+[`--out`](output.md#what-moat-exits-with) is missing. What Moat says goes to standard error, so
 `moat run claude -- -p … | jq` works. With [`--detach`](attach.md#starting-without-looking) it returns when the agent
 starts, and only the session is on standard output.
 
 ## Workspace
 
 **In.** The agent gets a clone with everything `HEAD` can reach, as a Git bundle over vsock, on the new branch
-`moat/<session>` in `/work`. What does not go in: other branches, the stash, remotes and their URLs (which can hold
+`moat/<session>` in `/work`. `--rev` names [another commit](output.md#a-clean-build) than `HEAD`.
+What does not go in: other branches, the stash, remotes and their URLs (which can hold
 tokens), the configuration except for the user's name and email, submodules, and changes that are not committed. Moat
 says so if there are any. Shallow clones cannot be passed on.
 
@@ -206,6 +209,7 @@ The session process does not draw. It says what is a step, a remark or an error
 | The agent runs on a terminal | ends only the [view](attach.md#two-processes) | the same |
 | The agent runs without one | goes to the agent | the agent gets SIGTERM, after 10 s SIGKILL; its work is still fetched |
 | The result is fetched | first a warning, the second one gives the work up | the same |
+| Files [besides the commits](output.md) are fetched | gives up these files, but not the work | the same |
 
 At a terminal, Ctrl-C is a key like any other and goes to the agent. While the result is fetched there, it ends only the
 view, and the work still arrives. If a signal ends a session that is just starting, the files of its VM go with it. A guest
@@ -223,6 +227,7 @@ with SIGTERM.
 | `work/<session>/` | the result of a running session on its way and its [name](attach.md#names), gone with it |
 | `sessions/<session>.jsonl` | its [log](log.md), until [`moat log prune`](log.md#moat-log-prune) removes it. It takes at most 1 GiB; then nothing gets through any more |
 | `sessions/<session>.txt` | what Moat said during the session |
+| `outputs/<session>/` | files that came back [besides the commits](output.md), until `moat outputs prune` removes them |
 | `policies/` | which policies the user [has agreed to](policy.md#whose-policy-it-is), a file for each repository |
 | `sign-ins/` | for which repositories [a sign-in is kept](sign-ins.md), a file for each, on macOS the disks with them, the [key](sign-ins.md#encryption) for them, or on macOS its name in the keychain |
 | `run/<session>` | the [socket](attach.md#the-socket) of a running session |

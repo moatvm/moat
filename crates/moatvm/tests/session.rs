@@ -62,13 +62,20 @@ impl Project {
             repository: self.repository(),
             scripts: Vec::new(),
             sign_in: sign_in.cloned(),
+            outputs: None,
         };
         let server = Arc::new(Server::foreground());
         Session::start(&machine, spec, &server, &|step| eprintln!("{step:?}")).expect("start")
     }
 
     fn show(&self, outcome: &Outcome, file: &str) -> String {
-        let branch = &outcome.result.as_ref().expect("a result").branch;
+        let branch = &outcome
+            .result
+            .as_ref()
+            .expect("taken over")
+            .as_ref()
+            .expect("a result")
+            .branch;
         self.sh(&format!("git show {branch}:{file}"))
     }
 }
@@ -217,7 +224,7 @@ fn work_comes_back_after_sigterm_and_what_runs_on_is_stopped() {
     assert_eq!(exit.code, 5);
     assert_eq!(project.show(&outcome, "work"), "two");
     assert_eq!(project.show(&outcome, "asked"), "asked");
-    assert_eq!(outcome.result.expect("result").commits, 2);
+    assert_eq!(outcome.result.expect("taken over").expect("result").commits, 2);
     assert_clean();
 }
 
@@ -289,7 +296,7 @@ fn work_comes_back_from_a_full_disk() {
     assert_eq!(exit.code, 4, "the disk is full");
     assert_eq!(outcome.left_behind, [""; 0]);
     assert_eq!(project.show(&outcome, "work"), "two");
-    assert_eq!(outcome.result.expect("result").commits, 2);
+    assert_eq!(outcome.result.expect("taken over").expect("result").commits, 2);
     assert_clean();
 }
 
@@ -630,6 +637,118 @@ fn a_command_has_its_secrets_and_its_hosts() {
     assert_clean();
 }
 
+/// Files that are not in Git, from a program, from a session that runs, and from a commit that somebody has reviewed.
+#[test]
+#[ignore = "needs more than cargo test: make test-session"]
+fn files_come_back_besides_the_commits() {
+    let project = Project::new("output");
+    let policy = "[output]\npaths = [\"dist\", \"coverage\"]\n";
+    fs::write(project.0.join("moat.toml"), policy).expect("write");
+    project.sh("git add .; git commit -qm policy");
+    let files = |err: &str| -> String {
+        let dir = err
+            .rsplit(" in /")
+            .next()
+            .and_then(|rest| rest.split(". The VM").next());
+        let dir = format!("/{}", dir.unwrap_or_else(|| panic!("{err}")));
+        let shown = project.sh(&format!(
+            "cd '{dir}'; find . -type f | LC_ALL=C sort | while read -r f; do echo $f; cat $f; done"
+        ));
+        fs::remove_dir_all(dir).expect("remove");
+        shown
+    };
+    let run = |options: &[&str], script: &str| {
+        let args = [options, &["--", "bash", "-c", script]].concat();
+        let (code, out, err, log) = moat_run(&project, &args, &[]);
+        assert_clean();
+        eprintln!("{code:?} {out}\n{err}\n{log}");
+        (code, err)
+    };
+
+    // The agent changes the source, and what it builds is not in the branch. A failure keeps the report.
+    let build = "mkdir -p dist; cp source dist/app; chmod +x dist/app; ln dist/app dist/same";
+    let (code, err) = run(
+        &["--out=report"],
+        &format!("echo reviewed >source; {build}; echo no >report; exit 3"),
+    );
+    assert_eq!(code, Some(3));
+    assert!(err.contains("nothing came back of coverage"), "{err}");
+    assert_eq!(files(&err), "./dist/app\nreviewed\n./dist/same\nreviewed\n./report\nno");
+    let branch = project.sh("git for-each-ref --format='%(refname:short)' refs/heads/moat");
+    assert_eq!(project.sh(&format!("git diff --name-only main {branch}")), "source");
+
+    // The clean build of exactly that.
+    let dir = std::env::temp_dir().join(format!("moat-session-out-{}", std::process::id()));
+    let to = dir.display().to_string();
+    let (code, err) = run(&["--rev", &branch, "--out", "dist/", "--out-dir", &to], build);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(
+        err.contains(&format!(
+            "the commit {}",
+            project.sh(&format!("git rev-parse {branch}"))
+        )),
+        "{err}"
+    );
+    assert!(err.contains("has not changed anything"), "{err}");
+    assert_eq!(files(&err), "./dist/app\nreviewed\n./dist/same\nreviewed");
+    assert!(!dir.exists(), "it was there");
+
+    // Only what the user has named has to be there.
+    assert_eq!(run(&[], "true").0, Some(0));
+    let (code, err) = run(&["--out", "dist"], "ln -s /etc dist");
+    assert_eq!(code, Some(125));
+    assert!(
+        err.contains("nothing came back of dist") && err.contains("a symbolic link"),
+        "{err}"
+    );
+
+    // The files are there although the agent has destroyed the repository.
+    let (code, err) = run(&["--out", "dist"], "mkdir dist; echo 1 >dist/a; rm -rf .git");
+    assert_eq!(code, Some(125));
+    assert!(err.contains("fetch the result from the VM"), "{err}");
+    assert_eq!(files(&err), "./dist/a\n1");
+
+    // While it runs. The end has a directory of its own.
+    let mut session =
+        project.session("mkdir dist; echo 1 >dist/a; touch /tmp/ready; until [ -e /tmp/go ]; do sleep 0.1; done");
+    let name = session.branch().replace("moat/", "");
+    let runs = std::thread::spawn(move || {
+        assert_eq!(session.run().expect("run").code, 0);
+        session.finish().expect("finish")
+    });
+    let start = Instant::now();
+    while !moat(&["exec", "--", "test", "-e", "/tmp/ready"]).status.success() {
+        assert!(start.elapsed() < MINUTE, "it does not start");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let mut saw = Vec::new();
+    for (paths, code) in [(&["dist"][..], 0), (&["dist/a", "none"], 125), (&["none"], 125)] {
+        let output = moat(&[&["get", &name], paths].concat());
+        saw.push(String::from_utf8_lossy(&output.stderr).into_owned());
+        assert_eq!(output.status.code(), Some(code), "{saw:?}");
+    }
+    let list = String::from_utf8(moat(&["outputs"]).stdout).expect("UTF-8");
+    assert!(
+        list.contains(&format!("{name}-2")) && list.contains(&format!("{name}-3")),
+        "{list}"
+    );
+    let prune = || moat(&["outputs", "prune", "--older-than", "0"]).status.success();
+    assert!(prune(), "those of a session that runs stay");
+    assert_eq!(
+        (files(&saw[0]), files(&saw[1])),
+        ("./dist/a\n1".to_owned(), "./dist/a\n1".to_owned())
+    );
+    assert!(moat(&["exec", "--", "touch", "/tmp/go"]).status.success());
+    let outcome = runs.join().expect("the session");
+    assert!(outcome.outputs.is_none(), "this one was not asked for any");
+    assert!(prune());
+    assert_eq!(
+        fs::read_dir(machine().state.join("outputs")).expect("outputs").count(),
+        0
+    );
+    assert_clean();
+}
+
 /// What a session has done can still be seen when it is over, until somebody removes it.
 #[test]
 #[ignore = "needs more than cargo test: make test-session"]
@@ -695,13 +814,32 @@ fn the_log_of_a_session_is_shown_and_removed() {
 #[ignore = "needs more than cargo test: make test-session"]
 fn a_shell_in_an_image_from_a_registry() {
     let project = Project::new("image");
+    let dir = std::env::temp_dir().join(format!("moat-session-busybox-{}", std::process::id()));
+    let to = dir.display().to_string();
     let shell = |image: &str| {
-        let script = "id -u; pwd; git log --format=%s; echo hello >new";
-        moat_run(&project, &["shell", "--image", image, "--", "-c", script], &[])
+        let script = "id -u; pwd; git log --format=%s; echo hello >new; mkdir dist; echo hi >dist/a; ln dist/a dist/b";
+        let args = [
+            "shell",
+            "--image",
+            image,
+            "--out",
+            "dist",
+            "--out-dir",
+            &to,
+            "--",
+            "-c",
+            script,
+        ];
+        moat_run(&project, &args, &[])
     };
     let (code, out, err, log) = shell("alpine/git:v2.49.1");
     assert_eq!((code, out.as_str()), (Some(0), "0\n/work\nstart\n"), "{err}\n{log}");
     assert!(err.contains("1 commit on the branch moat/"), "{err}");
+    // The tar of BusyBox does as well.
+    assert_eq!(
+        project.sh(&format!("cat '{to}'/dist/a '{to}'/dist/b; rm -r '{to}'")),
+        "hi\nhi"
+    );
     let (code, out, err, log) = shell("alpine:3.22");
     assert_eq!((code, out.as_str()), (Some(125), ""), "{err}\n{log}");
     assert!(err.contains("the image lacks a program"), "{err}");
@@ -1042,7 +1180,8 @@ mod service {
         let start = Instant::now();
         let killed = when_it_runs(session.log(), &["kill", "--signal=KILL", "moat-vmd@*.service"]);
         session.run().expect_err("the VM is gone");
-        session.finish().expect_err("and the work with it");
+        let outcome = session.finish().expect("finish");
+        outcome.result.expect_err("and the work with it");
         killed.join().expect("systemctl");
         assert!(start.elapsed() < MINUTE, "{:?}", start.elapsed());
 

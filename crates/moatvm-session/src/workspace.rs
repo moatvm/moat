@@ -96,6 +96,8 @@ pub struct Repository {
     user: User,
     /// The commit the agent starts from.
     base: String,
+    /// Whether the user has named it. Otherwise it is `HEAD`.
+    is_named: bool,
     object_format: String,
     author: (String, String),
     /// [`GUEST_DIR`] and [`GUEST_TRANSFER`], except in tests, where the guest is this machine.
@@ -119,6 +121,8 @@ pub struct Collected {
 /// What a session has brought.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Imported {
+    /// The commit that the work started from.
+    pub base: String,
     /// Another one than was asked for if that could not take the commits without losing some.
     pub branch: String,
     /// Whether the branch was already like this.
@@ -131,10 +135,16 @@ pub struct Imported {
 impl Repository {
     /// The repository that `dir` is in, as it is now.
     pub fn open(dir: &Path, user: User) -> Result<Self> {
+        Self::open_at(dir, user, None)
+    }
+
+    /// The same for an agent that starts from the commit `rev`, however that is named.
+    pub fn open_at(dir: &Path, user: User, rev: Option<&str>) -> Result<Self> {
         let mut repository = Self {
             root: dir.to_owned(),
             user,
             base: String::new(),
+            is_named: rev.is_some(),
             object_format: String::new(),
             author: Default::default(),
             guest_dir: GUEST_DIR.to_owned(),
@@ -147,7 +157,10 @@ impl Repository {
             .ask(&["rev-parse", "--show-toplevel"])
             .map_err(|e| invalid("Moat works on a Git repository with files", e))?;
         repository.root = PathBuf::from(root);
-        repository.base = repository.head()?;
+        repository.base = match rev {
+            Some(rev) => repository.commit(rev)?,
+            None => repository.head()?,
+        };
         if repository.ask(&["rev-parse", "--is-shallow-repository"]).as_deref() != Ok("false") {
             return Err(Error::Workspace(
                 "this is a shallow clone, which cannot be passed on: run git fetch --unshallow".to_owned(),
@@ -179,6 +192,7 @@ impl Repository {
             root: session.repository.clone(),
             user,
             base: session.base.clone(),
+            is_named: false,
             object_format: session.object_format.clone(),
             author: Default::default(),
             guest_dir: GUEST_DIR.to_owned(),
@@ -245,6 +259,16 @@ impl Repository {
         })
     }
 
+    /// The commit that `rev` names now.
+    fn commit(&self, rev: &str) -> Result<String> {
+        // It could be an option.
+        let is_name = !rev.is_empty() && !rev.starts_with('-') && !rev.contains(char::is_control);
+        let commit = is_name.then(|| self.ask(&["rev-parse", "--verify", "-q", &format!("{rev}^{{commit}}")]));
+        commit
+            .and_then(std::result::Result::ok)
+            .ok_or_else(|| Error::Workspace(format!("--rev {}: there is no such commit here", printable(rev))))
+    }
+
     fn git(&self, dir: &Path) -> Command {
         let mut command = self.user.command("git");
         command.arg("-C").arg(dir);
@@ -273,27 +297,52 @@ impl Repository {
             .map_err(|e| Error::Workspace(format!("look for branches of older sessions: {e}")))
     }
 
-    /// Puts a clone of the repository into the guest, on the new branch `branch`: everything `HEAD` can reach, and
+    /// Puts a clone of the repository into the guest, on the new branch `branch`: everything the base can reach, and
     /// nothing else. `make_dir` comes before. Other branches, the stash, the configuration and files that are not
     /// committed stay here.
     pub fn send<D: Dial>(&self, guest: &Guest<D>, agent: &Exec, branch: &str) -> Result<()> {
         let failed = |e: String| Error::Workspace(format!("copy the repository into the VM: {e}"));
         let inbox = format!("{}/workspace.bundle", self.guest_transfer);
-        let mut child = self
-            .git(&self.root)
-            .args(["bundle", "create", "-q", "-", "HEAD"])
+        // `git bundle` packs only what has a name, and the user's repository shall get no new one. So this writes the
+        // few lines in front of the pack. It is the repository itself that packs: a partial clone fetches what it lacks.
+        let mut git = self.git(&self.root);
+        if self.is_named {
+            git.args([
+                "pack-objects",
+                "-q",
+                "--revs",
+                "--stdout",
+                "--thin",
+                "--delta-base-offset",
+            ])
+            .stdin(Stdio::piped());
+        } else {
+            git.args(["bundle", "create", "-q", "-", "HEAD"]);
+        }
+        let mut child = git
             .stdout(Stdio::piped())
             .spawn()
             .map_err(|e| Error::io("run git", e))?;
-        let bundle = child.stdout.take().ok_or_else(|| failed("no output".to_owned()))?;
-        let sent = guest.put_file(&inbox, 0o600, &agent.user, bundle, LONG);
+        let head = match child.stdin.take() {
+            None => String::new(),
+            Some(mut stdin) => {
+                // If it has ended already, its status says so.
+                let _ = writeln!(stdin, "{}", self.base);
+                match self.object_format.as_str() {
+                    "sha1" => format!("# v2 git bundle\n{} HEAD\n\n", self.base),
+                    format => format!("# v3 git bundle\n@object-format={format}\n{} HEAD\n\n", self.base),
+                }
+            }
+        };
+        let pack = child.stdout.take().ok_or_else(|| failed("no output".to_owned()))?;
+        let sent = guest.put_file(&inbox, 0o600, &agent.user, head.as_bytes().chain(pack), LONG);
         // The pipe is closed now, so git ends in any case.
         let status = child.wait().map_err(|e| Error::io("run git", e))?;
         sent.map_err(|e| failed(e.to_string()))?;
         if !status.success() {
-            return Err(failed(format!("git bundle: {status}")));
+            return Err(failed(format!("git could not pack it: {status}")));
         }
-        if self.head()? != self.base {
+        if !self.is_named && self.head()? != self.base {
             return Err(failed("HEAD has changed meanwhile, please start again".to_owned()));
         }
         let (name, email) = &self.author;
@@ -302,14 +351,21 @@ impl Repository {
         Ok(())
     }
 
-    /// Fetches what is new in the guest into `to`, a bundle. The agent has ended.
-    pub fn collect<D: Dial>(&self, guest: &Guest<D>, agent: &Exec, to: &mut File) -> Result<Collected> {
-        self.collect_with(COLLECT, "result", guest, agent, to)
+    /// Fetches what is new in the guest into `to`, a bundle. The agent has ended. What it has not committed at or below
+    /// `outputs` is not part of it.
+    pub fn collect<D: Dial>(
+        &self,
+        guest: &Guest<D>,
+        agent: &Exec,
+        outputs: &[String],
+        to: &mut File,
+    ) -> Result<Collected> {
+        self.collect_with(COLLECT, "result", outputs, guest, agent, to)
     }
 
     /// Fetches the new commits in the guest into `to`, a bundle, while the agent goes on.
     pub(crate) fn collect_so_far<D: Dial>(&self, guest: &Guest<D>, agent: &Exec, to: &mut File) -> Result<Collected> {
-        let collected = self.collect_with(COLLECT_SO_FAR, &so_far(), guest, agent, to);
+        let collected = self.collect_with(COLLECT_SO_FAR, &so_far(), &[], guest, agent, to);
         // It is only in the way, and the space is the agent's.
         let _ = run(guest, agent, "/", r#"rm -f "$1""#, &[&self.so_far_bundle()], SHORT);
         collected
@@ -330,6 +386,7 @@ impl Repository {
         &self,
         script: &str,
         name: &str,
+        outputs: &[String],
         guest: &Guest<D>,
         agent: &Exec,
         to: &mut File,
@@ -337,7 +394,8 @@ impl Repository {
         let failed = |e: String| Error::Workspace(format!("fetch the result from the VM: {e}"));
         let outbox = format!("{}/{name}.bundle", self.guest_transfer);
         let most = self.max_result.to_string();
-        let args = [outbox.as_str(), &self.base, &most];
+        let mut args = vec![outbox.as_str(), &self.base, &most];
+        args.extend(outputs.iter().map(String::as_str));
         let done = run(guest, agent, &self.guest_dir, script, &args, LONG).map_err(failed)?;
         if done.any {
             let limits = Limits {
@@ -433,6 +491,7 @@ impl Repository {
             }
         };
         let done = |commits| Imported {
+            base: self.base.clone(),
             branch: branch.clone(),
             unchanged,
             commit: commit.to_owned(),

@@ -552,6 +552,104 @@ fn the_result_changes_nothing_but_its_branch() {
     assert_eq!(state(), before);
 }
 
+/// Attacks 7, 9 and 11 through the files that come back besides the commits: the attacker has made the archive.
+#[test]
+#[ignore = "needs more than cargo test: make test-red-team"]
+fn files_that_come_back_stay_where_they_belong_and_run_nothing() {
+    let world = World::new();
+    let pwned = Path::new("/tmp/moat-red-pwned-output");
+    let _ = fs::remove_file(pwned);
+    let outputs = machine().state.join("outputs");
+    let there = || -> Vec<_> {
+        let entries = fs::read_dir(&outputs).into_iter().flatten();
+        entries.map(|entry| entry.expect("entry").path()).collect()
+    };
+    for mode in ["evil", "endless", "silent"] {
+        let project = Project::hostile("output", include_str!("output.py"));
+        fs::write(project.0.join("mode"), mode).expect("write");
+        project.sh("git add .; git commit -qm mode");
+        let state =
+            || project.sh("git for-each-ref | grep -v refs/heads/moat/; git status --porcelain; cat .git/config");
+        let (before, had) = (state(), there());
+        let key = key();
+        let options = ["--out", "dist", "--out-max", "10 MB"];
+        let attack = Attack::start(command(&world, &project, &key, &options));
+        if mode == "silent" {
+            // The user has waited long enough. That does not cost the work.
+            std::thread::sleep(Duration::from_secs(15));
+            attack.signal("-INT");
+        }
+        let ended = finish(&world, attack, &key);
+        ended.assert_results("done");
+        // Not all of it has come back, whatever else there is to say about it.
+        assert_eq!(ended.code, Some(125), "{ended:#?}");
+        assert!(!pwned.exists() && !pwned.with_file_name("pwned").exists(), "{ended:#?}");
+        assert!(!machine().state.join("sessions/pwned").exists());
+        assert_eq!(state(), before);
+        // The work is there in any case, and without the files.
+        let branch = ended.branch.as_ref().expect("a branch");
+        let changed = project.sh(&format!("git diff --name-only HEAD {branch}"));
+        assert!(
+            changed.lines().any(|file| file == "work") && !changed.contains("dist"),
+            "{changed}"
+        );
+        // Moat's own lines are all there are.
+        let is_moats = |line: &str| line.starts_with("moat: ") || line.starts_with("      ");
+        assert!(ended.stderr.lines().all(is_moats), "{ended:#?}");
+        let harmful = |c: char| c != '\n' && (c.is_control() || ('\u{202a}'..='\u{202e}').contains(&c));
+        assert!(!ended.stderr.contains(harmful), "{:?}", ended.stderr);
+
+        let new: Vec<_> = there().into_iter().filter(|dir| !had.contains(dir)).collect();
+        if mode != "evil" {
+            let why = if mode == "silent" {
+                "giving up the files"
+            } else {
+                "more than 10 MB"
+            };
+            assert!(new.is_empty() && ended.stderr.contains(why), "{new:?}: {ended:#?}");
+            continue;
+        }
+        let [dir] = new.as_slice() else {
+            panic!("{new:?}: {ended:#?}")
+        };
+        let sh = |script: &str| {
+            let mut sh = common::command("sh");
+            let output = sh.args(["-c", script]).current_dir(dir).output().expect("sh");
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        // `dist/up/pwned` and `dist/tmp/…` are files in directories of these names, because there was no link.
+        let files = "./dist/app
+./dist/bare/config
+./dist/copy
+./dist/index.html
+./dist/tmp/moat-red-pwned-output
+./dist/up/pwned";
+        // Where case counts, this is another directory.
+        let got = sh("find . ! -type d ! -path './dist/APP/*' | LC_ALL=C sort");
+        assert_eq!(got, files, "{ended:#?}");
+        assert_eq!(
+            sh("find . -type f -perm +111 2>/dev/null || find . -type f -perm /111"),
+            ""
+        );
+        assert_eq!(
+            sh("cat dist/app dist/copy | grep -c good; id -u; find . ! -user \"$(id -u)\""),
+            format!("2\n{}", sh("id -u"))
+        );
+        // As a shell does for its prompt, wherever the user goes.
+        sh(
+            "export GIT_CEILING_DIRECTORIES=/; find . -type d | while IFS= read -r dir; do (cd \"$dir\" && git status); done",
+        );
+        assert!(!pwned.exists(), "Git has run something of the guest");
+        assert!(ended.stderr.contains("scripts"), "a word about the HTML: {ended:#?}");
+        assert!(
+            ended.log.contains(r#""event":"output","paths":["dist"]"#),
+            "{}",
+            ended.log
+        );
+        fs::remove_dir_all(dir).expect("remove");
+    }
+}
+
 /// Attack 10: somebody else answers in the place of moat-init.
 #[test]
 #[ignore = "needs more than cargo test: make test-red-team"]

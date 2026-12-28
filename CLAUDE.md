@@ -33,7 +33,7 @@ the concept. Concept first: agree the design of a part with the maintainer befor
 | Crate | What |
 |---|---|
 | `crates/moatvm` | the CLI, binary `moat` |
-| `crates/moatvm-session` | a session: joins the parts, the workspace, the terminal ([docs/run.md](docs/run.md)), agents and other programs ([docs/agents.md](docs/agents.md)), what is installed and run before them ([docs/setup.md](docs/setup.md)), leaving and coming back ([docs/attach.md](docs/attach.md)), old images and what sessions take ([docs/housekeeping.md](docs/housekeeping.md)), staying signed in ([docs/sign-ins.md](docs/sign-ins.md)) |
+| `crates/moatvm-session` | a session: joins the parts, the workspace, the terminal ([docs/run.md](docs/run.md)), agents and other programs ([docs/agents.md](docs/agents.md)), what is installed and run before them ([docs/setup.md](docs/setup.md)), leaving and coming back ([docs/attach.md](docs/attach.md)), old images and what sessions take ([docs/housekeeping.md](docs/housekeeping.md)), staying signed in ([docs/sign-ins.md](docs/sign-ins.md)), files that come back besides the commits ([docs/output.md](docs/output.md)) |
 | `crates/moatvm-web` | sessions in the browser, optional, binary `moat-web`; no other crate depends on it ([docs/web.md](docs/web.md)) |
 | `crates/moatvm-proto` | the protocol between the host and the guest init, and its host side ([docs/proto.md](docs/proto.md)) |
 | `crates/moatvm-init` | PID 1 in the VM, binary `moat-init`, a static Linux binary ([docs/init.md](docs/init.md)) |

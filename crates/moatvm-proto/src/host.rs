@@ -20,6 +20,8 @@ const START_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long one attempt of [`Guest::wait_ready`] may take, and the pause before the next one.
 const READY_ATTEMPT: Duration = Duration::from_secs(1);
 const READY_PAUSE: Duration = Duration::from_millis(5);
+/// How much of what a program says to standard error [`Guest::run_into`] keeps.
+const MAX_SAID: u64 = 64 << 10;
 
 /// Opens connections into one VM.
 ///
@@ -104,21 +106,40 @@ impl<D: Dial> Guest<D> {
 
     /// Runs a program without input and collects its output.
     pub fn run(&self, exec: &Exec, limits: Limits) -> Result<Completed, Error> {
+        let mut stdout = Vec::new();
+        let (exit, stderr) = self.collect(exec, limits, limits.bytes, &mut stdout)?;
+        Ok(Completed { exit, stdout, stderr })
+    }
+
+    /// Runs a program without input and writes its output to `to` as it comes. Returns how it ended, and the start of
+    /// what it said to standard error. If it fails, `to` may have got a part.
+    pub fn run_into(&self, exec: &Exec, mut to: impl Write, limits: Limits) -> Result<(Exit, Vec<u8>), Error> {
+        self.collect(exec, limits, MAX_SAID, &mut to)
+    }
+
+    /// Both streams count towards the limit, also what is not kept of standard error.
+    fn collect(&self, exec: &Exec, limits: Limits, said: u64, to: &mut dyn Write) -> Result<(Exit, Vec<u8>), Error> {
         let start = Instant::now();
         let until = start + limits.time;
         let Process { mut output, stdin, .. } = self.start(exec, until.min(start + START_TIMEOUT))?;
         output.until = Some(until);
         stdin.close_by(Some(until))?;
-        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let (mut stderr, mut size) = (Vec::new(), 0);
         loop {
-            let (to, bytes) = match output.next()? {
-                Event::Stdout(bytes) => (&mut stdout, bytes),
-                Event::Stderr(bytes) => (&mut stderr, bytes),
-                Event::Exit(exit) => return Ok(Completed { exit, stdout, stderr }),
+            let (bytes, is_output) = match output.next()? {
+                Event::Stdout(bytes) => (bytes, true),
+                Event::Stderr(bytes) => (bytes, false),
+                Event::Exit(exit) => return Ok((exit, stderr)),
             };
-            to.extend_from_slice(&bytes);
-            if (stdout.len() + stderr.len()) as u64 > limits.bytes {
+            size += bytes.len() as u64;
+            if size > limits.bytes {
                 return Err(Error::LimitExceeded(limits.bytes));
+            }
+            if is_output {
+                to.write_all(&bytes)?;
+            } else {
+                let room = said.saturating_sub(stderr.len() as u64);
+                stderr.extend(bytes.into_iter().take(usize::try_from(room).unwrap_or(usize::MAX)));
             }
         }
     }
@@ -678,6 +699,29 @@ mod tests {
         assert!(matches!(result, Err(Error::LimitExceeded(1000))), "{result:?}");
         let result = flood(STARTED).run(&Exec::default(), SHORT);
         assert!(matches!(result, Err(Error::LimitExceeded(1000))), "{result:?}");
+        let mut to = Vec::new();
+        let result = flood(STARTED).run_into(&Exec::default(), &mut to, SHORT);
+        assert!(matches!(result, Err(Error::LimitExceeded(1000))), "{result:?}");
+        assert_eq!(to.len(), 1000);
+    }
+
+    /// What is dropped counts as well, or a guest could send for ever that way.
+    #[test]
+    fn little_is_kept_of_what_a_program_says() {
+        let guest = hostile(|stream| {
+            let _ = frame::write(&mut *stream, STARTED.0, STARTED.1);
+            let _ = frame::write(&mut *stream, Kind::Data, b"out");
+            for _ in 0..3 {
+                let _ = frame::write(&mut *stream, Kind::Stderr, &[b'x'; 40 << 10]);
+            }
+            let _ = frame::write(&mut *stream, Kind::Exit, br#"{"code":2,"signal":null}"#);
+        });
+        let limits = |bytes| Limits { bytes, ..SHORT };
+        let mut to = Vec::new();
+        let (exit, said) = guest.run_into(&Exec::default(), &mut to, limits(1 << 20)).expect("run");
+        assert_eq!((exit.code, to.as_slice(), said.len()), (2, &b"out"[..], 64 << 10));
+        let result = guest.run_into(&Exec::default(), io::sink(), limits(100 << 10));
+        assert!(matches!(result, Err(Error::LimitExceeded(_))), "{result:?}");
     }
 
     #[test]

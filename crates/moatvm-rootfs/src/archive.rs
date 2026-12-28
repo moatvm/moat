@@ -1,4 +1,4 @@
-//! Reading a layer's tar archive, entry by entry.
+//! Reading a tar archive that nobody has checked, entry by entry: a layer of an image, or what comes back from a VM.
 //!
 //! The headers are those of the `tar` crate, but its reader is not used: it keeps extension headers of any size in
 //! memory, writes sparse files out in full, and splits PAX records at line breaks, although values can contain them.
@@ -9,7 +9,9 @@
 use std::borrow::Cow;
 use std::io::{self, Read, Write};
 
-use tar::{EntryType, Header};
+use tar::Header;
+
+pub use tar::EntryType;
 
 const BLOCK: u64 = 512;
 /// The most that the extension headers of one entry may have, each. Linux allows 64 KiB of extended attributes per
@@ -56,7 +58,7 @@ impl<R: Read> Archive<R> {
     }
 
     /// The next entry; what was not read of the one before is skipped.
-    pub fn next(&mut self) -> io::Result<Option<Entry>> {
+    pub fn next_entry(&mut self) -> io::Result<Option<Entry>> {
         let mut extensions = Extensions::default();
         loop {
             let rest = u128::from(self.content) + u128::from(self.padding);
@@ -299,7 +301,7 @@ pub mod tests {
     fn read(archive: &[u8]) -> io::Result<Vec<(Entry, Vec<u8>)>> {
         let mut archive = Archive::new(archive);
         let mut out = Vec::new();
-        while let Some(entry) = archive.next()? {
+        while let Some(entry) = archive.next_entry()? {
             let mut content = Vec::new();
             // Every other one is skipped.
             if entry.number % 2 == 0 {
