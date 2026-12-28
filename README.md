@@ -43,30 +43,19 @@ On a Mac with Apple silicon and macOS 26 or newer, with [Homebrew](https://brew.
 brew install moatvm/tap/moat
 ```
 
-[Releases](https://github.com/moatvm/moat/releases) are for Linux on x86_64 and macOS on Apple silicon. How to check,
-install and remove one is in [docs/release.md](docs/release.md#installing-a-release).
+On Linux on x86_64 with systemd, KVM, nftables, iproute2 and Git, download the
+[latest release](https://github.com/moatvm/moat/releases/latest). How to check and install it is in
+[docs/release.md](docs/release.md#by-hand), also for a Mac without Homebrew. How to build Moat yourself is
+[below](#from-the-source).
 
 ## Trying it
 
-From the source:
-
-On Linux on x86_64 with systemd, KVM, nftables, iproute2, a C compiler, CMake, and Docker or Podman to build the guest
-kernel:
+In a Git repository, with your key for the Anthropic API in `ANTHROPIC_API_KEY`:
 
 ```bash
-make dist                       # moat, Firecracker and the guest kernel
-sudo make install               # to /usr/local, with the service that makes the VMs
-sudo usermod -aG moat "$USER"   # who may use it; then sign in again
 cd ~/my-project
 moat run claude --policy npm,github-read
 ```
-
-`moat` itself needs no root. Only the VM does, so a small service makes it, and nothing else:
-[docs/vmd.md](docs/vmd.md).
-
-On a Mac with Apple silicon and macOS 26 or newer nothing needs root, so there is no service and nothing to install:
-after `make dist`, `target/dist/bin/moat` works as it is. That needs the Xcode Command Line Tools and Docker or Podman
-([docs/vm-macos.md](docs/vm-macos.md)).
 
 The first session downloads Moat's image, `ghcr.io/moatvm/base`. Claude Code itself is installed in the VM each time,
 and the session may read packages from npm for that. An image with the agent in it starts faster
@@ -76,7 +65,8 @@ Claude Code starts on a clone of the repository, and its commits come back as th
 works is in [docs/run.md](docs/run.md).
 
 Ctrl-Q and then `d` leaves Claude Code running, as does closing the window; `moat attach` shows it again
-([docs/attach.md](docs/attach.md)). `moat log --denied` shows what it was not allowed to do ([docs/log.md](docs/log.md)).
+([docs/attach.md](docs/attach.md)). `moat run --detach` starts a session without showing it, and `--name fix-login` gives
+it a name. `moat log --denied` shows what it was not allowed to do ([docs/log.md](docs/log.md)).
 
 Files that are not in Git, such as a program that was built or a test report, come back if you name them:
 `moat run --out dist/ -- make dist`. `--rev` builds a branch that you have reviewed, without the agent
@@ -94,8 +84,9 @@ A script in `moat.toml` or with `--setup` prepares the VM before the agent start
 `moat ls` shows what each session takes of the CPUs and the memory, `moat images` which images Moat has converted, and
 `moat images prune` removes those that no session uses ([docs/housekeeping.md](docs/housekeeping.md)).
 
-`moat web` shows the sessions in a browser on the same machine. It is optional and needs one more program,
-`cargo install moatvm-web` ([docs/web.md](docs/web.md)).
+`moat web` shows the sessions in a browser on the same machine. It is optional and needs one more program, `moat-web`,
+from the [release](https://github.com/moatvm/moat/releases/latest) or with `cargo install moatvm-web`
+([docs/web.md](docs/web.md)).
 
 ## Platforms
 
@@ -117,6 +108,23 @@ make help           # all targets
 ```
 
 `make check` works on Linux and macOS. See [CONTRIBUTING.md](CONTRIBUTING.md) before you send a change.
+
+### From the source
+
+On Linux on x86_64, with what a release needs and a C compiler, CMake, and Docker or Podman to build the guest kernel:
+
+```bash
+make dist                       # moat, Firecracker and the guest kernel
+sudo make install               # to /usr/local, with the service that makes the VMs
+sudo usermod -aG moat "$USER"   # who may use it; then sign in again
+```
+
+`moat` itself needs no root. Only the VM does, so a small service makes it, and nothing else:
+[docs/vmd.md](docs/vmd.md).
+
+On a Mac with Apple silicon and macOS 26 or newer nothing needs root, so there is no service and nothing to install:
+after `make dist`, `target/dist/bin/moat` works as it is. That needs the Xcode Command Line Tools and Docker or Podman
+([docs/vm-macos.md](docs/vm-macos.md)).
 
 ## Security
 
