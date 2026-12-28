@@ -9,10 +9,15 @@ new minor version may break things, and says so here.
   key or the arrows select, Enter confirms, and what is pasted is no answer. The menu behind Ctrl-Q looks
   the same and takes the arrows and Enter as well; its keys work as before. `NO_COLOR` turns the colors off. Without a
   terminal everything is as before ([docs/run.md](docs/run.md#what-moat-says)).
+- `moat run --detach`, or `-d`, starts a session without showing it and prints its six digits. It needs no terminal
+  ([docs/attach.md](docs/attach.md#starting-without-looking)).
+- `moat run --name fix-login` gives a session a name on top of its digits. `attach`, `exec`, `pull`, `stop` and `log`
+  take it, `moat ls` and `moat web` show it, and the branch is `moat/fix-login-4be1c0`
+  ([docs/attach.md](docs/attach.md#names)).
+- A session that was started with an older `moat` has to be attached to and stopped with that version.
 - `--agent-version` and `[agents]` in `moat.toml` say which version of Claude Code or Codex is installed when the image
   has none ([docs/setup.md](docs/setup.md#the-version)). An older `moat` refuses a `moat.toml` with `[agents]`.
 - Without one, Claude Code is now `latest`, as Codex is, and no longer `stable`. `claude = "stable"` brings that back.
-
 - **Files that are not in Git come back, too.** `moat run --out dist/ -- make dist` brings back what was built, also a
   report after a failure. `[output]` in `moat.toml` names such paths for a project, `moat get` takes them from a session
   that runs, and `moat outputs` shows and removes them ([docs/output.md](docs/output.md)). The files are never executable,

@@ -20,6 +20,8 @@ pub const MAX_LINE: usize = 256 * 1024;
 pub enum Entry {
     Session {
         name: String,
+        #[cfg_attr(test, serde(skip_serializing_if = "Option::is_none"))]
+        label: Option<String>,
         image: String,
         base: String,
         mode: String,
@@ -295,6 +297,7 @@ mod tests {
         let events = vec![
             Event::Session {
                 name: "4be1c0",
+                label: Some("fix-login"),
                 image: "sha256:00",
                 base: "0e5cbc8",
                 mode: "deny",

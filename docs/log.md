@@ -11,7 +11,7 @@ ones.
 
 | `event` | Fields |
 |---|---|
-| `session` | always the first: `name` of the session, digest of the `image`, `base` (the commit the agent starts from), the policy: `mode`, `presets`, the number of `rules`, and `agent` (such as `claude`) and `repository`, the user's directory. Older logs do not have the last two |
+| `session` | always the first: `name` of the session, digest of the `image`, `base` (the commit the agent starts from), the policy: `mode`, `presets`, the number of `rules`, and `agent` (such as `claude`) and `repository`, the user's directory. Older logs do not have the last two. `label` is the [name](attach.md#names) from the user, if there is one |
 | `setup` | `step`: a part of the [setup](setup.md) that has ended, such as `npm install --global @openai/codex@latest` or the path of a script; `exit`: its exit code, as the guest says, or null. What comes before it was the setup, not the agent |
 | `output` | [files that came back](output.md) besides the commits, if some were wanted: `paths` and `missing`: those of which something has arrived, and the others; `directory`: where they are, or null; `files`, `bytes`, `left_out`: how many; `failed` (true) if they could not be fetched or unpacked, or perhaps not all |
 | `end` | `exit`: the agent's exit code, as the guest says, or null; `branch` and `commit`: the [result](run.md#workspace), null if there is nothing new; `failed` (true) if there may be something, but it could not be fetched or taken over |
@@ -123,8 +123,9 @@ ended.
   [work that could not be taken over](run.md#workspace), stays.
 
 A session's name is free again when its log is gone, but its branch can still be there. So a new session does not take a
-name for which the repository has a branch `moat/<name>` or `moat/<name>-2`, or for which there is a `.bundle`. Otherwise
-it could move the branch of the old one.
+name for which the repository has a branch `moat/<name>` or `moat/<name>-2`, also with the [user's name](attach.md#names)
+in front of it, or for which there is a `.bundle`. Otherwise it could move the branch of the old one. "Name" is here
+always the six digits.
 
 ## How it is tested
 

@@ -9,7 +9,7 @@ use std::time::Duration;
 use moatvm_session::client::{self, Found, Running};
 use moatvm_session::logs::text::Text;
 use moatvm_session::logs::{self, Next};
-use moatvm_session::{Error, Info, State, Usage, printable, units};
+use moatvm_session::{Error, Info, Label, State, Usage, printable, units};
 use serde::Serialize;
 
 /// How many lines of a log are shown: the last ones.
@@ -21,6 +21,8 @@ const LOOK: Duration = Duration::from_millis(500);
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Listed {
     name: String,
+    /// What the user calls it.
+    label: Option<Label>,
     #[serde(flatten)]
     state: Known,
 }
@@ -86,7 +88,7 @@ pub fn list(state: &Path, usages: &Usages) -> Vec<Listed> {
         Some(Ok(info)) => describe(&info, usages),
         Some(Err(e)) => Known::Error { error: e.to_string() },
         None => Known::Error {
-            error: format!("session {}: it cannot be understood", session.name),
+            error: format!("session {}: it cannot be understood", session.names()),
         },
     };
     sessions
@@ -94,6 +96,7 @@ pub fn list(state: &Path, usages: &Usages) -> Vec<Listed> {
         .zip(infos)
         .map(|(session, info)| Listed {
             name: session.name.clone(),
+            label: session.label.clone(),
             state: known(session, info),
         })
         .collect()

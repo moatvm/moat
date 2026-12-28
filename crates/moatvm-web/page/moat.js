@@ -130,13 +130,22 @@ function twice(button, act) {
 async function stop(name) {
   try {
     await ask(`sessions/${name}/stop`, {});
-    say(`Session ${name} was told to end. This can take some seconds.`);
+    say(`Session ${called(name)} was told to end. This can take some seconds.`);
   } catch (error) {
     say(error.message);
   }
 }
 
 // The list.
+
+/** What the user calls the sessions, by the name of the session. One that has ended keeps it here. */
+const labels = new Map();
+
+/** Both names of a session, for people. Addresses have only the first one. */
+function called(name) {
+  const label = labels.get(name);
+  return label === undefined ? name : `${label} (${name})`;
+}
 
 /** The rows that are shown, by the name of the session: a button must not go away between two clicks. */
 const listed = new Map();
@@ -146,7 +155,7 @@ const stopped = new Set();
 function makeRow(name) {
   const row = document.createElement("tr");
   const cells = Array.from({ length: 8 }, () => document.createElement("td"));
-  cells[0].textContent = name;
+  cells[0].textContent = called(name);
   cells[0].className = "name";
   cells[6].className = "path";
   const open = button("Open", () => openSession(name, false));
@@ -186,6 +195,9 @@ async function refreshList() {
     }
   }
   for (const session of sessions) {
+    if (session.label !== null) {
+      labels.set(session.name, session.label);
+    }
     if (!listed.has(session.name)) {
       const made = makeRow(session.name);
       listed.set(session.name, made);
@@ -198,7 +210,7 @@ async function refreshList() {
     if (!names.has(name)) {
       stopped.delete(name);
       const words = await read(`sessions/${name}/words`);
-      say(`Session ${name} has ended. ${words === null ? "" : words.trim().split("\n").slice(-3).join(" · ")}`);
+      say(`Session ${called(name)} has ended. ${words === null ? "" : words.trim().split("\n").slice(-3).join(" · ")}`);
     }
   }
 }
@@ -296,7 +308,7 @@ async function openSession(name, take) {
   const mine = { name, number: null, leave: new AbortController(), over: false };
   view = mine;
   show("session");
-  $("where").textContent = `session ${name}`;
+  $("where").textContent = `session ${called(name)}`;
   $("elsewhere").hidden = true;
   $("words").hidden = true;
   $("words").textContent = "";
@@ -372,7 +384,7 @@ function news(mine, { view: number, screen, question: asked, words, has_terminal
   }
   if (screen !== undefined) {
     terminal.draw(screen);
-    $("where").textContent = `session ${mine.name}${screen.below > 0 ? `, ${screen.below} lines back` : ""}`;
+    $("where").textContent = `session ${called(mine.name)}${screen.below > 0 ? `, ${screen.below} lines back` : ""}`;
   }
   if (asked !== undefined) {
     question(asked);
@@ -539,7 +551,7 @@ async function openLog(name) {
   question(null);
   say("");
   show("log");
-  $("where").textContent = `log of session ${name}`;
+  $("where").textContent = `log of session ${called(name)}`;
   $("lines").textContent = "";
   await refreshLog();
 }

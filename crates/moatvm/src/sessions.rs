@@ -7,7 +7,7 @@ use std::time::Duration;
 use moatvm_session::client::{self, Found, Running};
 use moatvm_session::logs::{self, Logged};
 use moatvm_session::tell;
-use moatvm_session::{Error, Info, Key, Usage, User, Viewed, printable, units};
+use moatvm_session::{Error, Info, Key, Label, Names, Usage, User, Viewed, printable, units};
 
 use crate::cli::{EXIT_MOAT, EXIT_OK};
 use crate::run::describe;
@@ -46,7 +46,7 @@ pub fn list(all: bool, out: &mut dyn Write) -> Result<u8, Error> {
         .map(|(session, info)| {
             // One that has ended meanwhile is shown as it was.
             let later = is_measured(&info).then(|| session.info().ok()?.usage).flatten();
-            row(&session.name, info, later)
+            row(session.names(), info, later)
         })
         .collect();
     let mut header = HEADER.to_vec();
@@ -54,6 +54,7 @@ pub fn list(all: bool, out: &mut dyn Write) -> Result<u8, Error> {
         // Asked for after the sessions that run: so none that ends meanwhile is missing.
         add_logs(&mut header, &mut rows, &logs::all(&state));
     }
+    without_empty_names(&mut header, &mut rows);
     table::write(out, &header, &rows).map_err(|source| Error::Io {
         what: "write the list".to_owned(),
         source,
@@ -61,7 +62,30 @@ pub fn list(all: bool, out: &mut dyn Write) -> Result<u8, Error> {
     Ok(EXIT_OK)
 }
 
-const HEADER: [&str; 7] = ["SESSION", "AGENT", "STATE", "SINCE", "CPU", "MEMORY", "REPOSITORY"];
+const HEADER: [&str; 8] = [
+    "SESSION",
+    "NAME",
+    "AGENT",
+    "STATE",
+    "SINCE",
+    "CPU",
+    "MEMORY",
+    "REPOSITORY",
+];
+
+/// Leaves out the names from the user if no session has one.
+fn without_empty_names(header: &mut Vec<&str>, rows: &mut [Vec<String>]) {
+    if rows.iter().all(|row| row[1] == "-") {
+        header.remove(1);
+        for row in rows {
+            row.remove(1);
+        }
+    }
+}
+
+fn shown_label(label: Option<&Label>) -> String {
+    label.map_or_else(|| "-".to_owned(), Label::to_string)
+}
 
 /// Adds the sessions that have ended, and to all when they started and how large their logs are.
 fn add_logs(header: &mut Vec<&str>, rows: &mut Vec<Vec<String>>, logs: &[Logged]) {
@@ -89,8 +113,9 @@ fn add_logs(header: &mut Vec<&str>, rows: &mut Vec<Vec<String>>, logs: &[Logged]
         let shown = |text: &Option<String>| text.as_deref().map_or_else(missing, printable);
         let mut row = vec![missing(); header.len()];
         row[0].clone_from(&log.name);
-        row[1] = shown(&log.agent);
-        row[2] = "ended".to_owned();
+        row[1] = shown_label(log.label.as_ref());
+        row[2] = shown(&log.agent);
+        row[3] = "ended".to_owned();
         row.splice(at..at + 2, more(Some(log)));
         row[at + 2] = shown(&log.repository);
         rows.push(row);
@@ -98,10 +123,12 @@ fn add_logs(header: &mut Vec<&str>, rows: &mut Vec<Vec<String>>, logs: &[Logged]
 }
 
 /// `later` is what the VM has taken a while after `info`.
-fn row(name: &str, info: Result<Info, Error>, later: Option<Usage>) -> Vec<String> {
+fn row(names: Names<'_>, info: Result<Info, Error>, later: Option<Usage>) -> Vec<String> {
+    let (name, label) = (names.name.to_owned(), shown_label(names.label));
     match info {
         Ok(info) => vec![
-            name.to_owned(),
+            name,
+            label,
             info.agent,
             match info.questions {
                 0 => info.state.to_string(),
@@ -117,7 +144,8 @@ fn row(name: &str, info: Result<Info, Error>, later: Option<Usage>) -> Vec<Strin
             printable(&info.repository.to_string_lossy()),
         ],
         Err(e) => vec![
-            name.to_owned(),
+            name,
+            label,
             "?".to_owned(),
             "?".to_owned(),
             "?".to_owned(),
@@ -137,7 +165,7 @@ pub fn attach(name: Option<&str>) -> Result<u8, Error> {
 /// `moat stop`
 pub fn stop(name: Option<&str>) -> Result<u8, Error> {
     with_session(name, EXIT_OK, |session, _| {
-        say(&format!("stopping session {}", session.name));
+        say(&format!("stopping session {}", session.names()));
         Ok(match session.stop()? {
             // Its work may not have come back.
             Viewed::Ended(EXIT_MOAT) => EXIT_MOAT,
@@ -178,8 +206,9 @@ pub fn with_session(
     let user = User::current()?;
     match client::find(&user.state()?, name)? {
         Found::Running(session) => run(session, &user),
-        Found::Ended { name, words } => {
-            say(&format!("session {name} has ended. It said:"));
+        Found::Ended { name, label, words } => {
+            let names = Names::new(&name, label.as_ref());
+            say(&format!("session {names} has ended. It said:"));
             say(&words);
             Ok(ended)
         }
@@ -197,6 +226,7 @@ mod tests {
         let text = |text: &str| Some(text.to_owned());
         let log = |name: &str, alive, bytes, started: Option<&str>| Logged {
             name: name.to_owned(),
+            label: None,
             alive,
             bytes,
             started: started.map(|time| Time::try_from(time.to_owned()).expect("time")),
@@ -205,13 +235,22 @@ mod tests {
         };
         let mut rows = [["4be1c0", "attached"], ["5ce1c0", "ending"]]
             .map(|[name, state]| {
-                [name, "claude", state, "5m", "135%", "2.6 of 4.0 GiB", "/home/jane/app"]
-                    .map(str::to_owned)
-                    .to_vec()
+                [
+                    name,
+                    "-",
+                    "claude",
+                    state,
+                    "5m",
+                    "135%",
+                    "2.6 of 4.0 GiB",
+                    "/home/jane/app",
+                ]
+                .map(str::to_owned)
+                .to_vec()
             })
             .to_vec();
         let mut header = HEADER.to_vec();
-        let logs = [
+        let mut logs = [
             log("4be1c0", true, 2150, Some("2026-12-26T20:14:03.000Z")),
             log("00000a", true, 0, None),
             // It has ended since the list of those that run was made.
@@ -219,7 +258,9 @@ mod tests {
             log("a07f3e", false, 1 << 30, Some("2026-12-25T08:01:02.000Z")),
             log("00000b", false, 0, None),
         ];
+        let running = rows.clone();
         add_logs(&mut header, &mut rows, &logs);
+        without_empty_names(&mut header, &mut rows);
         let mut out = Vec::new();
         table::write(&mut out, &header, &rows).expect("write");
         let want = "\
@@ -230,6 +271,16 @@ a07f3e   codex   ended     -      -     -               2026-12-25 08:01:02  1.0
 00000b   -       ended     -      -     -               -                    0 B      -
 ";
         assert_eq!(String::from_utf8(out).expect("text"), want);
+
+        // One name is enough, also if its session has ended.
+        logs[3].label = Some("fix-login".parse().expect("a name"));
+        let (mut header, mut rows) = (HEADER.to_vec(), running);
+        add_logs(&mut header, &mut rows, &logs);
+        without_empty_names(&mut header, &mut rows);
+        assert_eq!(header[..3], ["SESSION", "NAME", "AGENT"]);
+        assert_eq!(rows[0][..4], ["4be1c0", "-", "claude", "attached"]);
+        assert_eq!(rows[2][..4], ["a07f3e", "fix-login", "codex", "ended"]);
+        assert!(rows.iter().all(|row| row.len() == header.len()));
     }
 
     const GIB: u64 = 1 << 30;
@@ -248,6 +299,7 @@ a07f3e   codex   ended     -      -     -               2026-12-25 08:01:02  1.0
     fn a_session_without_numbers_has_a_row_too() {
         let info = |usage| Info {
             name: "3f9a2c".to_owned(),
+            label: None,
             agent: "claude".to_owned(),
             state: moatvm_session::State::Detached,
             questions: 1,
@@ -258,7 +310,9 @@ a07f3e   codex   ended     -      -     -               2026-12-25 08:01:02  1.0
             exec: Default::default(),
             usage,
         };
-        let cells = |info, later| row("3f9a2c", info, later)[2..].join("|");
+        let label = "fix-login".parse().expect("a name");
+        let names = Names::new("3f9a2c", Some(&label));
+        let cells = |info, later| row(names, info, later)[3..].join("|");
         let (first, later) = (usage(0, 0), usage(250, 250));
         let start = "detached, 1 question|8m";
         for (usage, later, want) in [
@@ -271,7 +325,7 @@ a07f3e   codex   ended     -      -     -               2026-12-25 08:01:02  1.0
             assert!(cells.starts_with(&format!("{start}|{want}|/home/jane/")), "{cells}");
             assert!(!cells.contains('\x1b'), "{cells}");
         }
-        let broken = row("3f9a2c", Err(Error::Session("another version".to_owned())), None);
-        assert_eq!(broken[1..], ["?", "?", "?", "?", "?", "another version"]);
+        let broken = row(names, Err(Error::Session("another version".to_owned())), None);
+        assert_eq!(broken[1..], ["fix-login", "?", "?", "?", "?", "?", "another version"]);
     }
 }

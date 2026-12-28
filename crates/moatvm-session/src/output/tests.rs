@@ -404,7 +404,7 @@ fn old_outputs_are_listed_and_removed() {
         let time = std::time::SystemTime::now() - DAY * days;
         File::open(&dir).and_then(|dir| dir.set_modified(time)).expect("time");
     };
-    let (alive, _log) = state::SessionDir::create(&state.0, |_| Ok(false)).expect("session");
+    let (alive, _log) = state::SessionDir::create(&state.0, None, |_| Ok(false)).expect("session");
     old(&alive.name, 90);
     for (name, days) in [
         ("00000a", 31),
@@ -434,16 +434,16 @@ fn old_outputs_are_listed_and_removed() {
     // What a killed process has left goes with the next session, but not that of one that runs.
     let unfinished = [".00000a", ".00000b-2", &format!(".{}", alive.name)].map(|name| state.outputs().join(name));
     unfinished.iter().for_each(|dir| fs::create_dir(dir).expect("mkdir"));
-    let (_other, _log) = state::SessionDir::create(&state.0, |_| Ok(false)).expect("session");
+    let (_other, _log) = state::SessionDir::create(&state.0, None, |_| Ok(false)).expect("session");
     assert_eq!(unfinished.map(|dir| dir.exists()), [false, false, true]);
     // A `moat get` that is still unpacking when its session is over and the next one starts.
     let get = Target::for_now(&state.0, "00000d", &wanted(&["out"])).expect("target");
-    let (_third, _log) = state::SessionDir::create(&state.0, |_| Ok(false)).expect("session");
+    let (_third, _log) = state::SessionDir::create(&state.0, None, |_| Ok(false)).expect("session");
     assert!(get.unfinished().exists());
     let left = get.unfinished().to_owned();
     drop(get);
     fs::create_dir(&left).expect("mkdir");
-    let (_fourth, _log) = state::SessionDir::create(&state.0, |_| Ok(false)).expect("session");
+    let (_fourth, _log) = state::SessionDir::create(&state.0, None, |_| Ok(false)).expect("session");
     assert!(!left.exists(), "nobody works on it");
     for (name, taken) in [("00000c", false), (alive.name.as_str(), true), ("00000a", false)] {
         assert_eq!(is_taken(&state.outputs(), name).expect("read"), taken, "{name}");
