@@ -25,6 +25,27 @@ in with an account or a key of their own.
 
 ## Installing a release
 
+### With Homebrew
+
+On macOS 26 or newer on Apple silicon:
+
+```bash
+brew install moatvm/tap/moat
+```
+
+The formula is in a repository of its own, [moatvm/homebrew-tap](https://github.com/moatvm/homebrew-tap). It builds
+nothing and installs the bundle of the release. `brew upgrade` brings the next version; end your sessions first, because
+the versions of `moat` and of a running session have to match. `brew uninstall moat` removes it.
+
+**Homebrew checks only the SHA-256 in the formula**, not the signature. The maintainer's script checks the signature when
+it changes the formula, so you trust that repository. Whoever does not want that installs by hand, as follows.
+
+It is a formula and not a cask, because macOS would refuse the program of a cask: it has no Developer ID. On Linux the
+formula does not work. Homebrew's directory belongs to a user there, and `moat-vmd` runs nothing that somebody other than
+root can change.
+
+### By hand
+
 Download it, and check that it is what we have released. The key is
 [`allowed_signers`](../deploy/release/allowed_signers) in this repository, and `ssh-keygen` is part of OpenSSH:
 
@@ -141,7 +162,13 @@ What cannot be taken back is in **bold**. The rest can be repeated.
    ```
 
    Look at the draft, then **publish it**.
-7. **crates.io**, last, because its pages link to the repository:
+7. **Homebrew**, in a clone of [moatvm/homebrew-tap](https://github.com/moatvm/homebrew-tap). The script checks the
+   signature and puts the version and the SHA-256 into the formula:
+
+   ```bash
+   ./update.sh 0.4.0       # then commit and push
+   ```
+8. **crates.io**, last, because its pages link to the repository:
 
    ```bash
    cargo login
