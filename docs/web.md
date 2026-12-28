@@ -7,8 +7,8 @@ device](#from-another-device), which is a design.
 a button that ends a session. It is for a second screen first, and [later](#from-another-device) for a phone.
 
 ```bash
-cargo install moatvm-web     # or from a release: docs/release.md
-moat web                     # prints a link for the browser on this machine, runs until Ctrl-C
+brew install moatvm/tap/moat-web     # macOS; or from a release, docs/release.md, or cargo install moatvm-web
+moat web                             # prints a link for the browser on this machine, runs until Ctrl-C
 ```
 
 - **It is optional.** The page and its server are a program of their own, `moat-web`. `moat` has no web server in it,
@@ -22,7 +22,7 @@ moat web                     # prints a link for the browser on this machine, ru
 | | |
 |---|---|
 | The program | the crate `crates/moatvm-web` with the binary `moat-web`. The crate `moatvm` does not depend on it |
-| How to get it | an archive of its own in a release, or `cargo install moatvm-web`. The bundle with `moat` does not have it |
+| How to get it | an archive of its own in a release, on macOS a [formula](release.md#with-homebrew) of its own with Homebrew, or `cargo install moatvm-web`. The bundle with `moat` does not have it |
 | `moat web` | starts `moat-web` with the same arguments. It looks in `MOAT_LIB_DIR` (default `../lib/moat` next to the program), in the directory `moat` is in, and in `PATH`, and says how to get it if it is nowhere. `moat-web` can be started directly, too |
 | When it runs | only as long as the user has it running in a terminal. No service, no start at login, no port that is open without it |
 | When it ends | the sessions go on, as when a terminal closes |

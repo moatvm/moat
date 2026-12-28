@@ -4,7 +4,7 @@ The program `moat-web`, which shows the running sessions of [Moat](https://githu
 same machine: the agent's terminal, its open questions and the log. It is optional, and `moat web` starts it.
 
 ```bash
-cargo install moatvm-web
+cargo install moatvm-web    # or on macOS: brew install moatvm/tap/moat-web
 moat web                    # prints a link, runs until Ctrl-C
 ```
 
