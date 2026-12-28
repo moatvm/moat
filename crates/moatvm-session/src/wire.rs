@@ -19,8 +19,10 @@ use rustix::net::{
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::label::{Label, Names};
+
 /// Changes with every change of the messages. A session that runs keeps the version it was started with.
-pub(crate) const VERSION: u32 = 5;
+pub(crate) const VERSION: u32 = 6;
 
 /// The first message of a connection. The version is read before the rest, which another version may not understand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,9 +91,10 @@ pub(crate) enum Event {
     Failed {
         text: String,
     },
-    /// The agent has the terminal from now on.
+    /// The agent has the terminal from now on. With [`Start::detached`] it has only that of the session.
     Started {
         session: String,
+        label: Option<Label>,
     },
     /// The next `Data` shows the whole screen again.
     Redraw,
@@ -114,6 +117,8 @@ pub(crate) enum Event {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Info {
     pub name: String,
+    /// What the user calls it.
+    pub label: Option<Label>,
     pub agent: String,
     pub state: State,
     /// How many questions wait for the user.
@@ -128,6 +133,12 @@ pub struct Info {
     pub exec: Exec,
     /// Nothing as long as the VM starts, when it has ended, and where nobody knows.
     pub usage: Option<Usage>,
+}
+
+impl Info {
+    pub fn names(&self) -> Names<'_> {
+        Names::new(&self.name, self.label.as_ref())
+    }
 }
 
 /// What the VM of a session takes from this machine, by the machine's own account.
@@ -197,6 +208,10 @@ pub(crate) struct Start<T> {
     pub size: WinSize,
     /// `TERM` and `COLORTERM`.
     pub terminal: Vec<(String, String)>,
+    /// Nobody looks at the agent when it starts: the command only waits for that.
+    pub detached: bool,
+    /// Whether there is a person at a terminal while the session starts.
+    pub watched: bool,
     pub request: T,
 }
 
@@ -271,13 +286,13 @@ mod tests {
     fn encoding_is_stable() {
         let size = WinSize { rows: 24, cols: 80 };
         for (op, json) in [
-            (Op::Info, r#"{"version":5,"op":"info"}"#),
+            (Op::Info, r#"{"version":6,"op":"info"}"#),
             (
                 Op::Attach { size },
-                r#"{"version":5,"op":"attach","size":{"rows":24,"cols":80}}"#,
+                r#"{"version":6,"op":"attach","size":{"rows":24,"cols":80}}"#,
             ),
-            (Op::Dial, r#"{"version":5,"op":"dial"}"#),
-            (Op::Stop, r#"{"version":5,"op":"stop"}"#),
+            (Op::Dial, r#"{"version":6,"op":"dial"}"#),
+            (Op::Stop, r#"{"version":6,"op":"stop"}"#),
         ] {
             let open = Open { version: VERSION, op };
             assert_eq!(serde_json::to_string(&open).expect("encode"), json);

@@ -67,7 +67,7 @@ connection in the session process, and an answer to whose size counts. It can co
 
 | | In the browser |
 |---|---|
-| The list of running sessions with state, CPU, memory and the number of open questions (`moat ls`) | yes |
+| The list of running sessions with [name](attach.md#names), state, CPU, memory and the number of open questions (`moat ls`) | yes |
 | See the agent, and the [setup](setup.md) before it, and type (`moat attach`) | yes |
 | Answer a question: `y`, `o`, `n`, `x` | yes |
 | Answer with `p`, which writes a rule into `moat.toml` | no: `moat-web` refuses it. What changes a file on the host stays in the terminal |
@@ -145,7 +145,7 @@ hold for that as well.
 | `GET /api/sessions` | the list |
 | `GET /api/sessions/<session>/log` | the last 2000 lines of the log, with `?denied` only what was stopped |
 | `GET /api/sessions/<session>/words` | what Moat said in a session that has ended |
-| `POST /api/sessions/<session>/stop` | ends the session |
+| `POST /api/sessions/<session>/stop` | ends the session. `<session>` is always the six digits, not a [name](attach.md#names) |
 | `POST /api/sessions/<session>/view` | attaches. The answer goes on until the view ends, one JSON object per line: at the start a number for the next one, then what has changed on the screen, the first question, what Moat says, and the end |
 | `POST /api/views/<number>/…` | `input`, `size` or `answer` for this view |
 

@@ -33,6 +33,9 @@ pub enum Event<'a> {
     Session {
         /// Its name, which is also in the name of the branch.
         name: &'a str,
+        /// What the user calls it, which is in the name of the branch, too.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        label: Option<&'a str>,
         /// The digest of the image.
         image: &'a str,
         /// The commit the agent starts from.

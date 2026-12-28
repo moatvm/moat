@@ -17,6 +17,7 @@ use tokio::sync::oneshot;
 
 use crate::filter::Filter;
 use crate::keys::{Arrows, Key, Keys};
+use crate::label::{Label, Names};
 use crate::menu::{self, BACK, Menu};
 use crate::outbox::Outbox;
 use crate::tell::{Style, Teller, plain};
@@ -47,6 +48,15 @@ impl Viewed {
     }
 }
 
+/// Whether the user sees the agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shown {
+    /// With this key for the menu.
+    Yes(Key),
+    /// They leave as soon as it runs.
+    Detached,
+}
+
 struct View {
     outbox: Arc<Outbox>,
     display: Mutex<Display>,
@@ -55,6 +65,7 @@ struct View {
     /// The agent does not have the terminal any more.
     done: AtomicBool,
     key: Key,
+    detached: bool,
 }
 
 /// The answers so far: the session may not have taken note of the last one when it sends the next list.
@@ -84,6 +95,8 @@ struct Display {
     sink: Sink<Box<dyn io::Write + Send>>,
     raw: Option<RawMode>,
     session: String,
+    /// What the user calls it.
+    label: Option<Label>,
     /// The menu is shown instead of the agent.
     menu: bool,
     /// The screen does not show what the agent has drawn, until it comes again as a whole.
@@ -104,8 +117,13 @@ struct Display {
     rung: u64,
 }
 
-/// Shows what comes from `stream` until the session is over or the user leaves.
-pub(crate) fn view(stream: UnixStream, key: Key, mut teller: Teller) -> Result<Viewed> {
+/// Shows what comes from `stream` until the session is over or the user leaves. Also returns the name of the session if
+/// the agent has run and goes on.
+pub(crate) fn view(stream: UnixStream, shown: Shown, mut teller: Teller) -> Result<(Viewed, Option<String>)> {
+    let (key, detached) = match shown {
+        Shown::Yes(key) => (key, false),
+        Shown::Detached => (Key::default(), true),
+    };
     let failed = |e| Error::io("show the session", e);
     let view = Arc::new(View {
         outbox: Outbox::start(stream, None).map_err(failed)?,
@@ -113,6 +131,7 @@ pub(crate) fn view(stream: UnixStream, key: Key, mut teller: Teller) -> Result<V
             sink: Sink::new(Box::new(io::stdout()), Some(Filter::default())),
             raw: None,
             session: String::new(),
+            label: None,
             menu: false,
             stale: false,
             questions: Vec::new(),
@@ -127,6 +146,7 @@ pub(crate) fn view(stream: UnixStream, key: Key, mut teller: Teller) -> Result<V
         left: Mutex::new(None),
         done: AtomicBool::new(false),
         key,
+        detached,
     });
     let _signals = Signals::start(&view)?;
     let mut input = None;
@@ -136,18 +156,27 @@ pub(crate) fn view(stream: UnixStream, key: Key, mut teller: Teller) -> Result<V
     view.outbox.give_up();
     view.leave(&mut input, true);
     let left = *view.left.lock().unwrap_or_else(PoisonError::into_inner);
-    let name = view.display().session.clone();
+    let (name, label) = {
+        let display = view.display();
+        (display.session.clone(), display.label.clone())
+    };
     match (result, left) {
         (Ok(None), Some(left)) => {
-            if !name.is_empty() {
-                plain(&format!("the session goes on. Come back with: moat attach {name}"));
+            if name.is_empty() {
+                return Ok((left, None));
             }
-            Ok(left)
+            let handle = Names::new(&name, label.as_ref()).handle();
+            plain(&if detached {
+                format!("the session runs. Show it with: moat attach {handle}")
+            } else {
+                format!("the session goes on. Come back with: moat attach {handle}")
+            });
+            Ok((left, Some(name)))
         }
         (Ok(None), None) => Err(Error::Session(
             "the connection to the session is gone. If it still runs, moat ls shows it".to_owned(),
         )),
-        (Ok(Some(viewed)), _) => Ok(viewed),
+        (Ok(Some(viewed)), _) => Ok((viewed, None)),
         (Err(e), _) => Err(e),
     }
 }
@@ -182,10 +211,16 @@ impl View {
                 Event::Step { text } => teller.step(&text),
                 Event::StepDone => teller.done(),
                 Event::Failed { text } => teller.fail(&text),
-                Event::Started { session } => {
+                Event::Started { session, label } => {
                     teller.hand_over();
                     let mut display = self.display();
                     display.session = session;
+                    display.label = label;
+                    if self.detached {
+                        drop(display);
+                        self.close(Viewed::Left(None));
+                        return Ok(None);
+                    }
                     if input.is_none() {
                         display.raw = Some(RawMode::start()?);
                         let view = Arc::clone(self);
@@ -355,7 +390,8 @@ impl Display {
         if !self.menu {
             return;
         }
-        let menu = menu::draw(&self.session, key, &self.questions, self.selected, terminal::size());
+        let names = Names::new(&self.session, self.label.as_ref());
+        let menu = menu::draw(names, key, &self.questions, self.selected, terminal::size());
         if menu.takes_yes && !self.takes_yes {
             // All of the question is there only now.
             self.since = Instant::now();
@@ -552,6 +588,7 @@ mod tests {
                 sink: Sink::new(Box::new(io::sink()), None),
                 raw: None,
                 session: "3f9a2c".to_owned(),
+                label: None,
                 menu: true,
                 stale: false,
                 questions: vec![question(1)],

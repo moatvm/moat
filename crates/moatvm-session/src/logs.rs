@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 use moatvm_log::{Content, Entry, Line, Reader, Time};
 
 use crate::client::{Choice, choose, files};
+use crate::label::Label;
 use crate::{Error, Result, state};
 
 pub mod text;
@@ -25,6 +26,8 @@ const LOG: &str = "jsonl";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Logged {
     pub name: String,
+    /// What the user calls it, from the first event as well.
+    pub label: Option<Label>,
     /// Whether it still runs.
     pub alive: bool,
     /// How large the log is.
@@ -50,17 +53,34 @@ pub fn all(state: &Path) -> Vec<Logged> {
     logs.into_iter().map(|(_, log)| log).collect()
 }
 
+/// What the user calls the session with this name, as its log says.
+pub(crate) fn label(state: &Path, name: &str) -> Option<Label> {
+    let path = state::logs(state).join(name).with_extension(LOG);
+    logged(state, name, &path, 0).label
+}
+
 fn logged(state: &Path, name: &str, path: &Path, bytes: u64) -> Logged {
     let first = File::open(path).and_then(|file| Reader::new(file).next_line());
-    let (started, agent, repository) = match first {
+    let (started, label, agent, repository) = match first {
         Ok(Some(Line {
-            content: Content::Event(time, Entry::Session { agent, repository, .. }),
+            content:
+                Content::Event(
+                    time,
+                    Entry::Session {
+                        label,
+                        agent,
+                        repository,
+                        ..
+                    },
+                ),
             ..
-        })) => (Some(time), agent, repository),
-        _ => (None, None, None),
+        })) => (Some(time), label, agent, repository),
+        _ => (None, None, None, None),
     };
     Logged {
         name: name.to_owned(),
+        // One that nobody could have given to a session is none.
+        label: label.and_then(|label| label.parse().ok()),
         alive: state::is_alive(state, name),
         bytes,
         started,
@@ -109,7 +129,7 @@ pub enum Next {
 pub fn open(state: &Path, name: Option<&str>, follow: bool) -> Result<Reading> {
     let name = match choose(state, name, ".jsonl")? {
         Choice::Running(session) => session.name,
-        Choice::Ended(name, _) => name,
+        Choice::Ended { name, .. } => name,
     };
     let path = state::logs(state).join(&name).with_extension(LOG);
     let file = File::open(&path).map_err(|e| Error::io(&format!("open {}", path.display()), e))?;
@@ -211,6 +231,7 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
+    use crate::label::Names;
     use crate::state::{SessionDir, prepare};
 
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -227,7 +248,7 @@ mod tests {
         }
 
         fn session(&self) -> (SessionDir, File) {
-            SessionDir::create(&self.0, |_| Ok(false)).expect("create")
+            SessionDir::create(&self.0, None, |_| Ok(false)).expect("create")
         }
 
         /// A file in `sessions/` that was changed so long ago.
@@ -395,6 +416,83 @@ mod tests {
             };
             assert!(error.to_string().contains(want), "{error}");
         }
+    }
+
+    #[test]
+    fn a_session_is_found_by_the_name_from_the_user() {
+        use std::os::unix::net::UnixListener;
+
+        let state = State::new("label");
+        let ended = |name: &str, label: &str| {
+            let first = format!(
+                r#"{{"time":"2026-12-26T20:14:09.123Z","event":"session","name":"{name}","label":"{label}","image":"i","base":"b","mode":"deny","presets":[],"rules":0}}"#
+            );
+            state.file(&format!("{name}.jsonl"), &format!("{first}\n"), DAY);
+        };
+        ended("00000a", "fix-login");
+        ended("00000b", "docs");
+        ended("00000c", "docs");
+        // It starts like the digits of another one.
+        ended("00000d", "ab");
+        state.file("ab0000.jsonl", "", DAY);
+        // Nobody has checked this one.
+        ended("00000e", "x\\u001b[2J");
+        let run = |label: &str| {
+            let label = Some(label.parse().expect("a name"));
+            let (dir, log) = SessionDir::create(&state.0, label, |_| Ok(false)).expect("create");
+            let listener = state::with_address(&dir.socket, |path| UnixListener::bind(path)).expect("bind");
+            (dir, log, listener)
+        };
+        let (longer, ..) = &run("fix-login-2");
+        let (again, ..) = &run("web");
+        ended("00000f", "web");
+        // Not even if only one runs.
+        let alone = State::new("label-alone");
+        let (dir, _log) = alone.session();
+        let _listener = state::with_address(&dir.socket, |path| UnixListener::bind(path)).expect("bind");
+        assert_eq!(open(&alone.0, None, false).expect("the only one").name, dir.name);
+        for typed in ["", "moat/"] {
+            let error = open(&alone.0, Some(typed), false)
+                .map(drop)
+                .expect_err(typed)
+                .to_string();
+            assert!(error.contains("an empty name"), "{error}");
+        }
+
+        let find = |typed: &str| open(&state.0, Some(typed), false).map(|log| log.name);
+        let both = Names::new(&longer.name, longer.label.as_ref());
+        for (typed, want) in [
+            // All of a name counts more than the start of one, even if that session has ended.
+            ("fix-login", "00000a"),
+            ("moat/fix-login-00000a", "00000a"),
+            ("00000a", "00000a"),
+            ("ab", "00000d"),
+            ("ab0000", "ab0000"),
+            // Then one that runs counts more.
+            ("fix", longer.name.as_str()),
+            ("fix-login-", &longer.name),
+            (&both.branch(), &longer.name),
+            (&longer.name, &longer.name),
+            ("web", &again.name),
+        ] {
+            assert_eq!(find(typed).expect(typed), want, "{typed}");
+        }
+        for (typed, want) in [
+            ("docs", "which session? There are docs (00000b), docs (00000c)"),
+            ("do", "which session? There are docs (00000b), docs (00000c)"),
+            ("x", "there is no session x"),
+            ("login", "there is no session login"),
+        ] {
+            let error = find(typed).expect_err(typed).to_string();
+            assert!(error.contains(want), "{typed}: {error}");
+        }
+        let labels = |name: &str| {
+            let logs = all(&state.0);
+            let log = logs.iter().find(|log| log.name == name).expect("a log");
+            log.label.as_ref().map(Label::to_string)
+        };
+        assert_eq!(labels("00000a").as_deref(), Some("fix-login"));
+        assert_eq!((labels("00000e"), labels("ab0000")), (None, None));
     }
 
     #[test]

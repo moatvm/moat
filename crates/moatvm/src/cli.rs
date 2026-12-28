@@ -60,6 +60,9 @@ Arguments:
   <COMMAND>...          A program in the image and its arguments, for example: -- npm test
 
 Options:
+  -d, --detach            Return as soon as the agent runs, and print the session's six digits. moat attach shows it, moat
+                          ls says if it has a question. An agent that asks something waits until somebody attaches.
+                          What it prints is lost when it ends, and only commits come back. In CI, leave this out
       --policy <PRESETS>  Allow more than moat.toml does: a list of presets such as npm,github-read
       --allow <HOST>      Allow everything at a host, or below one with *.example.com. Can be repeated
       --secret <NAME=HOST[:HEADER]>
@@ -73,6 +76,8 @@ Options:
       --agent-version <VERSION>
                           Install this version of claude or codex, such as 1.2.3 or latest, if the image has none.
                           Wins over [agents] in moat.toml
+      --name <NAME>       Call the session this, on top of its six digits: lowercase letters, digits and -. Every command
+                          for a session takes it. The agent sees it, because the branch is moat/<NAME>-<SESSION>
       --setup <FILE>      Run a script of yours in the VM before the agent starts, after the one in moat.toml
       --setup-user <USER>
                           Who runs it there, such as root. Default: the user of the image
@@ -93,6 +98,7 @@ A moat.toml in the repository can open more than you want. Moat shows what it op
 changed one.
 
 On a terminal the session goes on if you leave it (Ctrl-Q, then d) or close the window: moat attach shows it again.
+With --detach it starts like that. This needs no terminal, but without one Moat cannot ask about moat.toml.
 
 On Linux the VM comes from the service moat-vmd, for members of the group moat. Moat itself needs no root.
 ";
@@ -113,7 +119,7 @@ Show a running agent on this terminal. If it is shown on another one, it leaves 
 Usage: moat attach [SESSION]
 
 Arguments:
-  [SESSION]  The name from moat ls, or the start of it. Not needed if only one is running
+  [SESSION]  A session from moat ls: its digits, its name or the start of one. Not needed if only one is running
 
 Ctrl-Q opens Moat's menu: d leaves the agent and lets it go on, s stops it. MOAT_KEY sets another key.
 ";
@@ -124,17 +130,17 @@ Run a program in the VM of a session, next to the agent and with the same user, 
 Usage: moat exec [SESSION] [-- <COMMAND>...]
 
 Arguments:
-  [SESSION]     The name from moat ls, or the start of it. Not needed if only one is running
+  [SESSION]     A session from moat ls: its digits, its name or the start of one. Not needed if only one is running
   <COMMAND>...  The program and its arguments; default a shell
 ";
 
 const USAGE_PULL: &str = "\
-Fetch the commits an agent has made so far, as the branch moat/<SESSION>. The agent goes on.
+Fetch the commits an agent has made so far, as the branch moat/<SESSION> or moat/<NAME>-<SESSION>. The agent goes on.
 
 Usage: moat pull [SESSION]
 
 Arguments:
-  [SESSION]  The name from moat ls, or the start of it. Not needed if only one is running
+  [SESSION]  A session from moat ls: its digits, its name or the start of one. Not needed if only one is running
 ";
 
 const USAGE_STOP: &str = "\
@@ -143,7 +149,7 @@ End an agent, fetch its work and end its VM.
 Usage: moat stop [SESSION]
 
 Arguments:
-  [SESSION]  The name from moat ls, or the start of it. Not needed if only one is running
+  [SESSION]  A session from moat ls: its digits, its name or the start of one. Not needed if only one is running
 ";
 
 const USAGE_LOG: &str = "\
@@ -153,7 +159,7 @@ Usage: moat log [OPTIONS] [SESSION]
        moat log prune [--older-than <DAYS>]
 
 Arguments:
-  [SESSION]  The name from moat ls --all, or the start of it. Not needed if only one is running
+  [SESSION]  A session from moat ls --all: its digits, its name or the start of one. Not needed if only one is running
 
 Options:
       --denied  Only what was stopped
@@ -253,7 +259,7 @@ where
         Ok(command) => {
             let result = match command {
                 Command::Help(_) | Command::Version => Ok(EXIT_OK),
-                Command::Run(args) => run::run(args),
+                Command::Run(args) => run::run(args, out),
                 Command::SessionProcess => run::session_process(),
                 Command::NetworkProcess => run::network_process(),
                 Command::List { all } => sessions::list(all, out),
@@ -344,7 +350,7 @@ fn parse_list(args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
 
 fn parse_log(args: impl Iterator<Item = OsString>) -> Result<Command, Misuse> {
     let mut args = args.peekable();
-    // No session has this name: they consist of hexadecimal digits.
+    // No session has this name: see [`moatvm_session::Label`].
     if args.next_if(|arg| arg == "prune").is_some() {
         return parse_prune(args);
     }
@@ -479,6 +485,13 @@ fn parse_run(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misuse
             "--secret" => run.secrets.push(secret(&take()?).map_err(misuse)?),
             "--image" => run.image = Some(take()?),
             "--setup" => run.setup = Some(take()?),
+            "--name" => {
+                let label = take()?;
+                let label = label
+                    .parse()
+                    .map_err(|why| misuse(format!("--name {label:?}: {why}")))?;
+                run.name = Some(label);
+            }
             "--setup-user" => {
                 let user = take()?;
                 if !is_user(&user) {
@@ -497,6 +510,7 @@ fn parse_run(mut args: impl Iterator<Item = OsString>) -> Result<Command, Misuse
                 }
                 run.agent_version = Some(version);
             }
+            "-d" | "--detach" => run.detach = true,
             "--subscription" => run.subscription = true,
             "--trust-policy" => run.trust_policy = true,
             _ if name.starts_with('-') => return Err(misuse(format!("unknown option '{name}'"))),
@@ -634,19 +648,21 @@ mod tests {
             ],
             image: Some("oci:/a=b".to_owned()),
             subscription: true,
+            detach: true,
             trust_policy: true,
             setup: Some("./a=b.sh".to_owned()),
             setup_user: Some("0:adm".to_owned()),
             agent_version: Some("0.180.0".to_owned()),
+            name: Some("fix-login".parse().expect("a name")),
             args: strings(&["-p", "--image=x", "--"]),
         };
         for args in [
             "run --policy npm,github-read --allow a.example.com --allow *.example.net --secret A_KEY=a.example.com \
-             --secret B=b.example.net:X-Key --image oci:/a=b --subscription --trust-policy --setup ./a=b.sh --setup-user 0:adm \
-             --agent-version 0.180.0 codex -- -p --image=x --",
+             --secret B=b.example.net:X-Key --image oci:/a=b --subscription -d --trust-policy --setup ./a=b.sh --setup-user 0:adm \
+             --agent-version 0.180.0 --name fix-login codex -- -p --image=x --",
             "run codex --policy=npm --policy=github-read --allow=a.example.com --allow=*.example.net \
-             --secret=A_KEY=A.example.com --secret=B=b.example.net:X-Key --image=oci:/a=b --subscription --trust-policy \
-             --setup=./a=b.sh --setup-user=0:adm --agent-version=0.180.0 -- -p --image=x --",
+             --secret=A_KEY=A.example.com --secret=B=b.example.net:X-Key --image=oci:/a=b --subscription --detach --trust-policy \
+             --setup=./a=b.sh --setup-user=0:adm --agent-version=0.180.0 --name=fix-login -- -p --image=x --",
         ] {
             let args: Vec<_> = args.split_whitespace().collect();
             assert_eq!(parse(&args), Ok(Command::Run(want.clone())), "{args:?}");
@@ -672,12 +688,18 @@ mod tests {
             ("run claude fix", "come after --"),
             ("run claude --image", "needs a value"),
             ("run claude --subscription=yes", "takes no value"),
+            ("run claude --detach=yes", "takes no value"),
             ("run shell --subscription", "for claude and codex"),
             ("run --subscription -- npm", "for claude and codex"),
             ("run claude --agent-version", "needs a value"),
             ("run claude --agent-version npm:evil@1", "neither a whole version"),
             ("run shell --agent-version latest", "for claude and codex"),
             ("run --agent-version latest -- claude", "for claude and codex"),
+            ("run claude --name", "needs a value"),
+            ("run claude --name Fix", "a name has lowercase letters"),
+            ("run claude --name=", "a name has lowercase letters"),
+            ("run claude --name prune", "is a command"),
+            ("run claude --name facade", "the six digits of a session"),
             ("run claude --setup", "needs a value"),
             ("run claude --setup-user root", "is for the script of --setup"),
             ("run claude --setup a --setup-user a/b", "not a user"),

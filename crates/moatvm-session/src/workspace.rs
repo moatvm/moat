@@ -255,16 +255,18 @@ impl Repository {
         user::output(self.git(&self.root).args(args), SHORT).map(|text| text.trim_end_matches('\n').to_owned())
     }
 
-    /// Whether there is a branch already that a session with this name would take for its own. An older session can have
-    /// left it, and [`import`](Self::import) could move it.
+    /// Whether there is a branch already that a session with this name would take for its own, whatever the user calls
+    /// it. An older session can have left it, and [`import`](Self::import) could move it.
     pub(crate) fn has_result_of(&self, session: &str) -> Result<bool> {
-        let branch = format!("refs/heads/moat/{session}");
+        let moat = "refs/heads/moat";
         let there = self.ask(&[
             "for-each-ref",
             "--count=1",
             "--format=%(refname)",
-            &branch,
-            &format!("{branch}-*"),
+            &format!("{moat}/{session}"),
+            &format!("{moat}/{session}-*"),
+            &format!("{moat}/*-{session}"),
+            &format!("{moat}/*-{session}-*"),
         ]);
         there
             .map(|there| !there.is_empty())

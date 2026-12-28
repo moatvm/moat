@@ -48,6 +48,7 @@ impl Project {
         agent.install = None;
         let machine = machine();
         let spec = Spec {
+            label: None,
             image: BASE_IMAGE.parse().expect("image"),
             agent,
             policy: agent::policy(
@@ -793,6 +794,101 @@ fn images_go_when_nobody_uses_them() {
     assert_eq!(said(&["images"]).1.lines().count(), 1);
     let left = "find state/images -name '*.ext4'; ls state/images/tmp";
     assert_eq!(project.sh(left), "", "it is still on the disk");
+}
+
+/// Nobody looks when it starts, and it has a name.
+#[test]
+#[ignore = "needs more than cargo test: make test-session"]
+fn a_session_starts_detached_and_is_found_by_its_name() {
+    let project = Project::new("detached");
+    get_image(&project);
+    let text = |output: &Output| {
+        let out = [output.stdout.as_slice(), output.stderr.as_slice()].concat();
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    // From a script.
+    let script = "echo new >new; git add new; git commit -qm new; echo \"$TERM\" $(stty size); \
+                  curl -s https://docs.rs/; read -r word";
+    let run = ["-d", "--name", "fix-login", "shell", "--", "-c", script];
+    let (code, out, err, _) = moat_run(&project, &run, &[]);
+    assert_eq!(code, Some(0), "{err}");
+    let digits = out.strip_suffix('\n').expect("a line");
+    assert!(
+        digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{out:?}"
+    );
+    assert!(
+        err.contains("starting the VM") && err.contains("moat attach fix-login"),
+        "{err}"
+    );
+
+    // The agent asks for something, and nobody is there.
+    let start = Instant::now();
+    let ls = loop {
+        let ls = text(&moat(&["ls"]));
+        if ls.contains("1 question") {
+            break ls;
+        }
+        assert!(start.elapsed() < MINUTE, "{ls}");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert!(ls.starts_with("SESSION  NAME       AGENT"), "{ls}");
+    assert!(
+        ls.contains(&format!("{digits}   fix-login  ")) && ls.contains("detached, 1 question"),
+        "{ls}"
+    );
+
+    let (code, out, err, _) = moat_run(&project, &run, &[]);
+    assert_eq!((code, out.as_str()), (Some(125), ""), "{err}");
+    assert!(
+        err.contains(&format!("session {digits} is called fix-login already")),
+        "{err}"
+    );
+
+    let mut attach = command(from_env("MOAT"));
+    attach.args(["attach", "fix-login"]).env("TERM", "xterm-256color");
+    let mut terminal = Terminal::new(40, 120, attach);
+    terminal.wait_for("xterm-256color 24 80");
+    terminal.type_in(b"\x11");
+    terminal.wait_for(&format!("fix-login ({digits})"));
+    terminal.wait_for("docs.rs");
+    terminal.type_in(b"d");
+    terminal.wait_for("Come back with: moat attach fix-login");
+    assert!(terminal.finish(MINUTE).success());
+
+    let branch = format!("moat/fix-login-{digits}");
+    let pulled = moat(&["pull", "fix"]);
+    assert!(
+        text(&pulled).contains(&format!("1 commit on the branch {branch}")),
+        "{pulled:?}"
+    );
+    let stopped = moat(&["stop", "fix-login"]);
+    assert!(
+        stopped.status.success() && text(&stopped).contains(&branch),
+        "{stopped:?}"
+    );
+    assert_eq!(project.sh(&format!("git show {branch}:new")), "new");
+    let log = moat(&["log", &branch]);
+    assert!(
+        text(&log).starts_with(&format!("session fix-login ({digits}), ")),
+        "{log:?}"
+    );
+
+    // At a terminal, and the name is free again.
+    let mut run = command(from_env("MOAT"));
+    run.args(["run", "--detach", "--name=fix-login", "shell"])
+        .current_dir(&project.0);
+    run.env("TERM", "xterm-256color");
+    let mut terminal = Terminal::new(30, 100, run);
+    terminal.wait_for("Show it with: moat attach fix-login");
+    assert!(terminal.finish(MINUTE).success());
+    assert!(text(&moat(&["ls"])).contains("detached"));
+    assert!(moat(&["stop"]).status.success());
+
+    // It fails before there is anything to come back to.
+    let (code, out, err, _) = moat_run(&project, &["-d", "shell", "--image", "./nowhere"], &[]);
+    assert_eq!((code, out.as_str()), (Some(125), ""), "{err}");
+    assert_clean();
 }
 
 /// Claude Code goes on when the terminal it was started in is closed.

@@ -23,6 +23,7 @@ use tokio::net::unix::pipe;
 use tokio::runtime::Runtime;
 
 use crate::agent::Agent;
+use crate::label::Label;
 #[cfg(target_os = "macos")]
 use crate::pulse::{self, Pulse};
 use crate::server::{About, Server};
@@ -106,6 +107,8 @@ pub struct Machine {
 /// One session.
 #[derive(Debug)]
 pub struct Spec {
+    /// What the user calls the session.
+    pub label: Option<Label>,
     pub image: Reference,
     pub agent: Agent,
     /// If the agent has to be installed, it also gets what that needs.
@@ -187,6 +190,7 @@ impl Session {
     /// `server` lets others in as soon as the session has a name.
     pub fn start(machine: &Machine, spec: Spec, server: &Arc<Server>, progress: &dyn Fn(Progress<'_>)) -> Result<Self> {
         let Spec {
+            label,
             image,
             agent,
             mut policy,
@@ -205,7 +209,7 @@ impl Session {
             }
         }
 
-        let (dir, log) = SessionDir::create(&machine.state, |name| repository.has_result_of(name))?;
+        let (dir, log) = SessionDir::create(&machine.state, label, |name| repository.has_result_of(name))?;
         let log = Arc::new(Log::new(log, MAX_LOG));
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -215,6 +219,7 @@ impl Session {
         let signals = Signals::start(runtime.handle(), &[&dir.socket, &dir.work], Some(server.goodbye()))?;
         let about = About {
             name: dir.name.clone(),
+            label: dir.label.clone(),
             agent: agent.name.clone(),
             repository: repository.root().to_owned(),
             base: repository.base().to_owned(),
@@ -249,6 +254,7 @@ impl Session {
         let presets: Vec<_> = policy.presets.iter().map(|preset| preset.name()).collect();
         log.record(&Event::Session {
             name: &dir.name,
+            label: dir.label.as_ref().map(Label::as_str),
             image: &image.digest.to_string(),
             base: repository.base(),
             mode: match policy.mode {
@@ -270,7 +276,8 @@ impl Session {
             ));
             progress(Progress::Step("waiting for you"));
         };
-        let ask = server.has_terminal().then_some(&ask as &dyn Fn());
+        // Not if a script has started it: nobody would answer, and it would wait for ever.
+        let ask = server.is_watched().then_some(&ask as &dyn Fn());
         // Before the VM: without the key it needs no disk, and what is there stays as it is.
         let sign_in = sign_in.and_then(|sign_in| match Keeper::new(&sign_in, &machine.state, ask) {
             Ok(keeper) => Some((sign_in, keeper)),
@@ -425,7 +432,7 @@ impl Session {
 
     /// The branch for the result, in the VM as well as in the user's repository.
     pub fn branch(&self) -> String {
-        format!("moat/{}", self.dir.name)
+        self.dir.names().branch()
     }
 
     /// Where the session log is.
@@ -542,7 +549,7 @@ impl Session {
         #[cfg(target_os = "macos")]
         drop(pulse);
         drop(server);
-        let branch = format!("moat/{}", dir.name);
+        let branch = dir.names().branch();
 
         let failed = |e| Error::io("prepare for the result", e);
         let import = dir.work.join("import");

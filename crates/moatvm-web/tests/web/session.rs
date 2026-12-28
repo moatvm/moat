@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 
 /// The name of the session.
 pub const NAME: &str = "3f9a2c";
+/// What the user calls it.
+pub const LABEL: &str = "fix-login";
 
 /// Waits until something is so.
 pub fn wait_for(what: &str, mut is: impl FnMut() -> bool) {
@@ -82,7 +84,7 @@ impl Fake {
                 while self.lock().is_slow {
                     thread::sleep(Duration::from_millis(10));
                 }
-                send(&stream, &json!({"event": "started", "session": NAME}));
+                send(&stream, &json!({"event": "started", "session": NAME, "label": LABEL}));
                 while let Ok(Some(frame)) = frame::read(&stream) {
                     let mut inner = self.lock();
                     match frame.kind {
@@ -108,6 +110,7 @@ impl Fake {
         json!({
             "event": "info",
             "name": NAME,
+            "label": LABEL,
             "agent": "claude",
             "state": if is_attached { "attached" } else { "detached" },
             "questions": inner.questions,
@@ -219,6 +222,9 @@ impl Setup {
             fs::set_permissions(state.join(dir), fs::Permissions::from_mode(0o700)).expect("chmod");
         }
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).expect("chmod");
+        let work = state.join("work").join(NAME);
+        fs::create_dir_all(&work).expect("mkdir");
+        fs::write(work.join("label"), json!(LABEL).to_string()).expect("write");
 
         let fake = Arc::new(Fake::default());
         let listener = UnixListener::bind(state.join("run").join(NAME)).expect("a socket");

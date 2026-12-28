@@ -45,6 +45,16 @@ pub(crate) fn environment() -> Vec<(String, String)> {
     ["TERM", "COLORTERM"].into_iter().filter_map(value).collect()
 }
 
+/// The size and the environment of the terminal that the agent gets. Without a terminal of the user's it is one as most
+/// are, and whoever attaches later changes the size.
+pub(crate) fn for_agent() -> (WinSize, Vec<(String, String)>) {
+    if interactive() {
+        return (size(), environment());
+    }
+    let term = ("TERM".to_owned(), "xterm-256color".to_owned());
+    (WinSize { rows: 24, cols: 80 }, vec![term])
+}
+
 /// The terminal passes every key on as it is, until this is dropped.
 pub struct RawMode(Termios);
 

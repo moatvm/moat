@@ -26,6 +26,7 @@ use rustix::process::{Signal, geteuid, getpid, kill_process, setsid};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::label::Label;
 use crate::outbox::Outbox;
 use crate::screen::{Screen, clamp};
 use crate::signals::{Goodbye, Signals};
@@ -52,6 +53,8 @@ pub struct Server {
     shared: Arc<Shared>,
     /// Whether this process belongs to nobody's terminal.
     background: bool,
+    /// Whether there is a person at the terminal it was started from.
+    watched: bool,
     listener: Mutex<Option<Listener>>,
 }
 
@@ -93,6 +96,8 @@ struct Inner {
     environment: Vec<(String, String)>,
     /// The terminal the session was started from, until the agent runs.
     first: Option<Arc<Outbox>>,
+    /// Whether that one only waits until the agent runs, and does not show it.
+    detached: bool,
     /// Everybody who gets to know how the session goes on.
     followers: Vec<Arc<Outbox>>,
     /// Keeps what the session says, for when nobody is there.
@@ -112,11 +117,22 @@ enum Phase {
 #[derive(Clone, Default)]
 pub(crate) struct About {
     pub name: String,
+    pub label: Option<Label>,
     pub agent: String,
     pub repository: PathBuf,
     pub base: String,
     pub object_format: String,
     pub exec: Exec,
+}
+
+impl About {
+    /// The message that the agent runs.
+    fn started(&self) -> Vec<u8> {
+        wire::encode(&Event::Started {
+            session: self.name.clone(),
+            label: self.label.clone(),
+        })
+    }
 }
 
 struct Terminal {
@@ -174,7 +190,7 @@ impl Input {
 impl Server {
     /// For a session that runs in the terminal, the pipe or the job it was started in.
     pub fn foreground() -> Self {
-        Self::new(false, WinSize { rows: 24, cols: 80 }, Vec::new())
+        Self::new(false, false, WinSize { rows: 24, cols: 80 }, Vec::new())
     }
 
     /// For a session process of its own, which [`crate::client::start`] has started: takes the connection to the terminal from
@@ -192,10 +208,11 @@ impl Server {
         // From now on the terminal, its window and its shell can go.
         setsid().map_err(|e| failed(e.into()))?;
 
-        let server = Self::new(true, start.size, start.terminal);
+        let server = Self::new(true, start.watched, start.size, start.terminal);
         let outbox = Outbox::start(stream, Some(PATIENCE)).map_err(failed)?;
         let mut inner = server.shared.lock();
         inner.first = Some(Arc::clone(&outbox));
+        inner.detached = start.detached;
         inner.followers.push(Arc::clone(&outbox));
         drop(inner);
         let shared = Arc::clone(&server.shared);
@@ -203,7 +220,7 @@ impl Server {
         Ok((server, start.request))
     }
 
-    fn new(background: bool, size: WinSize, environment: Vec<(String, String)>) -> Self {
+    fn new(background: bool, watched: bool, size: WinSize, environment: Vec<(String, String)>) -> Self {
         Self {
             shared: Arc::new(Shared {
                 inner: Mutex::new(Inner {
@@ -217,6 +234,7 @@ impl Server {
                     size: clamp(size),
                     environment,
                     first: None,
+                    detached: false,
                     followers: Vec::new(),
                     words: None,
                 }),
@@ -225,6 +243,7 @@ impl Server {
                 resizing: Mutex::new(()),
             }),
             background,
+            watched,
             listener: Mutex::new(None),
         }
     }
@@ -232,6 +251,11 @@ impl Server {
     /// Whether the agent gets a terminal that others can attach to.
     pub fn has_terminal(&self) -> bool {
         self.background
+    }
+
+    /// Whether somebody is there to answer while the session starts. Later somebody can attach.
+    pub(crate) fn is_watched(&self) -> bool {
+        self.watched
     }
 
     /// Lets others in, at `path`. `words` is a new file for what the session says.
@@ -512,7 +536,11 @@ impl Shared {
             in_use: true,
         };
         if let Some(outbox) = inner.first.take() {
-            terminal.show_on(outbox, &inner.session.name);
+            if inner.detached {
+                outbox.push(inner.session.started());
+            } else {
+                terminal.show_on(outbox, &inner.session);
+            }
         }
         inner.terminal = Some(terminal);
         inner.show_questions();
@@ -690,6 +718,7 @@ impl Shared {
         let inner = self.lock();
         let About {
             name,
+            label,
             agent,
             repository,
             base,
@@ -720,6 +749,7 @@ impl Shared {
         });
         Info {
             name,
+            label,
             agent,
             state,
             questions,
@@ -754,7 +784,7 @@ impl Shared {
             followers.retain(|follower| !Arc::ptr_eq(follower, &before));
         }
         terminal.screen.resize(size);
-        terminal.show_on(Arc::clone(outbox), &session.name);
+        terminal.show_on(Arc::clone(outbox), session);
         inner.show_questions();
         drop(inner);
         self.tell_size(false);
@@ -906,10 +936,8 @@ impl Terminal {
             .is_some_and(|attached| Arc::ptr_eq(attached, outbox))
     }
 
-    fn show_on(&mut self, outbox: Arc<Outbox>, session: &str) {
-        outbox.push(wire::encode(&Event::Started {
-            session: session.to_owned(),
-        }));
+    fn show_on(&mut self, outbox: Arc<Outbox>, session: &About) {
+        outbox.push(session.started());
         outbox.push_data(&self.screen.redraw(true));
         self.attached = Some(outbox);
     }

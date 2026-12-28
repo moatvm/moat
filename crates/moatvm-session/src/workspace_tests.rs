@@ -27,7 +27,8 @@ static GUEST: LazyLock<PathBuf> = LazyLock::new(|| {
         .expect("start the guest");
     // Its standard input stays open as long as this process lives.
     std::mem::forget(child);
-    while !socket.exists() {
+    // That the file is there is not enough: it is made a moment before anybody listens.
+    while UnixStream::connect(&socket).is_err() {
         std::thread::sleep(Duration::from_millis(5));
     }
     socket
@@ -258,7 +259,17 @@ fn the_name_of_an_older_branch_is_not_free() {
     let setup = Setup::new("reuse");
     let taken = |name: &str| setup.repository.has_result_of(name).expect("Git");
     setup.user("git branch moat/00000a private; git branch moat/00000b-2 private; git branch moat/00000cd private");
-    for (name, want) in [("00000a", true), ("00000b", true), ("00000c", false), ("00000d", false)] {
+    setup.user(
+        "git branch moat/fix-it-00000e private; git branch moat/fix-00000f-2 private; git branch moat/x00000d private",
+    );
+    for (name, want) in [
+        ("00000a", true),
+        ("00000b", true),
+        ("00000c", false),
+        ("00000d", false),
+        ("00000e", true),
+        ("00000f", true),
+    ] {
         assert_eq!(taken(name), want, "{name}");
     }
     setup.user("git pack-refs --all");

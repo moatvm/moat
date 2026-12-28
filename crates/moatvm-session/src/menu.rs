@@ -10,6 +10,7 @@ use serde::Serialize;
 use unicode_width::UnicodeWidthStr;
 
 use crate::keys::Key;
+use crate::label::Names;
 
 /// What a key means as an answer to `question`, if it means anything.
 pub(crate) fn answer(question: &Question, key: u8) -> Option<Answer> {
@@ -75,7 +76,7 @@ struct Room {
 /// is no yes.
 ///
 /// `selected` is the key that Enter stands for. If it is not offered, that is [`BACK`].
-pub(crate) fn draw(session: &str, key: Key, questions: &[Question], selected: u8, size: WinSize) -> Menu {
+pub(crate) fn draw(session: Names<'_>, key: Key, questions: &[Question], selected: u8, size: WinSize) -> Menu {
     let (rows, cols) = (usize::from(size.rows), usize::from(size.cols).max(1));
     let lay_out = |url, yes| {
         let (text, keys) = lay_out(session, key, questions, selected, Room { url, yes });
@@ -148,7 +149,7 @@ fn height(menu: &str, cols: usize) -> usize {
 }
 
 /// Returns the text and the keys in it.
-fn lay_out(session: &str, key: Key, questions: &[Question], selected: u8, room: Room) -> (String, Vec<u8>) {
+fn lay_out(session: Names<'_>, key: Key, questions: &[Question], selected: u8, room: Room) -> (String, Vec<u8>) {
     let words = questions.first().map(Words::new);
     let answers: Vec<_> = words
         .iter()
@@ -159,7 +160,7 @@ fn lay_out(session: &str, key: Key, questions: &[Question], selected: u8, room: 
         (
             b'd',
             "d".to_owned(),
-            format!("leave: the agent goes on (back with moat attach {session})"),
+            format!("leave: the agent goes on (back with moat attach {})", session.handle()),
         ),
         (b's', "s".to_owned(), "stop the agent and fetch its work".to_owned()),
     ];
@@ -330,6 +331,11 @@ fn ask(out: &mut String, words: &Words, open: usize, room: Room) {
 mod tests {
     use super::*;
 
+    const NAMES: Names<'_> = Names {
+        name: "3f9a2c",
+        label: None,
+    };
+
     fn question(about: About) -> Question {
         Question {
             id: 1,
@@ -351,13 +357,23 @@ mod tests {
         })
     }
 
+    #[test]
+    fn a_name_from_the_user_is_shown() {
+        let label = "fix-login".parse().expect("a name");
+        let names = Names::new("3f9a2c", Some(&label));
+        let size = WinSize { rows: 24, cols: 80 };
+        let menu = draw(names, Key::default(), &[], BACK, size).text;
+        assert!(menu.contains("session fix-login (3f9a2c)"), "{menu}");
+        assert!(menu.contains("(back with moat attach fix-login)"), "{menu}");
+    }
+
     /// The menu without the bold print.
     fn text(questions: &[Question]) -> String {
         text_on(24, questions)
     }
 
     fn text_on(rows: u16, questions: &[Question]) -> String {
-        draw("3f9a2c", Key::default(), questions, BACK, WinSize { rows, cols: 80 })
+        draw(NAMES, Key::default(), questions, BACK, WinSize { rows, cols: 80 })
             .text
             .replace(YES, "")
             .replace(NO, "")
@@ -414,7 +430,7 @@ mod tests {
     fn enter_stands_for_what_is_selected() {
         let size = |rows| WinSize { rows, cols: 80 };
         let menu =
-            |selected, rows, questions: &[Question]| draw("3f9a2c", Key::default(), questions, selected, size(rows));
+            |selected, rows, questions: &[Question]| draw(NAMES, Key::default(), questions, selected, size(rows));
         let asks = [destination(false, None)];
         assert_eq!(menu(BACK, 24, &asks).keys, *b"yopnxds\x11\x1b");
         assert_eq!(menu(BACK, 24, &[]).keys, *b"ds\x11\x1b");
@@ -493,7 +509,7 @@ mod tests {
         // With one row less there is no yes, instead of a yes to a URL without its host and the start of its path.
         for (rows, takes_yes) in [(26, true), (25, false), (15, false)] {
             let size = WinSize { rows, cols: 80 };
-            let menu = draw("3f9a2c", Key::default(), &[longest(None)], BACK, size);
+            let menu = draw(NAMES, Key::default(), &[longest(None)], BACK, size);
             assert_eq!(menu.takes_yes, takes_yes, "{rows}: {}", menu.text);
             assert_eq!(menu.text.contains("  yes, "), takes_yes, "{rows}: {}", menu.text);
             let path = menu.text.contains(&format!("{start}{}", "y".repeat(LEAST_PATH - 1)));
@@ -507,7 +523,7 @@ mod tests {
             ..destination(true, None)
         };
         let size = WinSize { rows: 24, cols: 80 };
-        assert!(draw("3f9a2c", Key::default(), &[long], BACK, size).takes_yes);
+        assert!(draw(NAMES, Key::default(), &[long], BACK, size).takes_yes);
         let wide = text_on(60, &[longest(None)]);
         assert!(wide.contains("yyy... (99000 more characters)\r\n"), "{wide}");
         let usual = text(&[destination(false, None)]);
