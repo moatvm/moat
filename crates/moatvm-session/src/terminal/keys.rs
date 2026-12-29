@@ -4,8 +4,8 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::fence::Place;
-use crate::menu::BACK;
+use crate::terminal::fence::Place;
+use crate::terminal::menu::BACK;
 
 /// The longest sequence that is held back until it is clear what it is.
 const MAX_SEQUENCE: usize = 64;

@@ -12,8 +12,8 @@ use moatvm_proto::WinSize;
 use serde::Serialize;
 use unicode_width::UnicodeWidthChar;
 
-use crate::filter::{Asked, Filter};
-use crate::modes::Modes;
+use crate::terminal::filter::{Asked, Filter};
+use crate::terminal::modes::Modes;
 
 /// How many lines above the screen are kept.
 const HISTORY: usize = 1000;

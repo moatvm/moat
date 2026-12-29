@@ -19,7 +19,7 @@ use rustix::net::{
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::label::{Label, Names};
+use crate::state::label::{Label, Names};
 
 /// Changes with every change of the messages. A session that runs keeps the version it was started with.
 pub(crate) const VERSION: u32 = 6;

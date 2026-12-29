@@ -21,7 +21,7 @@ claude = "2.1.352"                          # default for both: latest
 codex = "0.180.0"
 ```
 
-The code is in [`moatvm-session`](../crates/moatvm-session), `src/setup.rs`.
+The code is in [`moatvm-session`](../crates/moatvm-session), `src/agent/setup.rs`.
 
 ## The steps
 

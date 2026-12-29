@@ -11,15 +11,15 @@ use moatvm_proxy::Proxy;
 use rustix::process::{getegid, geteuid};
 
 use super::*;
-use crate::client::{self, Found, Running};
-use crate::keys::Key;
-use crate::menu;
-use crate::pty::Pty;
-use crate::remote::{End, Look, Remote, Typed};
-use crate::setup::{self, Origin, Script, Step};
+use crate::agent::setup::{self, Origin, Script, Step};
+use crate::attach::client::{self, Found, Running};
+use crate::attach::remote::{End, Look, Remote, Typed};
+use crate::attach::view::Viewed;
 use crate::state::{self, SessionDir};
+use crate::terminal::keys::Key;
+use crate::terminal::menu;
+use crate::terminal::pty::Pty;
 use crate::terminal::{self, Streams};
-use crate::view::Viewed;
 use crate::workspace::{
     self,
     tests::{guest, guest_socket},
@@ -31,9 +31,9 @@ const STATE: &str = "MOAT_TEST_STATE";
 const SCRIPT: &str = "MOAT_TEST_SCRIPT";
 const NEXT: &str = "\n%%\n";
 
-const RUN: &str = "server::tests::run_process";
-const ATTACH: &str = "server::tests::attach_process";
-const DETACHED: &str = "server::tests::detached_process";
+const RUN: &str = "attach::server::tests::run_process";
+const ATTACH: &str = "attach::server::tests::attach_process";
+const DETACHED: &str = "attach::server::tests::detached_process";
 
 /// Moat's directory for one test, and what runs there.
 struct Setup {
@@ -259,7 +259,12 @@ fn proxy(server: &Arc<Server>, runtime: &tokio::runtime::Runtime, state: &Path) 
 fn run_process() {
     let Some(script) = from_env(SCRIPT) else { return };
     let mut command = Command::new(std::env::current_exe().expect("this program"));
-    command.args(["--exact", "--ignored", "--nocapture", "server::tests::session_process"]);
+    command.args([
+        "--exact",
+        "--ignored",
+        "--nocapture",
+        "attach::server::tests::session_process",
+    ]);
     println!("<{:?}>", client::start(command, Key::default(), script).expect("run"));
 }
 
@@ -268,7 +273,12 @@ fn run_process() {
 fn detached_process() {
     let Some(script) = from_env(SCRIPT) else { return };
     let mut command = Command::new(std::env::current_exe().expect("this program"));
-    command.args(["--exact", "--ignored", "--nocapture", "server::tests::session_process"]);
+    command.args([
+        "--exact",
+        "--ignored",
+        "--nocapture",
+        "attach::server::tests::session_process",
+    ]);
     println!("<{:?}>", client::start_detached(command, script).expect("run"));
 }
 
@@ -1223,7 +1233,7 @@ fn in_the_foreground(setup: &Setup, script: &str) -> Child {
     let pipe = std::process::Stdio::piped;
     let mut command = Command::new(std::env::current_exe().expect("this program"));
     command.args(["--exact", "--ignored", "--nocapture"]);
-    command.arg("server::tests::foreground_process");
+    command.arg("attach::server::tests::foreground_process");
     command.env(STATE, &setup.state).env(SCRIPT, script);
     command.stdin(pipe()).stdout(pipe()).stderr(pipe());
     command.spawn().expect("start")

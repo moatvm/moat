@@ -17,14 +17,14 @@ use moatvm_proxy::Answer;
 use moatvm_proxy::Question;
 use tokio::sync::Notify;
 
-use crate::outbox::Outbox;
-use crate::screen::{Screen, clamp};
-use crate::view::{Answered, READING};
-use crate::wire::{self, Control, Event};
+use crate::attach::outbox::Outbox;
+use crate::attach::view::{Answered, READING};
+use crate::attach::wire::{self, Control, Event};
+use crate::terminal::screen::{Screen, clamp};
 
-pub use crate::menu::{Choice, Words};
-pub use crate::screen::{Cursor, Picture, Run};
-pub use crate::typing::{Action, Modifiers, Mouse, Pressed, Typed};
+pub use crate::terminal::menu::{Choice, Words};
+pub use crate::terminal::screen::{Cursor, Picture, Run};
+pub use crate::terminal::typing::{Action, Modifiers, Mouse, Pressed, Typed};
 
 /// How many of the lines that the session says are kept until somebody looks.
 const MAX_WORDS: usize = 200;
@@ -157,7 +157,7 @@ impl Remote {
             self.0.tell_focus(&mut inner);
             return true;
         }
-        let bytes = crate::typing::encode(typed, inner.screen.modes(), inner.screen.size());
+        let bytes = crate::terminal::typing::encode(typed, inner.screen.modes(), inner.screen.size());
         if bytes.is_empty() || !inner.has_terminal {
             return true;
         }
@@ -192,7 +192,7 @@ impl Remote {
         };
         let answer = u8::try_from(key)
             .ok()
-            .and_then(|key| crate::menu::answer(&shown.question, key));
+            .and_then(|key| crate::terminal::menu::answer(&shown.question, key));
         let Some(answer) = answer.filter(|&answer| answer != Answer::Policy) else {
             return false;
         };
@@ -296,7 +296,7 @@ impl Shared {
     /// heard something else from the terminal that the session was on before.
     fn tell_focus(&self, inner: &mut Inner) {
         let Some(on) = inner.focus else { return };
-        let bytes = crate::typing::encode(&Typed::Focus(on), inner.screen.modes(), inner.screen.size());
+        let bytes = crate::terminal::typing::encode(&Typed::Focus(on), inner.screen.modes(), inner.screen.size());
         if bytes.is_empty() {
             inner.focus_is_told = false;
         } else if !inner.focus_is_told && inner.has_terminal && self.outbox.has_space() {

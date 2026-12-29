@@ -1,4 +1,4 @@
-//! Archives that an attacker could send. The way through a guest is in `workspace_tests.rs`.
+//! Archives that an attacker could send. The way through a guest is in `workspace/tests.rs`.
 
 use std::os::unix::fs::{PermissionsExt, symlink};
 

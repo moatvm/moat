@@ -1,5 +1,9 @@
 //! Puts the parts together, in the order in which they depend on each other.
 
+mod pulse;
+mod timezone;
+mod vm;
+
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, PipeReader};
@@ -23,21 +27,22 @@ use rustix::process::{Resource, getrlimit, setrlimit};
 use tokio::net::unix::pipe;
 use tokio::runtime::Runtime;
 
-use crate::agent::Agent;
-use crate::label::Label;
-use crate::output::{self, Fetched, Target, Unpacked, Wanted};
 #[cfg(target_os = "macos")]
-use crate::pulse::{self, Pulse};
-use crate::server::{About, Server};
-use crate::setup::{self, Install, Origin, Script, Step};
-use crate::sign_ins::{Keeper, SignIn};
-use crate::signals::Signals;
+use self::pulse::Pulse;
+use self::timezone::TimeZone;
+use self::vm::{Kept, MEMORY_MIB, NewVm, Source, Vm};
+use crate::agent::Agent;
+use crate::agent::setup::{self, Install, Origin, Script, Step};
+use crate::agent::sign_ins::{Keeper, SignIn};
+use crate::attach::server::{About, Server};
+use crate::output::{self, Fetched, Target, Unpacked, Wanted};
+use crate::state::label::Label;
 use crate::state::{self, SessionDir};
 use crate::terminal::Streams;
-use crate::timezone::{self, TimeZone};
-use crate::vm::{Kept, MEMORY_MIB, NewVm, Source, Vm};
+use crate::terminal::signals::Signals;
+use crate::workspace::agreed;
 use crate::workspace::{self, GUEST_DIR, Imported, Repository};
-use crate::{Error, Result, agreed, terminal, user};
+use crate::{Error, Result, terminal, user};
 
 /// The log takes this much. After that the session lets nothing through any more.
 const MAX_LOG: u64 = 1 << 30;

@@ -19,17 +19,17 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::agent::SHELL;
-use crate::keys::Key;
-use crate::label::{Fit, Label, Names};
+use crate::attach::remote::Remote;
+use crate::attach::view::{self, Shown, Viewed};
+use crate::attach::wire::{self, Event, Info, Op, Open, Start, State, VERSION};
 use crate::output::{self, Target, Unpacked, Wanted};
-use crate::remote::Remote;
-use crate::screen::clamp;
-use crate::signals::Signals;
-use crate::tell::Teller;
+use crate::state::label::{Fit, Label, Names};
 use crate::terminal::Streams;
+use crate::terminal::keys::Key;
+use crate::terminal::screen::clamp;
+use crate::terminal::signals::Signals;
+use crate::terminal::tell::Teller;
 use crate::user::{self, User};
-use crate::view::{self, Shown, Viewed};
-use crate::wire::{self, Event, Info, Op, Open, Start, State, VERSION};
 use crate::workspace::{self, GUEST_DIR, Imported, Repository};
 use crate::{Error, Result, logs, state, terminal};
 

@@ -5,7 +5,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::{Error, Result, client, state, workspace};
+use crate::attach::client;
+use crate::{Error, Result, state, workspace};
 
 /// A directory of the outputs.
 #[derive(Clone, Debug, PartialEq, Eq)]

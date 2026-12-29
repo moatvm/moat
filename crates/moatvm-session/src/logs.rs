@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime};
 
 use moatvm_log::{Content, Entry, Line, Reader, Time};
 
-use crate::client::{Choice, choose, files};
-use crate::label::Label;
+use crate::attach::client::{Choice, choose, files};
+use crate::state::label::Label;
 use crate::{Error, Result, state};
 
 pub mod text;
@@ -231,7 +231,7 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
-    use crate::label::Names;
+    use crate::state::label::Names;
     use crate::state::{SessionDir, prepare};
 
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);

@@ -1,6 +1,10 @@
 //! What Moat knows about the agents it runs: the command, the environment, the preset and the credentials. The design is
 //! in `docs/agents.md`.
 
+pub(crate) mod secret;
+pub mod setup;
+pub mod sign_ins;
+
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -10,7 +14,7 @@ use moatvm_proxy::Secret;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::setup::Install;
+use crate::agent::setup::Install;
 use crate::workspace::GUEST_DIR;
 use crate::{Error, Result};
 
@@ -142,7 +146,7 @@ impl fmt::Display for Provider {
 pub enum Access {
     /// With an API key. The proxy puts it in; the VM has only a placeholder.
     ApiKey(String),
-    /// The user signs in inside the VM. Moat never sees the credentials ([`crate::sign_ins`]).
+    /// The user signs in inside the VM. Moat never sees the credentials ([`crate::agent::sign_ins`]).
     Subscription,
 }
 

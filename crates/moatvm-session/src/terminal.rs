@@ -1,5 +1,18 @@
 //! Connects a program in the guest with the standard streams of this process.
 
+pub(crate) mod fence;
+pub(crate) mod filter;
+pub(crate) mod keys;
+pub(crate) mod menu;
+pub(crate) mod modes;
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+pub(crate) mod pty;
+pub(crate) mod screen;
+pub(crate) mod signals;
+pub mod tell;
+pub(crate) mod typing;
+
 use std::io::{self, IsTerminal, Read, Write};
 use std::os::fd::AsFd;
 use std::sync::Arc;
@@ -11,8 +24,8 @@ use moatvm_proto::{Exec, Exit, WinSize, printable};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::termios::{OptionalActions, Termios, tcgetattr, tcgetwinsize, tcsetattr};
 
-use crate::filter::Filter;
-use crate::signals::Signals;
+use crate::terminal::filter::Filter;
+use crate::terminal::signals::Signals;
 use crate::{Error, Result};
 
 /// SIGHUP, as the guest knows it: the program's output has nowhere to go any more.
@@ -308,7 +321,7 @@ mod pty_tests {
     use rustix::process::{getegid, geteuid};
 
     use super::*;
-    use crate::pty::Pty;
+    use crate::terminal::pty::Pty;
     use crate::workspace::tests::guest;
 
     const SCRIPT: &str = r#"printf '\033]52;c;AAAA\007'; stty size; stty raw -echo
