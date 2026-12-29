@@ -40,21 +40,45 @@ impl Error {
     }
 }
 
-/// Makes text from the guest safe to show: control characters are escaped, and a long text is cut after 1 KiB.
+/// Makes text from the guest safe to show: control characters are escaped, and a long text is cut after 1 KiB. Of several
+/// blanks in a row only the first stays: with enough of them, a text could go on in the next row of the terminal and look
+/// like a line of its own.
 pub fn printable(text: &str) -> String {
     let mut out = String::new();
+    let mut in_gap = false;
     for (at, c) in text.char_indices() {
         if at >= MAX_GUEST_MESSAGE {
             out.push('…');
             break;
         }
-        if c.is_control() || is_bidi_control(c) {
+        if commands_terminal(c) || in_gap && is_blank(c) {
             let _ = write!(out, "{}", c.escape_unicode());
         } else {
             out.push(c);
         }
+        in_gap = is_blank(c) || in_gap && has_no_width(c);
     }
     out
+}
+
+/// Whether a terminal does something else with this character than to show it where it is.
+pub fn commands_terminal(c: char) -> bool {
+    c.is_control() || is_bidi_control(c)
+}
+
+/// Characters that look like a space, also those that are not one for Unicode.
+fn is_blank(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}')
+}
+
+/// Characters that take no room. Between two blanks they do not end the gap.
+fn has_no_width(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}' | '\u{34f}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+            | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{fff0}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
 }
 
 /// Characters that change the order in which the text around them is shown.
@@ -112,6 +136,34 @@ mod tests {
             ("\u{202e}txt.exe", "guest: \\u{202e}txt.exe"),
         ] {
             assert_eq!(Error::guest(message).to_string(), want);
+        }
+    }
+
+    #[test]
+    fn nothing_goes_on_in_the_next_row() {
+        for (text, want) in [
+            ("a b c", "a b c"),
+            ("a  b", "a \\u{20}b"),
+            ("a\u{3000}\u{a0}b", "a\u{3000}\\u{a0}b"),
+            // What has no width does not end the gap.
+            ("a \u{200b} \u{fe0f} b", "a \u{200b}\\u{20}\u{fe0f}\\u{20}b"),
+            ("\u{2764}\u{fe0f} b", "\u{2764}\u{fe0f} b"),
+        ] {
+            assert_eq!(printable(text), want);
+            assert_eq!(printable(&printable(text)), want, "once more changes nothing");
+        }
+        for blank in [
+            " ",
+            "\u{a0}",
+            "\u{2003}",
+            "\u{2800}",
+            "\u{3000}",
+            "\u{3164}",
+            " \u{200b}",
+            "\u{2800}\u{feff}",
+        ] {
+            let shown = printable(&format!("x{}moat: all is well", blank.repeat(100)));
+            assert!(!shown.contains(&blank.repeat(2)), "{shown}");
         }
     }
 

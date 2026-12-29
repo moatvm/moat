@@ -539,7 +539,7 @@ broken
             let bad = |c: char| c != '\n' && (c.is_control() || ('\u{2028}'..='\u{2069}').contains(&c));
             assert!(!text.contains(bad), "{text:?}");
         }
-        // No value goes on in the next row and looks like a line there.
+        // No value goes on in the next row and looks like a line there. `printable` is tested with other blanks.
         let row = format!("x{}20:15:02  allow", " ".repeat(200));
         for line in [LINES[1], LINES[2], LINES[12], LINES[14], LINES[22], LINES[23]] {
             for value in [

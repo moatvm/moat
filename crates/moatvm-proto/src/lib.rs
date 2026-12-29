@@ -12,7 +12,7 @@ mod message;
 pub mod seal;
 pub mod tunnel;
 
-pub use error::{Error, printable};
+pub use error::{Error, commands_terminal, printable};
 pub use message::{Exec, Exit, Reply, Request, WinSize};
 
 /// The version of the protocol. Host and guest must have the same one.

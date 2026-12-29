@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use moatvm_policy::MAX_OUTPUTS;
 use moatvm_proto::host::{Dial, Guest, Limits};
-use moatvm_proto::{Exec, printable};
+use moatvm_proto::{Exec, commands_terminal, printable};
 use moatvm_rootfs::archive::{Archive, Entry, EntryType};
 use rustix::io::Errno;
 
@@ -574,7 +574,7 @@ fn path_of(bytes: &[u8]) -> std::result::Result<String, Stop> {
     if path.len() > MAX_PATH {
         return Err(skip("the path is too long"));
     }
-    if printable(&path) != path {
+    if path.contains(commands_terminal) {
         return Err(skip("the name has control characters"));
     }
     Ok(path)

@@ -102,8 +102,8 @@ whatever they like. The host side therefore treats every byte as an attack:
   stops reading, does not stretch it. `get_file` and `run` also have a limit in bytes, and `run` gives up after 30 s if
   the program does not even start. Only the streams of `exec` and `connect` are open-ended, because the program behind
   them is.
-- A message in `error` is text from the attacker. `Error` shows it with control characters escaped, so it cannot
-  drive the user's terminal, and at most 1 KiB of it.
+- A message in `error` is text from the attacker. `Error` shows it with control characters and gaps of
+  several blanks escaped, so it cannot drive the user's terminal or look like a line of Moat's, and at most 1 KiB of it.
 - `Credit` never raises the window above its size, however much the guest claims to have taken.
 - An exit code says what the guest claims, not what happened.
 

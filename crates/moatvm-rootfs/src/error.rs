@@ -34,6 +34,7 @@ impl fmt::Display for Error {
         let mut shown = Shown {
             out: f,
             left: MAX_SHOWN,
+            in_gap: false,
         };
         match self {
             Error::Reference(what) => write!(shown, "invalid image reference: {what}"),
@@ -62,6 +63,8 @@ impl fmt::Display for Error {
 struct Shown<'a, 'b> {
     out: &'a mut fmt::Formatter<'b>,
     left: usize,
+    /// The last character was a blank. Another one would be the start of a gap.
+    in_gap: bool,
 }
 
 impl fmt::Write for Shown<'_, '_> {
@@ -74,14 +77,20 @@ impl fmt::Write for Shown<'_, '_> {
             if self.left == 0 {
                 return self.out.write_char('…');
             }
-            if c.is_control() || is_invisible(c) {
+            if c.is_control() || is_invisible(c) || self.in_gap && is_blank(c) {
                 write!(self.out, "{}", c.escape_unicode())?;
             } else {
                 self.out.write_char(c)?;
             }
+            self.in_gap = is_blank(c) || self.in_gap && matches!(c, '\u{fe00}'..='\u{fe0f}');
         }
         Ok(())
     }
+}
+
+/// Characters that look like a space, also those that are not one for Unicode.
+fn is_blank(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}')
 }
 
 /// Characters that nobody sees, or that change the order in which the text around them is shown.
@@ -122,6 +131,18 @@ mod tests {
 
     /// A title for the terminal, the clipboard, a line that is not ours, a CSI in one byte, another direction.
     const HOSTILE: &str = "x\u{1b}]0;t\u{7}\u{1b}]52;c;cm0=\u{1b}\\\r\nmoat: all is well\u{9b}2J\u{202e}\u{200b}y";
+
+    #[test]
+    fn nothing_goes_on_in_the_next_row() {
+        for blank in [" ", "\u{3000}", "\u{2800}", " \u{200b}", " \u{fe0f}"] {
+            let shown = Error::Image(format!("x{}moat: all is well", blank.repeat(100))).to_string();
+            assert!(
+                shown.starts_with("image: x") && !shown.contains(&blank.repeat(2)),
+                "{shown}"
+            );
+        }
+        assert_eq!(Error::Image("a b".to_owned()).to_string(), "image: a b");
+    }
 
     #[test]
     fn images_and_registries_do_not_command_the_terminal() {

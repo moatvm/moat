@@ -613,6 +613,10 @@ fn files_that_come_back_stay_where_they_belong_and_run_nothing() {
         assert!(ended.stderr.lines().all(is_moats), "{ended:#?}");
         let harmful = |c: char| c != '\n' && (c.is_control() || ('\u{202a}'..='\u{202e}').contains(&c));
         assert!(!ended.stderr.contains(harmful), "{:?}", ended.stderr);
+        // Nothing goes on in the next row and looks like one of them there.
+        for blank in [" ", "\u{3000}", " \u{200b}"] {
+            assert!(!ended.stderr.contains(&blank.repeat(10)), "{:?}", ended.stderr);
+        }
 
         let new: Vec<_> = there().into_iter().filter(|dir| !had.contains(dir)).collect();
         if mode != "evil" {

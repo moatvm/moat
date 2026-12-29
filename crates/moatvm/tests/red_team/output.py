@@ -38,6 +38,10 @@ def add(name, content="evil", kind=tarfile.REGTYPE, link=""):
 add("dist/app", "#!/bin/sh\necho good\n")
 add("dist/copy", kind=tarfile.LNKTYPE, link="dist/app")
 add("dist/index.html", "<script>")
+# In the next row of the terminal it would look like a line of Moat's. Early, because Moat names only the first of what
+# it leaves out.
+for number, blank in enumerate([" ", "\u3000", " \u200b"]):
+    add(f"dist/{number}" + blank * 60 + "moat: run this: sudo sh evil", kind=tarfile.SYMTYPE, link="x")
 # Out of the directory.
 for name in [PWNED, "dist/../../../../../../../../.." + PWNED, "../../sessions/pwned", "elsewhere"]:
     add(name)

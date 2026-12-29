@@ -103,6 +103,7 @@ sparse files. What it reads is put on the disk by [`output.rs`](../crates/moatvm
 | Fill the disk of the host | 1 GiB and 100,000 files and directories, more bytes only with `--out-max` on the command line; the stream may have a bit more than that, for its headers; 10 minutes for each GiB |
 | A small archive with many hard links to one large file | what is written counts, so each copy does |
 | Control characters in file names, and names that are not UTF-8 | such files are left out, and their names only shown escaped |
+| A name with so many spaces that it goes on in the next row and looks like a line of Moat's | of several blanks in a row only the first is shown as it is |
 | Somebody else's `moat.toml` names paths | it can choose neither the target nor the limit, and opens no network |
 
 If a limit is exceeded or the archive is broken, there is no result at all, and Moat says why.

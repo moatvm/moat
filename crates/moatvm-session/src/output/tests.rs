@@ -346,6 +346,21 @@ fn only_some_of_what_is_left_out_is_named() {
 }
 
 #[test]
+fn names_do_not_make_up_a_line() {
+    let state = State::new("row");
+    let gap = " ".repeat(80);
+    let link = entry(b'2', format!("out/x{gap}moat: y").as_bytes(), "x", b"");
+    let archive = [link, file("out/a  b", "two spaces are fine")].concat();
+    let got = state.unpack(&archive, &wanted(&["out"])).expect("unpack");
+    assert_eq!((got.files, got.left_out), (1, 1), "{got:?}");
+    assert!(
+        got.notes[0].starts_with("out/x ") && !got.notes[0].contains("  "),
+        "{got:?}"
+    );
+    assert_eq!(state.names("outputs/4be1c0/out"), ["a  b"]);
+}
+
+#[test]
 fn a_directory_of_the_user_has_to_be_free() {
     let state = State::new("dir");
     let at = |name: &str| Wanted::new(vec!["out".to_owned()], Some(state.0.join(name)), None);

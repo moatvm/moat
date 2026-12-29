@@ -100,8 +100,8 @@ Much of the log comes from the guest: names, paths, methods. In the file they ar
 that away again. So `moat log` escapes everything once more before it prints it; otherwise a path could move the cursor,
 change colors or make up a line of the log. Paths are shown as they are in a URL, with `%20` for a space: with enough
 spaces, a path could go on in the next row of the terminal and look like a line of its own there. For the same reason
-names of hosts, of setup scripts and of the paths of `[output]` have `\u{20}` for it. A text is cut after 1 KiB, which
-`…` shows; `--json` has all of it.
+names of hosts, of setup scripts and of the paths of `[output]` have `\u{20}` for it, and everywhere else only the first
+of several blanks in a row stays. A text is cut after 1 KiB, which `…` shows; `--json` has all of it.
 
 The file can be large. It is read line by line, and a line that is longer than any event can be (256 KiB) is skipped. A
 broken line does not end the output: `moat log` says which one it is and goes on. With `--json` that goes to standard
