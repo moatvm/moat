@@ -37,9 +37,10 @@ Every listener takes TLS, HTTP and HTTP for a proxy (`CONNECT` and absolute URLs
    its headers and the announced length of its body have to fit. A body without a length counts while it is sent.
 6. **The log.** The decision is recorded before anything is sent. If that fails, the request is refused.
 7. **The new request.** Hop-by-hop headers (with `Upgrade`) are removed, and headers that ask a server for another
-   method, path or host (`X-HTTP-Method-Override`, `X-Original-URL`, `X-Forwarded-Host`, ...). `Host` and the length of
-   the body (or that it comes in chunks) are written by the proxy, so the destination cannot read the request in another
-   way than the proxy did.
+   method, path or host (`X-HTTP-Method-Override`, `X-Original-URL`, `X-Forwarded-Host`, ...). This holds for every
+   spelling of a name that some servers take for the same, such as `X_HTTP_Method_Override`: for them whatever is not a
+   letter or a digit is one sign. `Host` and the length of the body (or that it comes in chunks) are written by the
+   proxy, so the destination cannot read the request in another way than the proxy did.
 8. **The connection.** The proxy resolves the name itself and connects to a public address of it. Private, loopback,
    link-local, ULA, Tailscale (`100.64.0.0/10`) and reserved ranges are refused, also as IPv4 in IPv6, and so is
    `168.63.129.16`, the public address behind which a VM at Azure reaches the platform. So are the networks of the
@@ -56,19 +57,20 @@ refused`. If a name resolves to an address that is not public, the response says
 
 - **Only the session's credentials.** The header a secret is for may hold exactly its placeholder, alone or as a bearer
   token. Anything else there is refused, because it would be somebody else's account (attack 2), and so is every other
-  header with credentials: `Authorization`, `Cookie`, and names that end in `token`, `key`, `secret`, `password` or
-  `credentials`, such as `PRIVATE-TOKEN` or `X-Goog-Api-Key`. `Set-Cookie` headers do not reach the guest, since it
-  could not send the cookie back. A host the session has a secret for is always treated this way, whatever allowed the
-  request, and gets nothing over unencrypted HTTP. `anthropic:subscription` and `openai:subscription` turn this off: the
-  credentials pass through unread.
+  header with credentials, also in [another spelling](#the-way-of-a-request): `Authorization`, `Cookie`, and names that
+  end in `token`, `key`, `secret`, `password` or `credentials`, such as `PRIVATE-TOKEN` or `X-Goog-Api-Key`.
+  `Set-Cookie` headers do not reach the guest, since it could not send the cookie back. A host the session has a secret
+  for is always treated this way, whatever allowed the request, and gets nothing over unencrypted HTTP.
+  `anthropic:subscription` and `openai:subscription` turn this off: the credentials pass through unread.
 - **No body**, for presets that only read.
 - **A header with a fixed value**, for services that would pass on what they get: `Disable-Module-Fetch` for Go's module
   mirror and `User-Agent` for PyPI ([why](policy.md#services-that-pass-something-on)). The proxy replaces whatever the
   guest has sent there. For PyPI it also spells the path anew.
 - **A checked body**, for `POST /v1/messages/**` of the Anthropic API. Some fields make Anthropic's servers contact
   another server, which would be a leak the proxy cannot see: sources of type `url`, `mcp_servers` and the web fetch
-  tool. The body is read as a whole (at most 32 MB) and refused if it has one of them. It must not be compressed, so
-  Claude Code in the VM needs `CLAUDE_CODE_GZIP_REQUEST_BODIES=0`. This holds with a subscription as well.
+  tool. The body is read as a whole (at most 32 MB) and refused if it has one of them. It must not be compressed: any
+  `Content-Encoding` other than `identity`, in any of several headers, is refused. So Claude Code in the VM needs
+  `CLAUDE_CODE_GZIP_REQUEST_BODIES=0`. This holds with a subscription as well.
 - **The same for the Responses API of OpenAI** (`POST /v1/responses`), but the other way around: there is a list of the
   tools a request may declare, because many of OpenAI's hosted tools contact others
   ([agents.md](agents.md#the-preset-openai)).

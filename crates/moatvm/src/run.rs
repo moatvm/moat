@@ -444,7 +444,9 @@ fn read_script(path: &Path) -> io::Result<Origin> {
     Ok(Origin::Host { name, content })
 }
 
-/// The commits of a session in words.
+/// The commits of a session in words, and how to look at them. Whoever has made them must not be able to hide anything
+/// from that command: `git log -p` shows nothing of what a merge has changed by itself, and a tag that came with the
+/// repository can have the name of a commit that is cut short, but not that of a whole one.
 pub fn describe(result: &Imported) -> String {
     let Imported {
         base,
@@ -453,12 +455,11 @@ pub fn describe(result: &Imported) -> String {
         unchanged,
         ..
     } = result;
-    // Not HEAD: the session can have started from another commit.
-    let base = base.get(..12).unwrap_or(base);
+    // `base` is not HEAD: the session can have started from another commit.
     let what = if *commits == 1 { "commit" } else { "commits" };
     let nothing_new = if *unchanged { ", as before" } else { "" };
     format!(
-        "{commits} {what} on the branch {branch}{nothing_new}. Review them before you use them: git log -p {base}..{branch}"
+        "{commits} {what} on the branch {branch}{nothing_new}. Review them before you use them: git diff {base} {branch}"
     )
 }
 
@@ -535,6 +536,31 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    /// The command for the review names the whole commit, for which no tag can be taken, and compares the files instead of
+    /// going through the commits. What Git shows then is tested in the red-team suite.
+    #[test]
+    fn the_command_for_the_review_hides_nothing() {
+        let result = |commits, unchanged| Imported {
+            base: "0e5cbc8a".repeat(5),
+            branch: "moat/4be1c0".to_owned(),
+            unchanged,
+            commit: "00".repeat(20),
+            commits,
+        };
+        let review = format!(
+            "Review them before you use them: git diff {} moat/4be1c0",
+            "0e5cbc8a".repeat(5)
+        );
+        assert_eq!(
+            describe(&result(1, false)),
+            format!("1 commit on the branch moat/4be1c0. {review}")
+        );
+        assert_eq!(
+            describe(&result(2, true)),
+            format!("2 commits on the branch moat/4be1c0, as before. {review}")
+        );
+    }
 
     #[test]
     fn a_subscription_has_to_be_asked_for() {

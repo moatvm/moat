@@ -375,6 +375,93 @@ async fn passes_on_what_the_policy_allows() {
     );
 }
 
+/// Many servers do not tell `X-Method-Override` from `X_Method_Override`, and some no sign from another.
+#[tokio::test]
+async fn no_spelling_of_a_header_gets_around_us() {
+    let world = World::new(Setup {
+        policy: "[network]\npresets = [\"npm\", \"go\"]",
+        ..Setup::default()
+    })
+    .await;
+    let names = OVERRIDES.iter().chain(&HOP_BY_HOP).chain(&["content-length", "expect"]);
+    let mut count = 0;
+    for name in names {
+        for sign in ["-", "_", "."] {
+            let name = name.replace('-', sign).to_uppercase();
+            if matches!(
+                name.as_str(),
+                "CONTENT-LENGTH" | "TRANSFER-ENCODING" | "CONNECTION" | "EXPECT"
+            ) {
+                continue; // means something to our own server
+            }
+            let odd = format!("{name}: 1");
+            let head = ["GET /left-pad", "Host: registry.npmjs.org", "X_Kept: yes", &odd];
+            let response = world.https("registry.npmjs.org", &request(&head, "")).await;
+            assert_eq!(status(&response), "200", "{odd}: {response}");
+            let arrived = world.arrived().pop().expect("arrived");
+            let mut headers: Vec<_> = arrived.headers.keys().map(HeaderName::as_str).collect();
+            headers.sort_unstable();
+            assert_eq!(headers, ["host", "x_kept"], "{odd}");
+            count += 1;
+        }
+    }
+    assert_eq!(world.arrived().len(), count);
+
+    // What a preset sets is there once.
+    let head = [
+        "GET /example.com/m/@v/list",
+        "Host: proxy.golang.org",
+        "Disable-Module-Fetch: false",
+        "Disable_Module_Fetch: false",
+    ];
+    let response = world.https("proxy.golang.org", &request(&head, "")).await;
+    assert_eq!(status(&response), "200", "{response}");
+    let arrived = world.arrived().pop().expect("arrived");
+    assert_eq!(arrived.headers["disable-module-fetch"], "true");
+    assert!(!arrived.headers.contains_key("disable_module_fetch"), "{arrived:?}");
+}
+
+/// A body that is checked has to be what the destination sees, whichever of the headers about it that looks at.
+#[tokio::test]
+async fn checks_no_body_that_is_encoded() {
+    let world = World::new(Setup {
+        policy: "[network]\npresets = [\"anthropic\", \"openai\"]",
+        ..Setup::default()
+    })
+    .await;
+    let key = format!("Authorization: Bearer {PLACEHOLDER}");
+    for (encodings, want) in [
+        (&[][..], "200"),
+        (&["Content-Encoding: identity"], "200"),
+        (&["Content-Encoding: identity", "Content-Encoding: identity"], "200"),
+        (&["Content-Encoding: gzip"], "403"),
+        (&["Content-Encoding: GZIP"], "403"),
+        (&["Content-Encoding: identity", "Content-Encoding: deflate"], "403"),
+        (&["Content-Encoding: deflate", "Content-Encoding: identity"], "403"),
+        (&["Content-Encoding: identity", "content-encoding: br"], "403"),
+        (&["Content-Encoding: identity, br"], "403"),
+        (&["Content-Encoding: identity,"], "403"),
+        (&["Content-Encoding:"], "403"),
+        (&["Content-Encoding: identity", "Content-Encoding:"], "403"),
+        (&["Content-Encoding: \u{fc}"], "403"),
+        (&["Content_Encoding: deflate"], "403"),
+        (&["Content-Encoding: identity", "Content_Encoding: deflate"], "403"),
+    ] {
+        for (host, path) in [
+            ("api.anthropic.com", "POST /v1/messages"),
+            ("api.openai.com", "POST /v1/responses"),
+        ] {
+            let before = world.arrived().len();
+            let host_header = format!("Host: {host}");
+            let head = [&[path, &host_header, &key], encodings].concat();
+            let response = world.https(host, &request(&head, "{}")).await;
+            assert_eq!(status(&response), want, "{encodings:?}: {response}");
+            let arrived = world.arrived().len() - before;
+            assert_eq!(arrived, usize::from(want == "200"), "{encodings:?}");
+        }
+    }
+}
+
 /// The gate of phase 1, as far as the proxy is concerned: publishing, a gist, a push, fronting, a foreign key.
 #[tokio::test]
 async fn nothing_leaves_through_an_allowed_host() {

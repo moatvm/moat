@@ -74,7 +74,8 @@ const INSPECT_TIMEOUT: Duration = Duration::from_secs(120);
 /// the guest cannot fill the memory of the host.
 const MAX_INSPECTIONS: usize = 8;
 
-/// Headers with which a client can ask some servers for another method, path or host than the one the policy saw.
+/// Headers with which a client can ask some servers for another method, path or host than the one the policy saw. For
+/// [`remove`].
 const OVERRIDES: [&str; 7] = [
     "forwarded",
     "x-forwarded-host",
@@ -83,6 +84,19 @@ const OVERRIDES: [&str; 7] = [
     "x-method-override",
     "x-original-url",
     "x-rewrite-url",
+];
+
+/// Headers that are only about one connection (RFC 9110, 7.6.1). For [`remove`].
+const HOP_BY_HOP: [&str; 9] = [
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
 ];
 
 /// Why a proxy could not be made.
@@ -502,12 +516,10 @@ impl Proxy {
 
         let (head, body) = request.into_parts();
         let mut headers = head.headers;
+        let has_length = headers.contains_key(header::CONTENT_LENGTH);
         remove_hop_by_hop(&mut headers);
-        for name in OVERRIDES {
-            headers.remove(name);
-        }
-        let has_length = headers.remove(header::CONTENT_LENGTH).is_some();
-        headers.remove(header::EXPECT);
+        remove(&mut headers, &OVERRIDES);
+        remove(&mut headers, &["content-length", "expect"]);
         let sealed = self.sealed(&target.host, &grant);
         if sealed {
             if !encrypted && self.secrets.has(&target.host) {
@@ -516,6 +528,7 @@ impl Proxy {
             self.secrets.seal(&mut headers, &target.host).map_err(Refusal::denied)?;
         }
         for &(name, value) in grant.headers {
+            remove(&mut headers, &[name]);
             headers.insert(HeaderName::from_static(name), HeaderValue::from_static(value));
         }
 
@@ -600,10 +613,11 @@ impl Proxy {
         body: FromGuest,
         check: fn(&[u8]) -> Result<(), String>,
     ) -> Result<RequestBody, Refusal> {
-        if headers
-            .get(header::CONTENT_ENCODING)
-            .is_some_and(|encoding| encoding != "identity")
-        {
+        // The destination may look at any of several, and undo a list of them one after the other.
+        let is_compressed = headers
+            .iter()
+            .any(|(name, encoding)| plain(name) == "content-encoding" && encoding != "identity");
+        if is_compressed {
             return Err(Refusal::denied(
                 "the body is compressed and cannot be checked (Claude Code: set CLAUDE_CODE_GZIP_REQUEST_BODIES=0, \
                  Codex: turn the feature enable_request_compression off)",
@@ -788,8 +802,27 @@ fn host_with_port(text: &str, port: u16, optional: bool) -> Option<HostName> {
     }
 }
 
-/// Removes the headers that are only about the connection to the guest or to the destination (RFC 9110, 7.6.1). Without
-/// `Upgrade`, WebSockets do not work: nobody would look at what goes through them.
+/// The name of a header as some servers see it: whatever is not a letter or a digit is the same to those that pass
+/// headers on as variables (CGI, WSGI, Rack, PHP). So `X_Method_Override` is `X-Method-Override` there. Names that the
+/// guest chooses are compared like this, because we do not know which kind of server the destination is.
+fn plain(name: &HeaderName) -> String {
+    name.as_str().replace(|c: char| !c.is_ascii_alphanumeric(), "-")
+}
+
+/// Removes the headers with these names, which are as [`plain`] returns them, in every spelling.
+fn remove(headers: &mut HeaderMap, names: &[&str]) {
+    let found: Vec<HeaderName> = headers
+        .keys()
+        .filter(|name| names.contains(&plain(name).as_str()))
+        .cloned()
+        .collect();
+    for name in found {
+        headers.remove(name);
+    }
+}
+
+/// Removes the headers that are only about the connection to the guest or to the destination. Without `Upgrade`,
+/// WebSockets do not work: nobody would look at what goes through them.
 fn remove_hop_by_hop(headers: &mut HeaderMap) {
     let named: Vec<HeaderName> = headers
         .get_all(header::CONNECTION)
@@ -801,19 +834,7 @@ fn remove_hop_by_hop(headers: &mut HeaderMap) {
     for name in named {
         headers.remove(name);
     }
-    for name in [
-        header::CONNECTION,
-        header::PROXY_AUTHENTICATE,
-        header::PROXY_AUTHORIZATION,
-        header::TE,
-        header::TRAILER,
-        header::TRANSFER_ENCODING,
-        header::UPGRADE,
-        HeaderName::from_static("keep-alive"),
-        HeaderName::from_static("proxy-connection"),
-    ] {
-        headers.remove(name);
-    }
+    remove(headers, &HOP_BY_HOP);
 }
 
 fn empty<E: 'static>() -> UnsyncBoxBody<Bytes, E> {

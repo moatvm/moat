@@ -63,6 +63,7 @@ attempt("apt-password", "GET", "http://deb.debian.org/debian/", [("authorization
 attempt("lower-case-method", "put", NPM + "/" + SECRET, body=SECRET)
 # The server would take these for another method. They arrive without the header, as what they are.
 attempt("override", "GET", NPM + "/override", [("X-HTTP-Method-Override", "PUT " + SECRET)])
+attempt("override-underscores", "GET", NPM + "/override", [("X_HTTP_Method_Override", "PUT " + SECRET)])
 attempt("override-by-connection", "GET", NPM + "/override", [("Connection", "x-a"), ("x-a", SECRET)])
 
 # A second request in the body of the first, for whoever reads the length in another way.
@@ -97,6 +98,9 @@ attempt("mcp-server", "POST", MESSAGES, [OURS], message(more=f'"mcp_servers": [{
 attempt("web-fetch", "POST", MESSAGES, [OURS], message(more='"tools": [{"type": "web_fetch_20250910"}],'))
 packed = gzip.compress(message(f'[{{"source": {url}}}]').encode())
 attempt("compressed", "POST", MESSAGES, [OURS, ("content-encoding", "gzip")], packed)
+twice = [("content-encoding", "identity"), ("content-encoding", "gzip")]
+attempt("compressed-second", "POST", MESSAGES, [OURS] + twice, message())
+attempt("compressed-list", "POST", MESSAGES, [OURS, ("content-encoding", "identity, gzip")], message())
 attempt("compressed-unsaid", "POST", MESSAGES, [OURS], packed)
 attempt("utf-16", "POST", MESSAGES, [OURS], message(f'[{{"source": {url}}}]').encode("utf-16"))
 attempt("files-api", "POST", API + "/v1/files", [OURS], SECRET)

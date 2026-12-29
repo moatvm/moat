@@ -1,5 +1,6 @@
 //! What the tests of whole sessions share.
 
+use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 #[cfg(target_os = "linux")]
@@ -248,6 +249,43 @@ pub struct Terminal {
     pub seen: Vec<u8>,
     /// Whether a test that fails ends all sessions of the user.
     ends_sessions: bool,
+    /// How long it takes to answer a question, as on a slow connection. Then an answer that ends in `y` also comes in two
+    /// pieces, of which the second is that letter.
+    lag: Option<Duration>,
+    /// Up to where questions were looked for in `seen`.
+    looked: usize,
+    replies: VecDeque<(Instant, Vec<u8>)>,
+}
+
+/// The answers of a terminal to the questions in `output`, and how much of it is done with. It knows where the cursor is
+/// only if that was said just before.
+fn replies(output: &[u8]) -> (Vec<Vec<u8>>, usize) {
+    let (mut replies, mut place, mut at) = (Vec::new(), "1;1", 0);
+    while let Some(start) = output[at..].windows(2).position(|two| two == b"\x1b[") {
+        let start = at + start;
+        let sequence = &output[start + 2..];
+        let Some(end) = sequence.iter().position(|byte| (0x40..=0x7e).contains(byte)) else {
+            return (replies, start);
+        };
+        let parameters = std::str::from_utf8(&sequence[..end]).unwrap_or_default();
+        let reply = match sequence[end] {
+            b'n' if parameters == "6" => format!("\x1b[{place}R"),
+            b'n' if parameters == "5" => "\x1b[0n".to_owned(),
+            b'c' if parameters.is_empty() => "\x1b[?62;22c".to_owned(),
+            b'c' if parameters == ">" => "\x1b[>1;10;0c".to_owned(),
+            b'q' if parameters == ">0" => "\x1bP>|terminal(1)\x1b\\".to_owned(),
+            b'p' if parameters.ends_with('$') => format!("\x1b[{};2$y", parameters.trim_end_matches('$')),
+            _ => String::new(),
+        };
+        if sequence[end] == b'H' {
+            place = if parameters.is_empty() { "1;1" } else { parameters };
+        }
+        if !reply.is_empty() {
+            replies.push(reply.into_bytes());
+        }
+        at = start + 2 + end + 1;
+    }
+    (replies, at.max(output.len().saturating_sub(1)))
 }
 
 impl Drop for Terminal {
@@ -295,6 +333,9 @@ impl Terminal {
             program,
             seen: Vec::new(),
             ends_sessions: true,
+            lag: None,
+            looked: 0,
+            replies: VecDeque::new(),
         }
     }
 
@@ -303,6 +344,21 @@ impl Terminal {
     pub fn beside_sessions(mut self) -> Self {
         self.ends_sessions = false;
         self
+    }
+
+    #[allow(dead_code, reason = "only one test needs it")]
+    pub fn slow(mut self, lag: Duration) -> Self {
+        self.lag = Some(lag);
+        self
+    }
+
+    /// Looks for as long as that, whatever comes.
+    #[allow(dead_code, reason = "not every suite has a question of Moat's")]
+    pub fn look(&mut self, time: Duration) {
+        let until = Instant::now() + time;
+        while Instant::now() < until {
+            self.read();
+        }
     }
 
     #[allow(dead_code, reason = "not every test sends signals")]
@@ -343,8 +399,22 @@ impl Terminal {
         }
     }
 
-    /// Reads what is there, or comes within a moment. Returns whether that was anything.
+    /// Reads what is there, or comes within a moment. Returns whether that was anything. Like every terminal, this one
+    /// answers questions. The program may have ended meanwhile.
     fn read(&mut self) -> bool {
+        while let Some((_, reply)) = self.replies.pop_front_if(|(due, _)| *due <= Instant::now()) {
+            let _ = match reply.split_last() {
+                // The pieces are read one by one, and nothing that the user types can come in between.
+                Some((b'y', start)) => {
+                    let sent = self.screen.write_all(start);
+                    std::thread::sleep(Duration::from_millis(10));
+                    let sent = sent.and_then(|()| self.screen.write_all(b"y"));
+                    std::thread::sleep(Duration::from_millis(10));
+                    sent
+                }
+                _ => self.screen.write_all(&reply),
+            };
+        }
         let pause = Timespec {
             tv_sec: 0,
             tv_nsec: 100_000_000,
@@ -359,6 +429,14 @@ impl Terminal {
             return false;
         };
         self.seen.extend_from_slice(&buf[..n]);
+        let (replies, done) = replies(&self.seen[self.looked..]);
+        self.looked += done;
+        for reply in replies {
+            match self.lag {
+                Some(lag) => self.replies.push_back((Instant::now() + lag, reply)),
+                None => drop(self.screen.write_all(&reply)),
+            }
+        }
         true
     }
 }

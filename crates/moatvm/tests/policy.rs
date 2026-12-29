@@ -1,5 +1,6 @@
-//! `moat run` asks before it uses the `moat.toml` of a repository, and before it keeps a sign-in. These sessions end before there is a VM, because there
-//! are no parts to make one of. So `make test` runs them.
+//! `moat run` asks before it uses the `moat.toml` of a repository, and before it keeps a sign-in, and runs nothing that
+//! came with the repository. These sessions end before there is a VM, because there are no parts to make one of. So `make
+//! test` runs them.
 
 #![allow(clippy::expect_used, clippy::panic, reason = "a test fails by panicking")]
 #![cfg(any(target_os = "linux", target_os = "macos"))]
@@ -302,4 +303,60 @@ fn only_the_user_says_that_a_sign_in_is_kept() {
     in_a_script(&["sign-ins", "forget"]);
     assert_eq!(kept(), [""; 0]);
     Cloned::answered(cloned.command(&run), &[(KEEP, "\r")]);
+}
+
+/// Somebody has put a directory into the repository that looks like the inside of another one, with a program in its
+/// settings. Git takes it for a repository in there and below. Git before 2.38 does not know the setting against that,
+/// and is played here by one that does not get it.
+#[test]
+fn a_repository_in_the_repository_runs_nothing() {
+    for (name, is_old) in [("embedded", false), ("embedded-old", true)] {
+        let cloned = Cloned::new(name);
+        let sh = |script: &str| {
+            let mut sh = Command::new("sh");
+            let status = sh.args(["-ec", script]).current_dir(&cloned.0).status();
+            assert!(status.expect("sh").success(), "{script}");
+        };
+        sh(r#"
+            pwned=$PWD/pwned; cd repository; echo x >x; git add x
+            git -c user.name=J -c user.email=j@example.com commit -qm x
+            git clone -q --bare . evil; mkdir -p evil/refs/heads evil/objects/info evil/src evil/up
+            git -C evil config core.bare false; git -C evil config core.worktree .
+            printf '#!/bin/sh\ntouch "%s"\n' "$pwned" >evil/run; chmod +x evil/run
+            git -C evil config core.fsmonitor "$PWD/evil/run"
+            cp -R evil/HEAD evil/config evil/objects evil/refs evil/packed-refs evil/up/
+            git -C evil/up config core.worktree ../.."#);
+        let path = std::env::var("PATH").expect("PATH");
+        let path = if is_old {
+            sh(r#"
+                mkdir bin; printf '#!/bin/bash\nargs=()\nfor arg; do [ "$arg" = safe.bareRepository=explicit ] && arg=moat.x=y; \
+                    args+=("$arg"); done\nexec "%s" "${args[@]}"\n' "$(command -v git)" >bin/git; chmod +x bin/git"#);
+            format!("{}:{path}", cloned.0.join("bin").display())
+        } else {
+            path
+        };
+        let pwned = cloned.0.join("pwned");
+        for (dir, starts) in [
+            ("repository", true),
+            ("repository/evil", false),
+            ("repository/evil/src", false),
+            ("repository/evil/refs/heads", false),
+            // This one says that its files are those of the real repository.
+            ("repository/evil/up", is_old),
+        ] {
+            let mut moat = cloned.moat(&[]);
+            let output = moat
+                .current_dir(cloned.0.join(dir))
+                .env("PATH", &path)
+                .output()
+                .expect("moat");
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(125), "{dir}: {said}");
+            assert_eq!(said.contains(WENT_ON), starts, "{dir}: {said}");
+            assert!(!pwned.exists(), "{dir}: the program has run: {said}");
+        }
+        // The trap works: this is what Git does by itself.
+        sh("git -C repository/evil -c safe.bareRepository=all status >/dev/null || true");
+        assert!(pwned.exists(), "Git has not run the program");
+    }
 }

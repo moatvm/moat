@@ -13,6 +13,7 @@ use rustix::process::{getegid, geteuid};
 use super::*;
 use crate::client::{self, Found, Running};
 use crate::keys::Key;
+use crate::menu;
 use crate::pty::Pty;
 use crate::remote::{End, Look, Remote, Typed};
 use crate::setup::{self, Origin, Script, Step};
@@ -710,25 +711,33 @@ def busy():
         s.sendall(f"GET /{i} HTTP/1.1\r\nHost: busy.invalid\r\n\r\n".encode())
         time.sleep(0.1)
         s.close()
+def question():
+    while True:
+        print(end="\033[?2026$p", flush=True)
+        time.sleep(0.1)
 def start(*request):
     threading.Thread(target=send, args=request, daemon=True).start()
 print("\033]2;first title\007ready", end="\r\n")
 while True:
     key = os.read(0, 1).decode()
+    if key == "\033":
+        while not os.read(0, 1).isalpha(): pass
+        continue
     print(f"\033]2;title {key}\007[{key}]", end="\r\n")
     if key == "1": start("GET", "docs.invalid", "/one", "", True)
     if key == "2": start("GET", "docs.invalid", "/two", "", True)
     if key == "3": start("POST", "docs.invalid", "/three", "loot")
     if key == "4": start("GET", "other.invalid", "/four")
     if key == "5": threading.Thread(target=busy, daemon=True).start()
+    if key == "q": threading.Thread(target=question, daemon=True).start()
     if key == "0": sys.exit(0)
 '"#;
 
 const TITLE: &str = "\x1b]2;Moat has a question: Ctrl-Q\x07";
 
 /// Long enough for a person to have read it.
-fn read() {
-    thread::sleep(Duration::from_millis(700));
+fn read(pty: &mut Pty) {
+    pty.look(Duration::from_millis(700));
 }
 
 #[test]
@@ -753,9 +762,9 @@ fn the_user_is_asked_in_the_menu_and_nowhere_else() {
     pty.type_in(b"\x11");
     pty.wait_for("May the agent read from \x1b[1mdocs.invalid\x1b[0m?\r\n");
     pty.type_in(b"y");
-    read();
+    read(&mut pty);
     pty.type_in(b"yy");
-    read();
+    read(&mut pty);
     assert_eq!(setup.session().info().expect("info").questions, 1);
     assert!(!pty.seen.contains("<GET"), "{:?}", pty.seen);
     assert!(pty.seen.contains("GET https://docs.invalid/one"), "{:?}", pty.seen);
@@ -780,7 +789,7 @@ fn the_user_is_asked_in_the_menu_and_nowhere_else() {
     pty.type_in(b"\x11");
     pty.wait_for("(1 of 2)");
     assert!(pty.seen.contains("send data to"), "{:?}", pty.seen);
-    read();
+    read(&mut pty);
     pty.forget();
     pty.type_in(b"n");
     pty.wait_for("read from \x1b[1mother.invalid");
@@ -791,7 +800,7 @@ fn the_user_is_asked_in_the_menu_and_nowhere_else() {
     }
     pty.type_in(b"\r");
     pty.type_in(b"n");
-    read();
+    read(&mut pty);
     assert_eq!(setup.session().info().expect("info").questions, 1);
     // It is still "yes, but only this request".
     pty.type_in(b"\r");
@@ -804,12 +813,68 @@ fn the_user_is_asked_in_the_menu_and_nowhere_else() {
     pty.wait_for(TITLE);
     pty.type_in(b"\x11");
     pty.wait_for("read from \x1b[1mbusy.invalid");
-    read();
+    read(&mut pty);
     pty.type_in(b"n");
     setup.wait_for("no question", || setup.session().info().expect("info").questions == 0);
 
     pty.type_in(b"0");
     pty.wait_for("moat.toml has a new rule that allows docs.invalid");
+    pty.wait_for("<Ended(0)>");
+    assert!(run.wait().expect("wait").success());
+}
+
+/// The agent asks the terminal something again and again, whose answer ends in the key for a yes. The connection is slow,
+/// so the answers come while the menu is open, and in pieces. The user has only pressed the key for the menu.
+#[test]
+fn what_the_terminal_answers_the_agent_is_no_answer_to_moat() {
+    let setup = Setup::new("ask-replies");
+    fs::create_dir_all(&setup.state).expect("directory");
+    fs::set_permissions(&setup.state, Permissions::from_mode(0o700)).expect("chmod");
+    let mut pty = Pty::new(40, 100);
+    let mut run = setup.start(&mut pty, ASKING, "ready");
+    pty.lag = Some(Duration::from_millis(900));
+    pty.type_in(b"1");
+    pty.wait_for(TITLE);
+    pty.type_in(b"q");
+    pty.wait_for("[?2026$p");
+    pty.type_in(b"\x11");
+    pty.wait_for("yes, for this session");
+    pty.look(Duration::from_secs(3));
+    assert_eq!(setup.session().info().expect("info").questions, 1, "{:?}", pty.seen);
+
+    // By now the terminal has said that it shows the question. After that the user's own yes counts.
+    pty.forget();
+    pty.type_in(b"y");
+    pty.wait_for("<GET /one 502>");
+    pty.type_in(b"0");
+    pty.wait_for("<Ended(0)>");
+    assert!(run.wait().expect("wait").success());
+}
+
+/// What Moat has written is not on the screen before the terminal says so. A no needs nobody to say anything.
+#[test]
+fn a_yes_counts_only_after_the_terminal_has_shown_the_question() {
+    let setup = Setup::new("ask-silent");
+    fs::create_dir_all(&setup.state).expect("directory");
+    fs::set_permissions(&setup.state, Permissions::from_mode(0o700)).expect("chmod");
+    let mut pty = Pty::new(40, 100);
+    let mut run = setup.start(&mut pty, ASKING, "ready");
+    pty.answers = false;
+    pty.type_in(b"1");
+    pty.wait_for(TITLE);
+    pty.type_in(b"\x11");
+    pty.wait_for("yes, for this session");
+    read(&mut pty);
+    // Also not with an answer of the terminal to somebody else.
+    pty.type_in(b"\x1b[1;1R");
+    read(&mut pty);
+    pty.type_in(b"y");
+    pty.wait_for(menu::TOO_SOON);
+    read(&mut pty);
+    assert_eq!(setup.session().info().expect("info").questions, 1);
+    pty.type_in(b"n");
+    pty.wait_for("<GET /one 403>");
+    pty.type_in(b"0");
     pty.wait_for("<Ended(0)>");
     assert!(run.wait().expect("wait").success());
 }
@@ -841,15 +906,15 @@ fn a_question_waits_for_whoever_comes_back() {
     second.type_in(b"\x11");
     second.wait_for("To say yes, make the terminal larger");
     second.wait_for("ask nothing more");
-    read();
+    read(&mut second);
     second.type_in(b"y");
-    read();
+    read(&mut second);
     assert_eq!(setup.session().info().expect("info").questions, 1);
     // All of it is there only now, so it has to be read first.
     second.resize(40, 100, &attach);
     second.wait_for("yes, for this session");
     second.type_in(b"y");
-    read();
+    read(&mut second);
     assert_eq!(setup.session().info().expect("info").questions, 1);
     second.type_in(b"x");
     second.wait_for("<GET /one 403>");
@@ -990,7 +1055,7 @@ fn a_question_is_answered_in_a_page() {
     for key in ['y', 'n'] {
         assert!(!page.answer(question, request, key), "{key}");
     }
-    read();
+    thread::sleep(Duration::from_millis(700));
     page.look();
     assert!(!page.answer(question + 1, request, 'y'));
     assert!(!page.answer(question, request.map(|request| request + 1), 'y'));
@@ -1012,7 +1077,7 @@ fn a_question_is_answered_in_a_page() {
     let look = wait_to_see(&page, "a question", busy);
     let (words, _) = look.question.expect("a question");
     assert_eq!(words.name, "busy.invalid");
-    read();
+    thread::sleep(Duration::from_millis(700));
     assert!(page.answer(words.question, words.request, 'n'));
     setup.wait_for("no question", || setup.session().info().expect("info").questions == 0);
     page.type_in(&text("0"));

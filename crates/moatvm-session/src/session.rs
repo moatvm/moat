@@ -18,7 +18,7 @@ use moatvm_proto::host::{Dial, Guest};
 use moatvm_proto::{DEFAULT_PATH, Exec, Exit, PORT};
 use moatvm_proxy::{Proxy, Questions};
 use moatvm_rootfs::{Image, Reference, Store, StoreConfig};
-use moatvm_vm::{Counters, Denials, HOST_ADDRESS};
+use moatvm_vm::{Counters, Denial, Denials, HOST_ADDRESS};
 use rustix::process::{Resource, getrlimit, setrlimit};
 use tokio::net::unix::pipe;
 use tokio::runtime::Runtime;
@@ -759,15 +759,13 @@ impl DenialLog {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let thread = std::thread::spawn(move || {
-            // After an error the counters still have everything. The packets are stopped in any case.
-            while let Ok(denials) = denials.next(DENIALS_PAUSE) {
-                for denial in &denials {
+            follow_denials(
+                || denials.next(DENIALS_PAUSE),
+                || stopped.load(Ordering::Relaxed),
+                |denial| {
                     let _ = log.record(&denial.event());
-                }
-                if denials.is_empty() && stopped.load(Ordering::Relaxed) {
-                    break;
-                }
-            }
+                },
+            );
         });
         Self {
             stop,
@@ -790,6 +788,24 @@ impl DenialLog {
 impl Drop for DenialLog {
     fn drop(&mut self) {
         self.end();
+    }
+}
+
+/// Passes on what the firewall stops, until nothing has come for a whole wait after the end. The kernel holds packets back
+/// for up to 0.1 seconds, so a wait that began before the end can be over before the last ones are there.
+fn follow_denials(
+    mut next: impl FnMut() -> io::Result<Vec<Denial>>,
+    has_ended: impl Fn() -> bool,
+    mut record: impl FnMut(&Denial),
+) {
+    loop {
+        let is_last = has_ended();
+        // After an error the counters still have everything. The packets are stopped in any case.
+        let Ok(denials) = next() else { return };
+        denials.iter().for_each(&mut record);
+        if denials.is_empty() && is_last {
+            return;
+        }
     }
 }
 
@@ -832,6 +848,28 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    /// An agent could otherwise try something right before its end, and only the number of packets would say so.
+    #[test]
+    fn what_is_stopped_right_before_the_end_is_in_the_log() {
+        let denial = Denial {
+            reason: moatvm_log::PacketReason::Denied,
+            protocol: 6,
+            source: HOST_ADDRESS,
+            destination: HOST_ADDRESS,
+            port: Some(22),
+        };
+        let ended = std::cell::Cell::new(false);
+        // The session ends during the first wait, and the kernel brings the packet only after it.
+        let mut waits = [vec![], vec![denial], vec![]].into_iter();
+        let next = || {
+            ended.set(true);
+            Ok(waits.next().expect("it goes on after the end"))
+        };
+        let mut recorded = Vec::new();
+        follow_denials(next, || ended.get(), |denial| recorded.push(*denial));
+        assert_eq!(recorded, [denial]);
+    }
 
     /// Without a digest it would be whatever the registry has at that moment.
     #[test]

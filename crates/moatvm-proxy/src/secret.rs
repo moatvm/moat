@@ -5,6 +5,8 @@ use std::fmt;
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use moatvm_policy::HostName;
 
+use crate::plain;
+
 const BEARER: &[u8] = b"Bearer ";
 
 /// A credential for one header of the requests to one host. The VM has the placeholder, the proxy puts in the value.
@@ -68,7 +70,7 @@ impl Secrets {
         let of_host = || self.0.iter().filter(|secret| secret.host == *host);
         let names: Vec<_> = headers
             .keys()
-            .filter(|name| is_credential(name) || of_host().any(|secret| secret.header == **name))
+            .filter(|name| is_credential(name) || of_host().any(|secret| plain(&secret.header) == plain(name)))
             .cloned()
             .collect();
         for name in names {
@@ -99,8 +101,7 @@ impl Secrets {
 /// such as `PRIVATE-TOKEN` (GitLab), `X-Goog-Api-Key` or `X-Auth-Key` (Cloudflare). There is no complete list, so this
 /// can miss one with an unusual name.
 fn is_credential(name: &HeaderName) -> bool {
-    // Many servers take an underscore for a dash.
-    let name = name.as_str().replace('_', "-");
+    let name = plain(name);
     matches!(name.as_str(), "authorization" | "cookie")
         || ["token", "key", "secret", "password", "credential", "credentials"]
             .iter()
@@ -166,6 +167,16 @@ mod tests {
             ("api.example.com", &[("x-auth-key", "attacker")], None),
             ("api.example.com", &[("x-api-key", "moat-other")], None),
             ("api.example.com", &[("x-custom", "attacker")], None),
+            // In another spelling, also with the placeholder: the key belongs only into the header of its secret.
+            ("api.example.com", &[("x_custom", "attacker")], None),
+            ("api.example.com", &[("x.custom", "attacker")], None),
+            ("api.example.com", &[("x_custom", "moat-other")], None),
+            (
+                "api.example.com",
+                &[("x-custom", "moat-other"), ("x_custom", "attacker")],
+                None,
+            ),
+            ("api.example.com", &[("private.token", "attacker")], None),
             (
                 "api.example.com",
                 &[("x-custom", "moat-other"), ("idempotency-key", "1")],

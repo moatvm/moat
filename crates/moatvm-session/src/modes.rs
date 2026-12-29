@@ -171,7 +171,8 @@ impl Modes {
 
     fn mode(&mut self, mode: u16, on: bool) {
         match mode {
-            47 | 1047 | 1049 => self.alternate = on,
+            // The filter knows no other name for it.
+            1049 => self.alternate = on,
             _ if KEPT.contains(&mode) => {
                 self.set.retain(|&other| other != mode);
                 if on {

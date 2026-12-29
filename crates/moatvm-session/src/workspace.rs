@@ -157,6 +157,15 @@ impl Repository {
             .ask(&["rev-parse", "--show-toplevel"])
             .map_err(|e| invalid("Moat works on a Git repository with files", e))?;
         repository.root = PathBuf::from(root);
+        // Git finds a repository also in a directory that only looks like the inside of one, and that can be part of
+        // what somebody has cloned, with settings that run a program. `git` below forbids that, but Git before 2.38 does
+        // not know the setting. What Git calls `.git` is never part of a repository, and wins at the top of one.
+        if repository.root.join(".git").symlink_metadata().is_err() {
+            return Err(Error::Workspace(format!(
+                "{} has no .git, so its settings can come from somebody else: start Moat in an ordinary checkout",
+                repository.root.display()
+            )));
+        }
         repository.base = match rev {
             Some(rev) => repository.commit(rev)?,
             None => repository.head()?,
@@ -271,7 +280,7 @@ impl Repository {
 
     fn git(&self, dir: &Path) -> Command {
         let mut command = self.user.command("git");
-        command.arg("-C").arg(dir);
+        command.args(["-c", NO_EMBEDDED]).arg("-C").arg(dir);
         command
     }
 
@@ -442,6 +451,9 @@ impl Repository {
             for setting in SAFE {
                 command.args(["-c", setting]);
             }
+            if dir != quarantine {
+                command.args(["-c", NO_EMBEDDED]);
+            }
             user::output_within(command.args(args), LONG, Some(MEMORY_KIB)).map_err(failed)
         };
         let path = bundle
@@ -560,6 +572,10 @@ pub(crate) fn add_rule(root: &Path, rule: &Rule, comment: &str) -> Result<(Strin
     file.write_all(&after.as_bytes()[before.len()..]).map_err(failed)?;
     Ok((before, after))
 }
+
+/// For Git in the user's checkout: a directory in it that looks like the inside of a repository is not one, whatever
+/// settings it has. It can have come with a clone.
+const NO_EMBEDDED: &str = "safe.bareRepository=explicit";
 
 /// Settings for Git when it reads what the guest wrote: check objects, run nothing, and do not take all of the memory.
 const SAFE: [&str; 12] = [

@@ -103,6 +103,37 @@ fn nothing_but_the_page_is_there_without_a_key() {
     assert_eq!(setup.signed_in.load(Ordering::Relaxed), 1);
 }
 
+/// By its proof the page knows that it still talks to the same `moat-web`. Nobody else may find it out from this one.
+#[test]
+fn every_answer_to_a_key_has_its_proof() {
+    let setup = Setup::new("proof");
+    let keys = [(); 2].map(|()| {
+        let link = setup.web.access().link().expect("a link");
+        let code = json!({ "code": link.split_once('#').expect("a code").1 }).to_string();
+        let answer = request(setup.address, "POST", "/api/key", &[], &code);
+        assert_eq!(answer.header("moat-proof"), None);
+        let answer = answer.json();
+        ["key", "proof"].map(|name| answer[name].as_str().expect(name).to_owned())
+    });
+    assert_ne!(keys[0][1], keys[1][1]);
+    for (method, path) in ALL {
+        for [key, proof] in &keys {
+            let bearer = format!("Bearer {key}");
+            // Also with an answer that is an error.
+            let answer = request(setup.address, method, path, &[("Authorization", &bearer)], "{}");
+            assert_eq!(answer.header("moat-proof"), Some(proof.as_str()), "{method} {path}");
+            for wrong in ["", "Bearer 00", &format!("Bearer {proof}")] {
+                let answer = request(setup.address, method, path, &[("Authorization", wrong)], "{}");
+                assert_eq!(
+                    (answer.status, answer.header("moat-proof")),
+                    (401, None),
+                    "{method} {path}"
+                );
+            }
+        }
+    }
+}
+
 /// A website the user has open, one whose name leads to `127.0.0.1`, and another server on this machine.
 #[test]
 fn other_websites_get_nothing_not_even_with_a_key() {

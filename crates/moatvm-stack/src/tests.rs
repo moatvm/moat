@@ -611,6 +611,269 @@ async fn hostile_frames() {
     );
 }
 
+const FIN: u8 = 1;
+const SYN: u8 = 2;
+const RST: u8 = 4;
+const PSH: u8 = 8;
+const ACK: u8 = 0x10;
+const URG: u8 = 0x20;
+/// Window scaling by nothing. Only a guest that has asked for it gets it in the other direction.
+const SCALING: [u8; 4] = [3, 3, 0, 1];
+
+/// A segment that is right in everything but what the caller gets wrong.
+struct Segment<'a> {
+    port: u16,
+    flags: u8,
+    sequence: u32,
+    acknowledged: u32,
+    window: u16,
+    /// Whole groups of four bytes.
+    options: &'a [u8],
+    payload: &'a [u8],
+}
+
+impl Segment<'_> {
+    fn frame(&self) -> Vec<u8> {
+        let mut frame = frames::tcp(ELSEWHERE, 443, self.flags);
+        frame[34..36].copy_from_slice(&self.port.to_be_bytes());
+        frame[38..42].copy_from_slice(&self.sequence.to_be_bytes());
+        frame[42..46].copy_from_slice(&self.acknowledged.to_be_bytes());
+        frame[46] = ((5 + self.options.len() / 4) << 4) as u8;
+        frame[48..50].copy_from_slice(&self.window.to_be_bytes());
+        // An urgent pointer that points anywhere.
+        frame[52..54].copy_from_slice(&(self.sequence as u16).to_be_bytes());
+        frame.extend(self.options);
+        frame.extend(self.payload);
+        let length = (frame.len() - 14) as u16;
+        frame[16..18].copy_from_slice(&length.to_be_bytes());
+        checksums(&mut frame);
+        frame
+    }
+}
+
+/// The last sequence number and acknowledgement that the stack has sent to `port`, apart from resets, whose numbers are
+/// those of the segment they answer.
+fn heard(vm: &UnixDatagram, port: u16) -> Option<(u32, u32)> {
+    let mut last = None;
+    let mut frame = [0; 2048];
+    while let Ok(length) = vm.recv(&mut frame) {
+        if length >= 54 && frame[23] == 6 && frame[36..38] == port.to_be_bytes() && frame[47] & RST == 0 {
+            let number = |at: usize| u32::from_be_bytes([frame[at], frame[at + 1], frame[at + 2], frame[at + 3]]);
+            let flags = u32::from(frame[47] & (SYN | FIN) != 0);
+            last = Some((number(38).wrapping_add(flags), number(42)));
+        }
+    }
+    last
+}
+
+/// A guest that sends more than the window that the stack has offered, all of it before the stack can answer: what is
+/// beyond the window is thrown away, and the rest arrives as it was.
+#[tokio::test]
+async fn more_than_the_window_at_once() {
+    const START: u32 = 1000;
+    /// All that the stack looks at in one turn.
+    const SEGMENTS: usize = 64;
+    let bytes = pattern(SEGMENTS * 1460);
+    let in_order: Vec<_> = (0..SEGMENTS).collect();
+    let first_one_last: Vec<_> = (1..SEGMENTS).chain([0]).collect();
+    for (name, options, order, last) in [
+        ("with scaling", &SCALING[..], &in_order, ACK),
+        ("without", &[], &in_order, ACK),
+        ("with an end", &SCALING, &in_order, ACK | FIN),
+        ("urgent", &SCALING, &in_order, ACK | URG),
+        ("with scaling, out of order", &SCALING, &first_one_last, ACK),
+        ("without, out of order", &[], &first_one_last, ACK),
+    ] {
+        let (vm, stack_end) = frame_sockets().expect("sockets");
+        vm.set_nonblocking(true).expect("non-blocking");
+        let (inside, outside, _denials) = channel(stack_end).expect("sockets");
+        let mut services = outside.into_services().expect("services");
+        let mut stack = Stack::new(inside, CONFIG);
+        let segment = Segment {
+            port: 40_000,
+            flags: SYN,
+            sequence: START,
+            acknowledged: 0,
+            window: u16::MAX,
+            options,
+            payload: &[],
+        };
+        // The stack asks for the MAC first.
+        vm.send(&frames::arp()).expect("send");
+        vm.send(&segment.frame()).expect("send");
+        stack.turn_once();
+        let (acknowledged, _) = heard(&vm, 40_000).expect("an answer");
+        for &number in order {
+            let at = number * 1460;
+            let segment = Segment {
+                flags: if number + 1 == SEGMENTS { last } else { ACK },
+                sequence: START + 1 + at as u32,
+                acknowledged,
+                options: &[],
+                payload: &bytes[at..at + 1460],
+                ..segment
+            };
+            vm.send(&segment.frame()).expect("send");
+        }
+        stack.turn_once();
+
+        // It takes a few turns to hand a connection over.
+        let mut service = None;
+        for _ in 0..10 {
+            if let Ok(stream) = timeout(Duration::from_millis(5), services.web[0].accept()).await {
+                service = Some(stream.expect("accept"));
+                break;
+            }
+            stack.turn_once();
+        }
+        let mut service = service.expect(name);
+        let mut got: Vec<u8> = Vec::new();
+        for _ in 0..50 {
+            stack.turn_once();
+            let mut buf = vec![0; bytes.len()];
+            while let Ok(Ok(length @ 1..)) = timeout(Duration::from_millis(5), service.read(&mut buf)).await {
+                got.extend(&buf[..length]);
+            }
+        }
+        assert!(got.len() > 60_000, "{name}: only {} bytes arrived", got.len());
+        assert!(
+            got.len() <= usize::from(u16::MAX),
+            "{name}: {} bytes, more than was offered",
+            got.len()
+        );
+        assert!(got == bytes[..got.len()], "{name}: other bytes arrived");
+        let (_, next) = heard(&vm, 40_000).expect("an answer");
+        assert_eq!(next, START + 1 + got.len() as u32, "{name}");
+    }
+}
+
+/// A guest that keeps to the rules far enough that its segments are looked at, and breaks them at the edges: around the
+/// window, with every combination of flags, with odd options, with many segments before an answer. Services read,
+/// write and end at any time.
+#[tokio::test]
+async fn hostile_segments() {
+    let (vm, stack_end) = frame_sockets().expect("sockets");
+    vm.set_nonblocking(true).expect("non-blocking");
+    let (inside, outside, _denials) = channel(stack_end).expect("sockets");
+    let mut services = outside.into_services().expect("services");
+    let mut stack = Stack::new(inside, CONFIG);
+    vm.send(&frames::arp()).expect("send");
+    let mut random = Random::new(11);
+    let bytes = pattern(1460);
+    // More take longer: MOAT_CONNECTIONS=100000 cargo test --release -p moatvm-stack hostile
+    let connections = std::env::var("MOAT_CONNECTIONS").map_or(300, |number| number.parse().expect("a number"));
+    let (mut opened, mut moved, mut served) = (0, 0, 0);
+    for number in 0..connections {
+        let port = 1024 + number as u16 % 60_000;
+        let mut next = [0, u32::MAX - 1000, i32::MAX as u32 - 1000][random.below(3)];
+        // Scaling, a segment size, selective acknowledgements, a time, and nonsense.
+        let all: [&[u8]; 7] = [
+            &SCALING,
+            &[3, 3, 14, 1],
+            &[3, 3, 255, 1],
+            &[2, 4, 0, 0],
+            &[2, 4, 255, 255],
+            &[4, 2, 1, 1],
+            &[8, 10, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1],
+        ];
+        let options: Vec<u8> = all
+            .into_iter()
+            .filter(|_| random.below(2) == 0)
+            .flatten()
+            .copied()
+            .collect();
+        let mut segment = Segment {
+            port,
+            flags: SYN,
+            sequence: next,
+            acknowledged: 0,
+            window: random.below(1 << 16) as u16,
+            options: &options,
+            payload: &[],
+        };
+        vm.send(&segment.frame()).expect("send");
+        stack.turn_once();
+        let Some((acknowledged, _)) = heard(&vm, port) else {
+            continue; // options that make no sense
+        };
+        opened += 1;
+        (segment.options, segment.acknowledged) = (&[], acknowledged);
+        next = next.wrapping_add(1);
+        let mut service = None;
+        for _ in 0..random.below(12) {
+            // Often more than the window, in one go.
+            let mut at = [0, 1, 1460, 32_768, 65_535, 65_536, 131_070][random.below(7)] as u32;
+            let backwards = random.below(4) == 0;
+            for _ in 0..random.below(70) {
+                let length = [1460, 1460, 1, 0, random.below(1460)][random.below(5)];
+                let odd = [0, 0, 0, 1, u32::MAX, 65_535, random.below(1 << 18) as u32][random.below(7)];
+                segment.sequence = next.wrapping_add(at).wrapping_add(odd);
+                segment.flags = match random.below(40) {
+                    0 => ACK | FIN,
+                    1 => ACK | URG,
+                    2 => ACK | PSH | URG | FIN,
+                    3 => SYN | ACK,
+                    4 => SYN,
+                    5 if random.below(8) == 0 => RST,
+                    _ => ACK,
+                };
+                segment.window = [0, 1, u16::MAX, random.below(1 << 16) as u16][random.below(4)];
+                segment.payload = &bytes[..length];
+                let kept = segment.acknowledged;
+                let ahead = [0, 0, 0, 0, 1, 1460, 65_536, u32::MAX][random.below(8)];
+                segment.acknowledged = kept.wrapping_add(ahead);
+                let _ = vm.send(&segment.frame());
+                segment.acknowledged = kept;
+                at = if backwards {
+                    at.wrapping_sub(length as u32)
+                } else {
+                    at.wrapping_add(length as u32)
+                };
+            }
+            stack.turn_once();
+            if random.below(3) > 0
+                && let Some((acknowledged, expected)) = heard(&vm, port)
+            {
+                moved += usize::from(expected != next);
+                (segment.acknowledged, next) = (acknowledged, expected);
+            }
+            if service.is_none() {
+                service = timeout(Duration::from_micros(1), services.web[0].accept())
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
+                served += usize::from(service.is_some());
+            }
+            if let Some(stream) = &mut service {
+                let short = Duration::from_micros(1);
+                match random.below(4) {
+                    0 => drop(timeout(short, stream.read(&mut [0; 40_000])).await),
+                    1 => drop(timeout(short, stream.write_all(&[1; 40_000])).await),
+                    2 if random.below(4) == 0 => service = None,
+                    _ => {}
+                }
+            }
+            stack.turn_once();
+        }
+        // Its place is needed for the next one. A reset counts only with the right number, which can still be on its way.
+        for _ in 0..3 {
+            if let Some((_, expected)) = heard(&vm, port) {
+                next = expected;
+            }
+            stack.turn_once();
+        }
+        (segment.sequence, segment.flags, segment.payload) = (next, RST, &[]);
+        let _ = vm.send(&segment.frame());
+        drop(service);
+        stack.turn_once();
+        assert!(stack.connections() <= CONFIG.connections);
+    }
+    assert!(
+        opened > connections / 4 && moved > connections / 4 && served > connections / 4,
+        "{opened} connections, {moved} went on, {served} were served, so this has tested little"
+    );
+}
+
 /// Makes the checksums right, so that a frame gets further than the first look at it.
 fn checksums(frame: &mut [u8]) {
     fn sum(bytes: &[u8]) -> u32 {

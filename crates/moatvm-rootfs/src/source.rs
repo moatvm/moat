@@ -50,13 +50,7 @@ impl Source {
             Source::Layout(dir) => {
                 let path = dir.join("index.json");
                 if !path.exists() {
-                    return Err(Error::Image(format!(
-                        "{0} is not an image as Docker and Podman write it (there is no {1}). To build one:\n\
-                         docker buildx build --output type=oci,tar=false,dest=DIRECTORY .\n\
-                         podman build -t NAME . && podman save --format oci-dir -o DIRECTORY NAME",
-                        dir.display(),
-                        path.display()
-                    )));
+                    return Err(Error::NoLayout(dir.clone()));
                 }
                 let file = File::open(&path).context(|| format!("open {}", path.display()))?;
                 read_bounded(file, MAX_MANIFEST).context(|| format!("read {}", path.display()))?

@@ -117,11 +117,11 @@ host.
 
 ### Denials
 
-Every rule that denies something counts, and denied packets go to the session as events through the kernel's packet
-log (NFLOG): protocol, destination address and port. The guest decides how many packets it sends, so events are
-limited to 20 per second with a burst of 100; the counters see all of them, and the session can log the difference at
-its end. IPv6 packets leave no trace: the kernel discards them before the firewall, and every guest
-sends some by itself.
+Every rule that denies something counts, and denied packets go to the session as events through the kernel's packet log
+(NFLOG): protocol, destination address and port. The guest decides how many packets it sends, so events are limited to
+20 per second with a burst of 100; the counters see all of them, and the session can log the difference at its end. The
+kernel holds events back for up to 0.1 seconds, so the session waits for the last ones after its end. IPv6 packets leave
+no trace: the kernel discards them before the firewall, and every guest sends some by itself.
 
 The crate returns denials and counters, and what the [session log](log.md) says about each (`event()`). Writing them
 into the log is up to the caller.
@@ -133,7 +133,7 @@ bug in Firecracker would give an attacker is bounded by:
 
 | Layer | What |
 |---|---|
-| User | a uid and gid of its own per running VM, `430000 + slot`, without a name or a home |
+| User | a uid and gid of its own per running VM, `2100000000 + slot`, without a name or a home. That is above what distributions, systemd and SSSD give to others by default; if `/etc/subuid` or `/etc/subgid` gives one of these numbers away, no VM starts |
 | Files | a chroot with the kernel and the shared disk (both root's and read-only), the VM's own disks and its configuration, on a mount namespace of its own |
 | Processes | a PID namespace of its own |
 | Network | the namespace above: Firecracker itself cannot reach more than the guest can |
@@ -214,7 +214,7 @@ the watchdog goes on trying to empty and remove the cgroup, also after the sessi
 
 | What | Name |
 |---|---|
-| User and group | `430000 + n` |
+| User and group | `2100000000 + n` |
 | Network namespace | `/run/netns/moat-<n>` |
 | Cgroup | `/sys/fs/cgroup/moat/moat-<n>` |
 | Chroot | `<dir>/jail/firecracker/moat-<n>/root` |

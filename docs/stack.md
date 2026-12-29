@@ -52,6 +52,9 @@ Go. What it does not have:
 - **No limits.** Every connection has two buffers of 64 KiB. There are at most as many as the caller says; 1,024 are 128
   MiB. A further one is refused. A connection that does not finish its handshake loses its place after 10 seconds.
   So does one that its service has ended and the guest leaves open, once nothing has moved on it for a minute.
+- **No scaled window.** From 64 KiB on the window of a connection is sent in larger units, except in the first answer.
+  smoltcp 0.14 counts that one in the larger units, too, and so takes more from a guest that sends it all at once than
+  it has room for, and panics. So the buffer for what comes from the guest is one byte smaller, and nothing is scaled.
 - **No selective acknowledgements.** Nothing gets lost between two processes, so they do not matter.
 
 If the VM has no room for a frame, the stack keeps this one and makes no others until there is room. smoltcp waits a
@@ -133,6 +136,7 @@ If the session process ends, its sockets close, and the network process ends as 
 | The filter, frame by frame, and with 500,000 changed frames | everywhere |
 | A second smoltcp plays the guest: the services, denied ports, too many connections, a guest that does not read, both ends going away | everywhere |
 | Broken and odd frames with right checksums: no panic, no more connections than allowed, none but to a service | everywhere |
+| Connections that go wrong later: more than the window at once, segments around its edges and in any order, all flags, odd options, services that end in between | everywhere |
 | The network process sends nonsense, too much, or nothing: the session process neither fails nor waits for it | everywhere |
 | The process under its sandbox tries everything in the table above and more, and the same without a sandbox, where it has to work | on macOS |
 | A real VM | `make test-vm` on macOS |

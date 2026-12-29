@@ -16,12 +16,47 @@ const DIR: &str = "/run/moat/slots";
 const PARENT: &str = "/run/moat";
 /// The most VMs at the same time.
 pub const COUNT: u32 = 1024;
-/// The user of slot 0. Above the ranges that distributions give to users and containers by default.
-const FIRST_UID: u32 = 430_000;
+/// The user of slot 0. Nobody else may have these numbers, or they could do to a VM what its user can. So they are above
+/// what is given away by default: the ranges for the containers of users (useradd: up to 600,100,000), for those of
+/// systemd-nspawn (up to 1,879,048,191) and for the accounts of a domain (SSSD: up to 2,000,200,000). systemd uses the
+/// numbers from 2,147,352,576 on for something else, and those from 2^31 on are trouble for some programs.
+const FIRST_UID: u32 = 2_100_000_000;
+/// Who may use which numbers in containers of their own.
+const SUBORDINATE: [&str; 2] = ["/etc/subuid", "/etc/subgid"];
 
 /// Whether `uid` is a user that VMs run as.
 pub fn is_vm_user(uid: u32) -> bool {
     (FIRST_UID..FIRST_UID + COUNT).contains(&uid)
+}
+
+/// Fails if somebody may use the numbers of VMs in containers of their own.
+pub fn check_users() -> io::Result<()> {
+    for path in SUBORDINATE {
+        let text = match fs::read(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(io::Error::new(e.kind(), format!("{path}: {e}"))),
+        };
+        if let Some(line) = shares_users(&String::from_utf8_lossy(&text)) {
+            let last = FIRST_UID + COUNT - 1;
+            return Err(io::Error::other(format!(
+                "{path} gives numbers away that belong to VMs, {FIRST_UID} to {last}: {line}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The first line of such a file, `name:first:count`, with a range that has numbers of VMs in it.
+fn shares_users(text: &str) -> Option<&str> {
+    let vms = u64::from(FIRST_UID)..u64::from(FIRST_UID + COUNT);
+    text.lines().find(|line| {
+        let mut fields = line.split(':').skip(1).map(|field| field.trim().parse::<u64>().ok());
+        let (Some(Some(first)), Some(Some(count))) = (fields.next(), fields.next()) else {
+            return false;
+        };
+        first < vms.end && first.saturating_add(count) > vms.start
+    })
 }
 
 fn make_dir() -> io::Result<()> {
@@ -100,6 +135,34 @@ impl Slot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nobody_else_may_use_the_numbers_of_vms() {
+        let last = FIRST_UID + COUNT - 1;
+        for (range, is_shared) in [
+            // What useradd gives to the first users, and the last it gives to anybody.
+            ("100000:65536".to_owned(), false),
+            ("427680:65536".to_owned(), false),
+            ("600034464:65536".to_owned(), false),
+            (format!("{}:1", FIRST_UID - 1), false),
+            (format!("{}:1", last + 1), false),
+            (format!("{FIRST_UID}:0"), false),
+            (format!("{}:2", FIRST_UID - 1), true),
+            (format!("{FIRST_UID}:1"), true),
+            (format!("{last}:65536"), true),
+            ("1:4294967294".to_owned(), true),
+            (format!("{FIRST_UID}:18446744073709551615"), true),
+            // Not a range.
+            ("1".to_owned(), false),
+            ("x:4294967294".to_owned(), false),
+            (String::new(), false),
+        ] {
+            let line = format!("jane:{range}");
+            let text = format!("# a comment\nroot:100000:65536\n\n{line}\n");
+            assert_eq!(shares_users(&text), is_shared.then_some(line.as_str()), "{range}");
+        }
+        assert_eq!(shares_users(""), None);
+    }
 
     #[test]
     #[ignore = "needs root: make test-root"]

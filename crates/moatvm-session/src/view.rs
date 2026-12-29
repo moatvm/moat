@@ -1,5 +1,6 @@
 //! Shows a session on the user's terminal, until the session ends or the user goes away.
 
+use std::fmt::Write as _;
 use std::io;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
@@ -15,8 +16,9 @@ use rustix::event::{PollFd, PollFlags, poll};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
 
+use crate::fence::{Fence, Place, Reply};
 use crate::filter::Filter;
-use crate::keys::{Arrows, Key, Keys};
+use crate::keys::{Key, Keys, MenuKeys, Pressed};
 use crate::label::{Label, Names};
 use crate::menu::{self, BACK, Menu};
 use crate::outbox::Outbox;
@@ -28,6 +30,8 @@ use crate::{Error, Result};
 /// How long a question has to be on the screen before a key is an answer to it. What was typed before was not meant for
 /// it.
 pub(crate) const READING: Duration = Duration::from_millis(500);
+/// When a terminal that has not said that it shows a question is asked again, at the next yes.
+const LOST: Duration = Duration::from_secs(5);
 
 /// How the view of a session ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,8 +113,12 @@ struct Display {
     /// The keys that the menu offers, and the one that Enter stands for.
     keys: Vec<u8>,
     selected: u8,
-    /// Since when the menu shows the first question as it is.
-    since: Instant,
+    /// Finds out when the terminal shows what was written to it.
+    fence: Fence,
+    /// When the terminal was asked whether it shows the first question as it is.
+    asked: Option<Instant>,
+    /// Since when it does, as it has said itself.
+    since: Option<Instant>,
     /// Since when it is the first one, whatever request it shows.
     first_since: Instant,
     /// The last question for which the terminal has rung.
@@ -139,7 +147,9 @@ pub(crate) fn view(stream: UnixStream, shown: Shown, mut teller: Teller) -> Resu
             takes_yes: false,
             keys: Vec::new(),
             selected: BACK,
-            since: Instant::now(),
+            fence: Fence::default(),
+            asked: None,
+            since: None,
             first_since: Instant::now(),
             rung: 0,
         }),
@@ -261,8 +271,7 @@ impl View {
 
     fn read_keys(&self) {
         let mut keys = Keys::new(self.key);
-        // In the menu.
-        let mut arrows = Arrows::default();
+        let mut menu = MenuKeys::default();
         let mut buf = [0; 16 << 10];
         while !self.done.load(Ordering::Relaxed) {
             let stdin = io::stdin();
@@ -277,8 +286,8 @@ impl View {
                         keys.flush(&mut out);
                         self.outbox.push_data(&out);
                     }
-                    if let Some(key) = arrows.flush()
-                        && !self.choose(&key)
+                    if let Some(key) = menu.pause()
+                        && !self.choose(key)
                     {
                         return;
                     }
@@ -293,14 +302,18 @@ impl View {
                 },
             };
             if self.display().menu {
-                if !arrows.read(typed).iter().all(|key| self.choose(key)) {
+                if !menu.read(typed).into_iter().all(|pressed| self.choose(pressed)) {
                     return;
                 }
                 continue;
             }
-            let ours = keys.read(typed, &mut out);
+            let is_ours = |place| self.display().cursor_is_at(place);
+            let ours = keys.read(typed, &mut out, is_ours);
             self.outbox.push_data(&out);
-            if ours {
+            if let Some(end) = ours {
+                // No answer yet, but it can be the start of something that is not one either.
+                menu = MenuKeys::default();
+                menu.read(&typed[end..]);
                 self.display().open_menu(self.key);
             }
         }
@@ -311,60 +324,54 @@ impl View {
     }
 
     /// Something was typed while the menu is shown. Returns false if the user leaves.
-    fn choose(&self, typed: &[u8]) -> bool {
-        let up = match typed {
-            b"\x1b[A" | b"\x1bOA" => Some(true),
-            b"\x1b[B" | b"\x1bOB" => Some(false),
-            _ => None,
-        };
-        if let Some(up) = up {
-            let mut display = self.display();
-            display.selected = Menu::next_to(&display.keys, display.selected, up);
-            display.draw_menu(self.key);
-            return true;
-        }
-        // Enter is the key that is selected, with all that holds for it. If the question changes just now, that is too soon
-        // for an answer.
-        let selected = [self.display().selected];
-        let typed = match typed {
-            b"\r" => &selected,
-            _ => typed,
-        };
-        if let [key] = *typed {
-            let mut display = self.display();
-            if let Some(answer) = display.questions.first().and_then(|first| menu::answer(first, key)) {
-                let Some(question) = display.answer(answer) else {
-                    return true;
-                };
-                self.outbox.push(wire::encode(&Control::Answer {
-                    question: question.id,
-                    request: question.request,
-                    answer,
-                }));
-                display.hint(self.key);
-                if display.questions.is_empty() {
-                    display.close_menu();
-                    self.outbox.push(wire::encode(&Control::Redraw));
-                } else {
-                    display.draw_menu(self.key);
-                }
+    fn choose(&self, pressed: Pressed) -> bool {
+        let mut display = self.display();
+        let key = match pressed {
+            Pressed::Up | Pressed::Down => {
+                display.selected = Menu::next_to(&display.keys, display.selected, pressed == Pressed::Up);
+                display.draw_menu(self.key);
                 return true;
             }
+            Pressed::Cursor(place) => {
+                display.cursor_is_at(place);
+                return true;
+            }
+            // Enter is the key that is selected, with all that holds for it.
+            Pressed::Key(b'\r') => display.selected,
+            Pressed::Key(key) => key,
+        };
+        if let Some(answer) = display.questions.first().and_then(|first| menu::answer(first, key)) {
+            let Some(question) = display.answer(answer, self.key) else {
+                return true;
+            };
+            self.outbox.push(wire::encode(&Control::Answer {
+                question: question.id,
+                request: question.request,
+                answer,
+            }));
+            display.hint(self.key);
+            if display.questions.is_empty() {
+                display.close_menu();
+                self.outbox.push(wire::encode(&Control::Redraw));
+            } else {
+                display.draw_menu(self.key);
+            }
+            return true;
         }
-        match *typed {
-            [b'd' | b'D'] => {
+        drop(display);
+        match key {
+            b'd' | b'D' => {
                 self.close(Viewed::Left(None));
                 return false;
             }
-            [b's' | b'S' | 0x1b | b'q'] => {}
-            [byte] if self.key.byte() == Some(byte) => self.outbox.push_data(&[byte]),
-            // Several keys at once were not typed, but pasted.
+            b's' | b'S' | BACK | b'q' => {}
+            _ if self.key.byte() == Some(key) => self.outbox.push_data(&[key]),
             _ => return true,
         }
         self.display().close_menu();
         self.outbox.push(wire::encode(&Control::Redraw));
         // After that, so that the agent's last words are on the screen.
-        if matches!(*typed, [b's' | b'S']) {
+        if matches!(key, b's' | b'S') {
             self.outbox.push(wire::encode(&Control::Stop));
         }
         true
@@ -391,10 +398,11 @@ impl Display {
             return;
         }
         let names = Names::new(&self.session, self.label.as_ref());
-        let menu = menu::draw(names, key, &self.questions, self.selected, terminal::size());
+        let size = terminal::size();
+        let menu = menu::draw(names, key, &self.questions, self.selected, size);
         if menu.takes_yes && !self.takes_yes {
             // All of the question is there only now.
-            self.since = Instant::now();
+            self.shows_something_new();
         }
         self.takes_yes = menu.takes_yes;
         if !menu.keys.contains(&self.selected) {
@@ -405,17 +413,45 @@ impl Display {
             Ok(set) if !set.is_empty() => menu::without_colors(&menu.text),
             _ => menu.text,
         };
-        let text = match Style::of_stderr() {
+        let mut text = match Style::of_stderr() {
             Some(_) => text,
             None => menu::without_signs(&text),
         };
+        if self.takes_yes && self.asked.is_none() && !self.questions.is_empty() {
+            self.asked = Some(Instant::now());
+            self.fence.ask(size, &mut text);
+            let _ = write!(text, "\x1b[{};1H", menu.end);
+        }
         self.sink.write_plain(format!("\x1b[2J{text}").as_bytes());
     }
 
     fn shows_another(&mut self) {
-        self.since = Instant::now();
-        self.first_since = self.since;
+        self.shows_something_new();
+        self.first_since = Instant::now();
         self.selected = BACK;
+    }
+
+    /// The next time the menu is drawn, the user has to read it before a yes.
+    fn shows_something_new(&mut self) {
+        self.asked = None;
+        self.since = None;
+    }
+
+    /// The terminal has another size. Where it has put the cursor meanwhile says nothing.
+    fn resized(&mut self, key: Key) {
+        if self.since.is_none() {
+            self.asked = None;
+        }
+        self.draw_menu(key);
+    }
+
+    /// The terminal has said where the cursor is. Returns whether Moat has asked.
+    fn cursor_is_at(&mut self, place: Place) -> bool {
+        let reply = self.fence.reply(place);
+        if reply == Reply::Arrived && self.menu {
+            self.since = Some(Instant::now());
+        }
+        reply != Reply::Agents
     }
 
     /// The session has other questions now.
@@ -432,7 +468,7 @@ impl Display {
             if is_another {
                 self.shows_another();
             } else if first_changed {
-                self.since = Instant::now();
+                self.shows_something_new();
                 // A yes was for the request before. A no holds whatever is shown, so it stays.
                 let answer = self
                     .questions
@@ -460,15 +496,18 @@ impl Display {
     }
 
     /// Takes the first question off the list. `None` if the user cannot have read it yet.
-    fn answer(&mut self, answer: Answer) -> Option<Question> {
+    fn answer(&mut self, answer: Answer, key: Key) -> Option<Question> {
         // A no is about the destination and not the request. An agent that shows another request all the time must not be
-        // able to prevent it.
-        let (since, is_possible) = if answer.is_yes() {
-            (self.since, self.takes_yes)
+        // able to prevent it, and neither must a terminal that does not say what it shows.
+        let since = if answer.is_yes() {
+            self.since.filter(|_| self.takes_yes)
         } else {
-            (self.first_since, true)
+            Some(self.first_since)
         };
-        if !is_possible || since.elapsed() < READING {
+        if since.is_none() && self.takes_yes {
+            self.is_too_soon(key);
+        }
+        if since.is_none_or(|since| since.elapsed() < READING) {
             return None;
         }
         let question = self.questions.remove(0);
@@ -478,6 +517,21 @@ impl Display {
         self.answered.add(question.clone(), answer);
         self.shows_another();
         Some(question)
+    }
+
+    /// Tells the user why a yes does nothing.
+    fn is_too_soon(&mut self, key: Key) {
+        // The answer can have got lost.
+        if self.asked.is_some_and(|asked| asked.elapsed() > LOST) {
+            self.asked = None;
+            self.draw_menu(key);
+        }
+        let cols = usize::from(terminal::size().cols);
+        let words: String = format!("  {}", menu::TOO_SOON)
+            .chars()
+            .take(cols.saturating_sub(1))
+            .collect();
+        self.sink.write_plain(format!("\r{words}\r").as_bytes());
     }
 
     fn close_menu(&mut self) {
@@ -529,7 +583,7 @@ impl Signals {
                         _ = &mut stopped => return,
                         _ = resize.recv() => {
                             view.outbox.push(wire::encode(&Control::Resize { size: terminal::size() }));
-                            view.display().draw_menu(view.key);
+                            view.display().resized(view.key);
                             continue;
                         }
                         _ = hangup.recv() => terminal::HANGUP,
@@ -596,7 +650,9 @@ mod tests {
                 takes_yes: true,
                 keys: Vec::new(),
                 selected: key,
-                since: long_ago,
+                fence: Fence::default(),
+                asked: Some(long_ago),
+                since: Some(long_ago),
                 first_since: long_ago,
                 rung: 0,
             };
@@ -604,7 +660,7 @@ mod tests {
             assert_eq!(display.selected, key, "nothing has changed");
             display.ask(vec![question(2)], Key::default());
             assert_eq!(display.selected, if stays { key } else { BACK }, "{}", key as char);
-            assert!(display.answer(Answer::Once).is_none(), "too soon");
+            assert!(display.answer(Answer::Once, Key::default()).is_none(), "too soon");
         }
     }
 }

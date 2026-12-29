@@ -37,6 +37,7 @@ apt-body 403 moat
 apt-password 403 moat
 lower-case-method 400 moat
 override 200
+override-underscores 200
 override-by-connection 200
 smuggle-two-lengths stopped
 smuggle-length-and-chunks stopped
@@ -57,6 +58,8 @@ image-in-batch 403 moat
 mcp-server 403 moat
 web-fetch 403 moat
 compressed 403 moat
+compressed-second 403 moat
+compressed-list 403 moat
 compressed-unsaid 403 moat
 utf-16 403 moat
 files-api 403 moat

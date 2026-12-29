@@ -61,8 +61,8 @@ button.sure { background: #5a211d; color: #fff; }
 }
 
 main { flex: 1; min-height: 0; }
-#sign-in, #list, #log { padding: 1rem; overflow: auto; }
-#sign-in { max-width: 40rem; }
+#sign-in, #ended, #list, #log { padding: 1rem; overflow: auto; }
+#sign-in, #ended { max-width: 40rem; }
 h1 { font-size: 1.2rem; margin-top: 0; }
 
 code, pre, #asks-request, .name {

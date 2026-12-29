@@ -58,6 +58,9 @@ mounted there, and a small layer cannot take much of the host:
 | Time to make the file system | 1 hour |
 | Silence of a registry in the middle of an answer | 30 seconds |
 
+What an image or a registry says also gets into error messages: names of files, strings in its JSON. They are escaped and
+cut to 4 KiB when an error is shown, so that they cannot command the terminal or make up a line of Moat's.
+
 The time limit is for directories with very many files, because mke2fs reads the whole directory for every file: 20,000
 in one directory take 10 seconds, 80,000 take three minutes.
 

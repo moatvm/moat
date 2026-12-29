@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use hyper::HeaderMap;
 use hyper::header::{AUTHORIZATION, HOST, HeaderName, ORIGIN};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 /// How long a code can be used.
@@ -20,6 +21,14 @@ const CODE: usize = 16;
 const KEY: usize = 32;
 
 const SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
+
+/// What a browser gets for a code. `key` goes with everything it asks, `proof` with every answer to that: whoever
+/// listens at this port when the server has ended does not know it, and the page sends them nothing more.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Key {
+    pub key: String,
+    pub proof: String,
+}
 
 /// Of codes and keys only this is kept. So how long a comparison takes tells nothing about them.
 type Hash = [u8; 32];
@@ -35,7 +44,8 @@ pub struct Access {
 #[derive(Default)]
 struct Inner {
     codes: Vec<(Hash, Instant)>,
-    keys: Vec<Hash>,
+    /// With their proofs.
+    keys: Vec<(Hash, String)>,
 }
 
 /// Why a request is refused.
@@ -75,12 +85,12 @@ impl Access {
     }
 
     /// A key for a code, which is used up then.
-    pub fn key(&self, code: &str) -> io::Result<Option<String>> {
+    pub fn key(&self, code: &str) -> io::Result<Option<Key>> {
         self.key_at(code, Instant::now())
     }
 
-    fn key_at(&self, code: &str, now: Instant) -> io::Result<Option<String>> {
-        let key = random::<KEY>()?;
+    fn key_at(&self, code: &str, now: Instant) -> io::Result<Option<Key>> {
+        let (key, proof) = (random::<KEY>()?, random::<KEY>()?);
         let code = hash(code);
         let mut inner = self.lock();
         inner
@@ -90,8 +100,8 @@ impl Access {
             return Ok(None);
         };
         inner.codes.remove(at);
-        inner.keys.push(hash(&key));
-        Ok(Some(key))
+        inner.keys.push((hash(&key), proof.clone()));
+        Ok(Some(Key { key, proof }))
     }
 
     /// Whether the request is for this server. A website can have a name that leads to `127.0.0.1`, and then only this
@@ -117,17 +127,16 @@ impl Access {
         }
     }
 
-    pub fn check_key(&self, headers: &HeaderMap) -> Result<(), Refusal> {
+    /// The proof that belongs to the key of the request.
+    pub fn check_key(&self, headers: &HeaderMap) -> Result<String, Refusal> {
         let key = headers
             .get(AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.strip_prefix("Bearer "));
         let key = key.map(hash).ok_or(Refusal::Key)?;
-        if self.lock().keys.contains(&key) {
-            Ok(())
-        } else {
-            Err(Refusal::Key)
-        }
+        let inner = self.lock();
+        let found = inner.keys.iter().find(|(other, _)| *other == key);
+        found.map(|(_, proof)| proof.clone()).ok_or(Refusal::Key)
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -170,12 +179,13 @@ mod tests {
             let is_same = wrong == code;
             assert!(is_same || access.key(wrong).expect("random").is_none(), "{wrong}");
         }
-        let key = access.key(code).expect("random").expect("a key");
-        assert_eq!(key.len(), 64);
+        let Key { key, proof } = access.key(code).expect("random").expect("a key");
+        assert_eq!((key.len(), proof.len()), (64, 64));
+        assert_ne!(key, proof);
         assert_eq!(access.key(code).expect("random"), None, "it is used up");
 
         let bearer = format!("Bearer {key}");
-        assert_eq!(access.check_key(&headers(&[("authorization", &bearer)])), Ok(()));
+        assert_eq!(access.check_key(&headers(&[("authorization", &bearer)])), Ok(proof));
         for wrong in [
             &key,
             "",

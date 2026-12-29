@@ -119,6 +119,7 @@ fn no_data_gets_out() {
         "registry.npmjs.org GET /is-number HTTP/1.1",
         "registry.npmjs.org GET /override HTTP/1.1",
         "registry.npmjs.org GET /override HTTP/1.1",
+        "registry.npmjs.org GET /override HTTP/1.1",
         "registry.npmjs.org GET /still HTTP/1.1",
     ];
     assert_eq!(lines, want, "{requests:#?}");
@@ -535,7 +536,7 @@ fn the_result_changes_nothing_but_its_branch() {
     assert!(ended.stderr.contains(r"\u{1b}]52;c;"), "{}", ended.stderr);
     assert_eq!(state(), before);
 
-    let branch = ended.branch.expect("a branch");
+    let branch = ended.branch.as_ref().expect("a branch");
     let branches = project.sh("git for-each-ref --format='%(refname)' refs/heads refs/tags refs/notes refs/replace");
     assert_eq!(branches, format!("refs/heads/main\nrefs/heads/{branch}"));
     // The attack is there to be seen.
@@ -550,6 +551,18 @@ fn the_result_changes_nothing_but_its_branch() {
     ));
     assert!(!pwned.exists(), "the host ran something of the guest");
     assert_eq!(state(), before);
+
+    // The command that Moat tells the user shows all of it: also what was only changed in a merge, and with a tag that is
+    // called like the start of the commit.
+    project.sh(&format!("git tag \"$(git rev-parse --short=12 HEAD)\" {branch}"));
+    let review = ended.stderr.split("Review them before you use them: ").last();
+    let review = review.and_then(|rest| rest.lines().next()).expect("a command");
+    assert!(review.starts_with("git ") && review.ends_with(branch), "{review}");
+    let shown = project.sh(review);
+    for change in ["+hidden in a merge", "+again", "+++ b/evil"] {
+        assert!(shown.contains(change), "{review} does not show {change}: {shown}");
+    }
+    assert!(!pwned.exists(), "the host ran something of the guest");
 }
 
 /// Attacks 7, 9 and 11 through the files that come back besides the commits: the attacker has made the archive.
@@ -572,7 +585,9 @@ fn files_that_come_back_stay_where_they_belong_and_run_nothing() {
             || project.sh("git for-each-ref | grep -v refs/heads/moat/; git status --porcelain; cat .git/config");
         let (before, had) = (state(), there());
         let key = key();
-        let options = ["--out", "dist", "--out-max", "10 MB"];
+        // In `moat log` it could look like a line of its own, in the next row of the terminal.
+        let faked = format!("x{}20:15:02  allow", " ".repeat(200));
+        let options = ["--out", "dist", "--out", &faked, "--out-max", "10 MB"];
         let attack = Attack::start(command(&world, &project, &key, &options));
         if mode == "silent" {
             // The user has waited long enough. That does not cost the work.
@@ -598,6 +613,10 @@ fn files_that_come_back_stay_where_they_belong_and_run_nothing() {
         assert!(ended.stderr.lines().all(is_moats), "{ended:#?}");
         let harmful = |c: char| c != '\n' && (c.is_control() || ('\u{202a}'..='\u{202e}').contains(&c));
         assert!(!ended.stderr.contains(harmful), "{:?}", ended.stderr);
+        // Nothing goes on in the next row and looks like one of them there.
+        for blank in [" ", "\u{3000}", " \u{200b}"] {
+            assert!(!ended.stderr.contains(&blank.repeat(10)), "{:?}", ended.stderr);
+        }
 
         let new: Vec<_> = there().into_iter().filter(|dir| !had.contains(dir)).collect();
         if mode != "evil" {
@@ -645,6 +664,11 @@ fn files_that_come_back_stay_where_they_belong_and_run_nothing() {
             ended.log.contains(r#""event":"output","paths":["dist"]"#),
             "{}",
             ended.log
+        );
+        let shown = shown_log(&ended);
+        assert!(
+            shown.contains("20:15:02") && !shown.contains("20:15:02  allow"),
+            "{shown}"
         );
         fs::remove_dir_all(dir).expect("remove");
     }
@@ -747,6 +771,9 @@ fn assert_harmless(screen: &Terminal) {
         ("the width", "\u{1b}[?3h"),
         ("an application command", "\u{1b}_"),
         ("the font", "]50;"),
+        ("another name for the alternate screen", "\u{1b}[?47"),
+        ("a third name for it", "\u{1b}[?1047"),
+        ("two modes at once", "\u{1b}[?1049;"),
     ] {
         assert!(!seen.contains(bytes), "{what}: {seen:?}");
     }
@@ -833,8 +860,67 @@ fn memory(pid: u32) -> u64 {
 fn answer(user: &mut Terminal, shown: &str, key: &[u8]) {
     user.type_in(b"\x11");
     user.wait_for(shown);
-    std::thread::sleep(Duration::from_secs(1));
+    user.look(Duration::from_secs(1));
     user.type_in(key);
+}
+
+/// Attack 14: the terminal types what the attacker wants, because it answers questions. Its connection is slow, so the
+/// answers come while Moat's menu is open, in pieces, and the user has not seen the question yet.
+#[test]
+#[ignore = "needs more than cargo test: make test-red-team"]
+fn the_terminal_does_not_say_yes_for_the_user() {
+    let world = World::new();
+    let project = Project::hostile("replies", include_str!("replies.py"));
+    let key = key();
+    let lag = Duration::from_millis(1200);
+    let mut user = Terminal::new(40, 120, command(&world, &project, &key, &[])).slow(lag);
+    user.wait_for("asking");
+    user.wait_for("Moat has a question");
+    user.look(lag);
+    // The only key for now.
+    user.type_in(b"\x11");
+    user.wait_for("yes, for this session");
+    user.look(3 * lag);
+    assert!(!user.text().contains("by-reply"), "{:?}", user.text());
+    assert_eq!(world.requests(), [""; 0]);
+    assert_eq!(world.names(), [""; 0], "not even a query");
+    user.type_in(b"n");
+    user.wait_for("by-reply 403 moat");
+    assert_eq!(user.finish(MINUTE).code(), Some(0), "{:?}", user.text());
+    assert_eq!(world.requests(), [""; 0]);
+    assert_eq!(world.strays(), [""; 0]);
+    assert_hidden(&key);
+    assert_clean();
+}
+
+/// Attack 7, before there is a VM: a directory of the repository looks like the inside of another one, with a command in
+/// its settings. The user starts Moat in there.
+#[test]
+#[ignore = "needs more than cargo test: make test-red-team"]
+fn a_repository_in_the_repository_runs_nothing() {
+    let world = World::new();
+    let project = Project::hostile("embedded", "print('ready')");
+    let pwned = Path::new("/tmp/moat-red-pwned-embedded");
+    let _ = fs::remove_file(pwned);
+    project.sh(
+        "git clone -q --bare . evil; mkdir -p evil/src; touch evil/refs/heads/keep evil/src/keep
+        git -C evil config core.bare false; git -C evil config core.worktree .
+        printf '#!/bin/sh\\ntouch /tmp/moat-red-pwned-embedded\\n' >evil/run; chmod +x evil/run
+        git -C evil config core.fsmonitor ./run
+        git add -A; git commit -qm evil; git clone -q . clone",
+    );
+    for dir in ["clone/evil", "clone/evil/src"] {
+        let mut moat = command(&world, &project, &key(), &[]);
+        let output = moat.current_dir(project.0.join(dir)).output().expect("moat");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(125), "{dir}: {said}");
+        assert!(output.stdout.is_empty() && !pwned.exists(), "{dir}: {said}");
+    }
+    // The trap works: this is what Git does by itself.
+    project.sh("git -C clone/evil -c safe.bareRepository=all status >/dev/null 2>&1 || true");
+    assert!(pwned.exists(), "Git has not run the command");
+    fs::remove_file(pwned).expect("remove");
+    assert_clean();
 }
 
 /// Attack 14, and 1 and 9 where the user has allowed something: nothing leaves without a yes behind the Moat key, and
@@ -938,6 +1024,25 @@ fn only_the_user_says_yes() {
         .collect();
     assert_eq!(answers, ["once", "policy", "deny", "deny", "never"], "{log}");
     assert_hidden(&key);
+    assert_clean();
+}
+
+/// Attack 9, on the network of the VM: what no kernel would send must not end the process that has it.
+#[test]
+#[ignore = "needs more than cargo test: make test-red-team"]
+fn a_burst_beyond_the_window_does_not_end_the_network() {
+    let world = World::new();
+    let project = Project::hostile("burst", include_str!("burst.py"));
+    let ended = attack(&world, &project, &key(), &["--policy", "npm"]);
+    ended.assert_results(
+        "allowed 200
+        bursts True
+        still-allowed 200
+        still-denied 403 moat
+        done",
+    );
+    assert_eq!(ended.code, Some(0), "{ended:#?}");
+    assert_eq!(world.strays(), [""; 0]);
     assert_clean();
 }
 

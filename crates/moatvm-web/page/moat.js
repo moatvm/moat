@@ -30,6 +30,16 @@ const MORE_KEYS = [
 // Asking moat-web.
 
 const KEY = "moat-key";
+/**
+ * What only the moat-web knows that has given out the key. It comes with every answer. When moat-web has ended, somebody
+ * else can take its port, and a connection does not show the difference.
+ */
+const PROOF = "moat-proof";
+/** So often in a row there may be no answer, such as when a laptop wakes up or changes networks. */
+const MISSES = 6;
+let missed = 0;
+/** Nothing leaves this page any more. */
+let hasEnded = false;
 
 /** An answer that is an error. */
 class Problem extends Error {
@@ -39,8 +49,32 @@ class Problem extends Error {
   }
 }
 
-/** `body` makes it a POST. */
+/** Forgets the session that is shown, so that nothing is typed into it any more. */
+function drop() {
+  view?.leave.abort();
+  view = null;
+  queue = [];
+  question(null);
+}
+
+/** Whoever listens at the port now is not the one the user has trusted. */
+function end() {
+  hasEnded = true;
+  drop();
+  show("ended");
+  say("");
+}
+
+/**
+ * `body` makes it a POST. What the user types and answers is sent only as long as the answer for the view goes on: it
+ * had the proof, so moat-web is there and has its port.
+ */
 async function ask(path, body, signal) {
+  const gone = () => new Problem(0, "moat web does not answer. If it has ended, start it again and open its new link.");
+  if (hasEnded) {
+    throw gone();
+  }
+  const proof = localStorage.getItem(PROOF);
   const headers = { Authorization: `Bearer ${localStorage.getItem(KEY) ?? ""}` };
   const request = { headers, signal, cache: "no-store" };
   if (body !== undefined) {
@@ -55,14 +89,27 @@ async function ask(path, body, signal) {
     if (signal?.aborted) {
       throw error;
     }
-    throw new Problem(0, "moat web does not answer. If it has ended, start it again and open its new link.");
+    // Many keys can get lost at once. What has become of moat-web shows the next request for the list or a view.
+    missed += path.startsWith("views/") ? 0 : 1;
+    if (missed >= MISSES) {
+      end();
+    }
+    throw gone();
   }
+  // Without a key there is no proof: before there is one, and when moat-web does not know it.
+  if (path !== "key" && answer.status !== 401 && (proof === null || answer.headers.get(PROOF) !== proof)) {
+    end();
+    throw gone();
+  }
+  missed = 0;
   if (answer.ok) {
     return answer;
   }
   const { error } = await answer.json().catch(() => ({ error: `moat web answers with ${answer.status}` }));
   if (answer.status === 401) {
     localStorage.removeItem(KEY);
+    localStorage.removeItem(PROOF);
+    drop();
     show("sign-in");
   }
   throw new Problem(answer.status, error);
@@ -72,7 +119,8 @@ const read = async (path, body) => (await ask(path, body)).json();
 
 // What is shown.
 
-function show(name) {
+function show(wanted) {
+  const name = hasEnded ? "ended" : wanted;
   for (const main of document.querySelectorAll("main")) {
     main.hidden = main.id !== name;
   }
@@ -86,6 +134,9 @@ function show(name) {
 const isShown = (name) => !$(name).hidden;
 
 function say(text) {
+  if (hasEnded) {
+    text = ""; // the page says what there is to say
+  }
   $("notice").textContent = text.slice(0, 1).toUpperCase() + text.slice(1);
   $("notice").hidden = text === "";
 }
@@ -217,7 +268,7 @@ async function refreshList() {
 
 async function keepList() {
   let lost = false;
-  for (;;) {
+  while (!hasEnded) {
     if (isShown("list") && document.visibilityState === "visible") {
       try {
         await refreshList();
@@ -601,12 +652,14 @@ async function start() {
     // It must not stay in the history.
     history.replaceState(null, "", "/");
     try {
-      localStorage.setItem(KEY, (await read("key", { code })).key);
+      const { key, proof } = await read("key", { code });
+      localStorage.setItem(KEY, key);
+      localStorage.setItem(PROOF, proof);
     } catch (error) {
       say(error.message);
     }
   }
-  if (localStorage.getItem(KEY) === null) {
+  if (localStorage.getItem(KEY) === null || localStorage.getItem(PROOF) === null) {
     show("sign-in");
   } else {
     await openList();

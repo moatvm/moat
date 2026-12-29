@@ -62,6 +62,7 @@ impl Host {
         if !Path::new("/sys/fs/cgroup/cgroup.controllers").exists() {
             return missing("microVMs need cgroup v2 at /sys/fs/cgroup");
         }
+        slot::check_users().context(|| "choose users for VMs".to_owned())?;
         let mut host = Self {
             config,
             problems: Vec::new(),

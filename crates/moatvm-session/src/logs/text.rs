@@ -1,7 +1,7 @@
 //! The log in words, for people. `moat log` and the page of `moat web` show the same.
 //!
 //! Much of a log comes from the guest. In the file it is escaped, and reading takes that away again, so nothing gets out
-//! of here that has not been through [`printable`] or `url_path`.
+//! of here that has not been through [`printable`], `name` or `url_path`.
 
 use std::fmt::Write as _;
 use std::io::{self, Write};
@@ -171,7 +171,7 @@ fn describe(time: &Time, entry: &Entry) -> String {
                 Some(code) => format!("exit code {code}"),
                 None => "broke off".to_owned(),
             };
-            columns("setup", &printable(step), &how)
+            columns("setup", &name(step), &how)
         }
         Entry::Output {
             paths,
@@ -184,13 +184,13 @@ fn describe(time: &Time, entry: &Entry) -> String {
         } => {
             let mut about = format!("{files} files, {}", size(*bytes));
             if !paths.is_empty() {
-                let _ = write!(about, " of {}", printable(&paths.join(", ")));
+                let _ = write!(about, " of {}", names(paths));
             }
             if *left_out > 0 {
                 let _ = write!(about, ", {left_out} left out");
             }
             if !missing.is_empty() {
-                let _ = write!(about, ", nothing of {}", printable(&missing.join(", ")));
+                let _ = write!(about, ", nothing of {}", names(missing));
             }
             columns("output", &about, if *failed { "failed" } else { "" })
         }
@@ -215,12 +215,12 @@ fn describe(time: &Time, entry: &Entry) -> String {
                 DnsAnswer::Denied => "denied",
                 DnsAnswer::Refused => "refused",
             };
-            columns("dns", &format!("{} {}", printable(kind), printable(name)), answer)
+            columns("dns", &format!("{} {}", self::name(kind), self::name(name)), answer)
         }
         Entry::DnsInvalid { reason } => columns("dns", "not a valid query", &printable(reason)),
         Entry::DnsDropped { queries } => columns("dns", &format!("{queries} queries dropped"), "too many at once"),
         Entry::ConnectionDenied { host, reason } => {
-            let to = host.as_deref().map_or("an unknown host".to_owned(), printable);
+            let to = host.as_deref().map_or("an unknown host".to_owned(), name);
             columns("deny", &format!("connection to {to}"), &printable(reason))
         }
         Entry::Request {
@@ -236,9 +236,9 @@ fn describe(time: &Time, entry: &Entry) -> String {
                 Decision::Allow => "allow",
                 Decision::Deny => "deny",
             };
-            let host = host.as_deref().map_or("?".to_owned(), printable);
+            let host = host.as_deref().map_or("?".to_owned(), name);
             let path = path.as_deref().map_or_default(url_path);
-            let about = format!("#{id} {} {}://{host}{path}", printable(method), printable(scheme));
+            let about = format!("#{id} {} {}://{host}{path}", name(method), name(scheme));
             columns(decision, &about, &printable(reason))
         }
         Entry::Response {
@@ -257,7 +257,7 @@ fn describe(time: &Time, entry: &Entry) -> String {
             columns(if *denied { "deny" } else { "" }, &about, "")
         }
         Entry::Question { id, asks, host } => {
-            let host = host.as_deref().map(printable);
+            let host = host.as_deref().map(name);
             let about = match (asks, host) {
                 (Asked::Read, Some(host)) => format!("read from {host}"),
                 (Asked::Read, None) => "read".to_owned(),
@@ -305,8 +305,28 @@ fn describe(time: &Time, entry: &Entry) -> String {
     }
 }
 
-/// A path as it is in a URL. Spaces are not left as they are: with enough of them, a path could go on in the next row of
-/// the terminal and look like a line of its own.
+/// A name that the guest or the repository has chosen. Spaces are not left as they are: with enough of them, a name could
+/// go on in the next row of the terminal and look like a line of its own.
+fn name(name: &str) -> String {
+    printable(name).replace(' ', "\\u{20}")
+}
+
+fn names(names: &[String]) -> String {
+    let mut text = String::new();
+    for next in names {
+        if text.len() >= MAX_PATH {
+            text.push('…');
+            break;
+        }
+        if !text.is_empty() {
+            text.push_str(", ");
+        }
+        text.push_str(&name(next));
+    }
+    text
+}
+
+/// A path as it is in a URL, without spaces for the same reason.
 fn url_path(path: &str) -> String {
     let mut url = String::new();
     for byte in path.bytes() {
@@ -414,7 +434,7 @@ session 4be1c0, 2026-12-26 20:00:03 UTC, claude in /home/jane/app, from commit 0
 20:20:03  packet  in the whole session 3 denied, 1 with a forged source address
 20:21:03  deny    #5 no response, 2.0 KiB sent, 0 B received, a.example resolves to 10.0.0.1
 20:22:03  setup   scripts/setup.sh                                    exit code 3
-20:23:03  output  3 files, 2.1 KiB of dist, a b, 1 left out, nothing of c  failed
+20:23:03  output  3 files, 2.1 KiB of dist, a\\u{20}b, 1 left out, nothing of c  failed
 ended 20:24:03 with exit code 0, branch moat/4be1c0
 ";
         assert_eq!(shown(false, &LINES, &OVER), want);
@@ -519,6 +539,36 @@ broken
             let bad = |c: char| c != '\n' && (c.is_control() || ('\u{2028}'..='\u{2069}').contains(&c));
             assert!(!text.contains(bad), "{text:?}");
         }
+        // No value goes on in the next row and looks like a line there. `printable` is tested with other blanks.
+        let row = format!("x{}20:15:02  allow", " ".repeat(200));
+        for line in [LINES[1], LINES[2], LINES[12], LINES[14], LINES[22], LINES[23]] {
+            for value in [
+                "registry.npmjs.org",
+                "GET",
+                "https",
+                "a.example",
+                "scripts/setup.sh",
+                "a b",
+                r#""c""#,
+                r#""A""#,
+            ] {
+                let new = if value.starts_with('"') {
+                    format!("\"{row}\"")
+                } else {
+                    row.clone()
+                };
+                let changed = line.replace(value, &new);
+                if changed != line {
+                    let text = shown(false, &[&changed], &RUNS);
+                    assert!(
+                        !text.contains(&" ".repeat(60)) && !text.contains("20:15:02  allow"),
+                        "{text}"
+                    );
+                }
+            }
+        }
+        let many = vec!["x".repeat(500); 1000];
+        assert!(names(&many).len() < 2 * MAX_PATH);
         assert_eq!(url_path("/a  b\u{3000}\u{1b}%20?#"), "/a%20%20b%E3%80%80%1B%2520%3F%23");
         let long = url_path(&"/".repeat(8192));
         assert_eq!((long.chars().count(), long.chars().last()), (MAX_PATH + 1, Some('…')));

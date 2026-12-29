@@ -387,7 +387,7 @@ fn firecracker_is_locked_up() {
         let line = status.lines().find_map(|l| l.strip_prefix(name)).unwrap_or_default();
         line.split_whitespace().map(str::to_owned).collect::<Vec<_>>()
     };
-    let uid = (430_000 + number).to_string();
+    let uid = (2_100_000_000 + number).to_string();
     assert_eq!(field("Uid:"), [uid.as_str(); 4]);
     assert_eq!(field("Gid:"), [uid.as_str(); 4]);
     assert_eq!(field("Groups:"), [""; 0]);
@@ -642,7 +642,7 @@ fn the_most_disks() {
     // An earlier VM owns the disk. Read-only for the next one, it must not be that VM's any more: it can have the
     // same user.
     let path = spec.disks[0].path.clone();
-    assert!(fs::metadata(&path).expect("metadata").uid() >= 430_000);
+    assert!(fs::metadata(&path).expect("metadata").uid() >= 2_100_000_000);
     fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o644)).expect("set the mode");
     let (image, mut second) = guest("most-disks-again", "");
     second.disks = vec![Disk {
@@ -750,7 +750,7 @@ fn a_session_killed_while_starting_leaves_no_vm() {
         // Whatever was about to start has done so by then.
         std::thread::sleep(Duration::from_millis(100));
         wait_for_end(&name);
-        let uid = 430_000
+        let uid = 2_100_000_000
             + name
                 .strip_prefix("moat-")
                 .and_then(|n| n.parse::<u32>().ok())

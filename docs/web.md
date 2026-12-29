@@ -50,9 +50,10 @@ the agent's terminal, and two people typing would mix their keys. This is the ru
   over*. The other terminal is then told and ends, as with a second `moat attach`.
 - **A view that was displaced does not come back by itself.** The page says that the session is shown elsewhere and has
   the same button. Otherwise two views would take the session from each other forever.
-- **After a lost connection** the page asks for the `info` first, and attaches again by itself only if the session has
-  no other view. If somebody attaches in the moment between the two, the page still displaces them. They are told, and
-  `moat attach` brings the session back; that is not worth another message on the socket.
+- **After a lost connection** the page asks for the `info` first, and attaches again by itself only if it is still [the
+  same `moat-web`](#when-it-ends) and the session has no other view. If somebody attaches in the moment between the two,
+  the page still displaces them. They are told, and `moat attach` brings the session back; that is not worth another
+  message on the socket.
 - **`moat attach` takes a session back from the browser** without asking, as it does today from another terminal.
 - **A session without a terminal** (`moat run … | jq`) can be seen in the list, stopped and its log read, but not
   opened.
@@ -182,6 +183,30 @@ open. For the socket the kernel says who is there; here a key has to.
 3. The key is 256 random bits. The page keeps it in its local storage and sends it as `Authorization: Bearer …`.
    `moat-web` has it only in memory: **when it ends, all keys are worthless.**
 
+### When it ends
+
+The port is free then, and any user of the machine can take it. A page that is still open cannot see that: it is the
+same address, and a new connection to somebody else looks like one after a short failure. It must not type into what
+they show.
+
+- **Every answer proves who gives it.** With the key the page gets a second number, the proof, which it never sends.
+  `moat-web` puts it into the header `Moat-Proof` of every answer to a request with that key.
+- **Without the proof the page ends.** It shows that, says what to do, and sends nothing any more until it is loaded
+  again. The one request that has found it out had the key in it, which is worthless by then, and the number of a
+  session.
+- **What the user types and answers is sent only as long as the view goes on.** Its answer began with the proof and is
+  one connection to the process that has the port. When `moat-web` ends, it breaks.
+- **Without any answer the page tries six times,** which is five to ten seconds, and then ends in the same way. A laptop
+  that wakes up or changes networks makes requests fail for a moment, also those to `127.0.0.1`, and the browser does
+  not say why. That is why one failure is not the end.
+
+What the page cannot prevent: whoever loads it again, or opens an old link, gets what the new owner of the port sends.
+A browser also does that by itself, for a tab that it had put to sleep or after a restart. So the page says to close it.
+Nothing is sent to them by the browser itself, because there is no cookie. They can read the local storage then, with a
+key and a proof that are worthless.
+
+### Why like this
+
 - **Another port each time,** a free one that the system chooses, and no option for it in this step. For a browser the
   port is part of who a page is from. If it were always the same, another user of the machine could take it while
   `moat web` does not run, leave a script in the browser (a service worker) with a page of their own, and that would
@@ -208,6 +233,7 @@ other users of the machine.
 | The agent's output becomes more than text in the browser, and with that has the key of the page | the browser gets no terminal sequences; the page has no function that makes HTML out of text, and the [policy](#what-the-page-may-load) of the page forbids those |
 | **The agent uses the browser to get past the proxy:** the browser can reach the internet, the VM cannot | for that it needs a script or an element in the page: see the line above. And the page may load nothing from elsewhere and [send nothing there](#what-the-page-may-load) |
 | Another user takes the port after `moat web` has ended, and waits for the next one | another port each time, and keys that are worthless by then |
+| The same, and a page is still open: they show a session, and the user types into it | the first answer without the [proof](#when-it-ends) of the `moat-web` that the page knows is the end of the page, before anything of it is shown |
 | The agent's terminal puts something into the clipboard, which the user then pastes into a shell | the filter drops the sequence for it, and the page writes nothing there: only the user's own copy does |
 | The agent draws a question | it is text in the terminal, and a click there answers nothing |
 | A question comes up under the user's mouse | half a second, and the rules [above](#the-page) |
@@ -281,10 +307,10 @@ A relay of ours, which works without any of this, belongs to the [platform](conc
 
 | Test | Needs | Command |
 |---|---|---|
-| Codes and keys: used twice, too late, wrong; `Host`, `Origin`, another website; sizes and nonsense | nothing | `make test` |
+| Codes, keys and proofs: used twice, too late, wrong; `Host`, `Origin`, another website; sizes and nonsense | nothing | `make test` |
 | Taking over and being displaced, a browser that takes nothing, a lost connection, a refused `p`, against a session that is made up | nothing | `make test` |
 | The screen, keys, the mouse and answers through `remote`, against a real session process | Linux | `make test` |
-| The page in a browser: hostile output stays text, nothing is loaded from elsewhere, and the policy refuses what would be; keys, paste and selection; a question that is clicked too soon, gets a key that was meant for the agent, or does not fit into the window | Chromium | `make test-web` |
+| The page in a browser: hostile output stays text, nothing is loaded from elsewhere, and the policy refuses what would be; keys, paste and selection; a question that is clicked too soon, gets a key that was meant for the agent, or does not fit into the window; somebody else at the port after `moat-web` has ended | Chromium | `make test-web` |
 | The agent tries to reach the host's `127.0.0.1` from the VM ([red-team.md](red-team.md)), which is where `moat-web` listens | KVM or a Mac | `make test-red-team` |
 
 `make test-web` drives the browser with the protocol of its developer tools over a pipe, without Node. It takes the
