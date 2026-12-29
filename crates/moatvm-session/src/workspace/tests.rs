@@ -1,15 +1,16 @@
 //! The way of a repository into the guest and back, with the real `moat-init` server but without a VM: the guest is this
 //! machine. The second half plays the attacker, who may write anything into the bundle.
 
+use std::fs;
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Arc, LazyLock};
 
 use moatvm_init::processes::Processes;
 use moatvm_init::serve::Server;
+use moatvm_policy::Rule;
 use rustix::process::{getegid, geteuid};
-
-use std::fs;
 
 use super::*;
 use crate::output::{self, Target, Unpacked, Wanted};
@@ -861,7 +862,7 @@ fn an_approved_rule_goes_to_the_end_of_the_users_policy() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("a directory");
     let rule = |host: &str| Rule::allowing(&moatvm_policy::HostName::parse(host).expect("a host"), true);
-    let policy = dir.join(POLICY);
+    let policy = dir.join(policy_file::POLICY);
 
     // The first rule makes the file.
     add_rule(&dir, &rule("docs.rs"), "first").expect("add");
