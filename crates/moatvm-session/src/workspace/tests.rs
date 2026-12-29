@@ -9,6 +9,8 @@ use moatvm_init::processes::Processes;
 use moatvm_init::serve::Server;
 use rustix::process::{getegid, geteuid};
 
+use std::fs;
+
 use super::*;
 use crate::output::{self, Target, Unpacked, Wanted};
 

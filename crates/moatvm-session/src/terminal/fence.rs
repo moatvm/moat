@@ -9,7 +9,7 @@ use std::fmt::Write;
 
 use moatvm_proto::WinSize;
 
-use crate::state;
+use crate::files;
 
 /// Row and column of the cursor, from 1.
 pub(crate) type Place = (u16, u16);
@@ -43,7 +43,7 @@ impl Fence {
     pub fn ask(&mut self, size: WinSize, out: &mut String) {
         self.wanted.clear();
         // Without random numbers nothing ever arrives, and there is no yes.
-        let Ok(random) = state::random::<{ 4 * PLACES }>() else {
+        let Ok(random) = files::random::<{ 4 * PLACES }>() else {
             return;
         };
         // Not further out than in a usual terminal: the size can be a guess.

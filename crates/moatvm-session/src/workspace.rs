@@ -6,7 +6,7 @@
 
 pub mod agreed;
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,6 @@ use moatvm_proto::host::{Dial, Guest, Limits};
 use moatvm_proto::{Exec, printable};
 use rustix::fs::OFlags;
 
-use crate::attach::wire::Info;
 use crate::user::{self, User};
 use crate::{Error, Result};
 
@@ -198,13 +197,13 @@ impl Repository {
     }
 
     /// The repository of a session that runs in another process.
-    pub(crate) fn of(session: &Info, user: User) -> Self {
+    pub(crate) fn of(root: PathBuf, base: String, object_format: String, user: User) -> Self {
         Self {
-            root: session.repository.clone(),
+            root,
             user,
-            base: session.base.clone(),
+            base,
             is_named: false,
-            object_format: session.object_format.clone(),
+            object_format,
             author: Default::default(),
             guest_dir: GUEST_DIR.to_owned(),
             guest_transfer: GUEST_TRANSFER.to_owned(),
@@ -681,13 +680,6 @@ pub(crate) fn prepare<D: Dial>(guest: &Guest<D>, agent: &Exec, script: &str, arg
     run(guest, agent, "/", script, args, LONG)
         .map(drop)
         .map_err(|e| Error::Guest(format!("prepare the guest: {e}")))
-}
-
-/// Removes a file, or a directory with everything in it, if it is there.
-pub(crate) fn remove(path: &Path) {
-    if fs::remove_dir_all(path).is_err() {
-        let _ = fs::remove_file(path);
-    }
 }
 
 #[cfg(test)]

@@ -20,9 +20,8 @@ use moatvm_rootfs::archive::{Archive, Entry, EntryType};
 use rustix::io::Errno;
 
 pub use stored::{Pruned, Stored, all, prune};
-pub(crate) use stored::{is_taken, sweep};
 
-use crate::{Error, Result, state, workspace};
+use crate::{Error, Result, files, state};
 
 /// How much may come back unless the user says otherwise.
 pub const MAX_BYTES: u64 = 1 << 30;
@@ -333,7 +332,7 @@ impl Target {
 impl Drop for Target {
     fn drop(&mut self) {
         if self.unfinished.exists() {
-            workspace::remove(&self.unfinished);
+            files::remove(&self.unfinished);
         }
     }
 }

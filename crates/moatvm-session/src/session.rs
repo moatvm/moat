@@ -1,6 +1,7 @@
 //! Puts the parts together, in the order in which they depend on each other.
 
 mod pulse;
+pub(crate) mod steps;
 mod timezone;
 mod vm;
 
@@ -32,14 +33,14 @@ use self::pulse::Pulse;
 use self::timezone::TimeZone;
 use self::vm::{Kept, MEMORY_MIB, NewVm, Source, Vm};
 use crate::agent::Agent;
-use crate::agent::setup::{self, Install, Origin, Script, Step};
+use crate::agent::setup::{Install, Origin, Script, Step};
 use crate::agent::sign_ins::{Keeper, SignIn};
 use crate::attach::server::{About, Server};
 use crate::output::{self, Fetched, Target, Unpacked, Wanted};
 use crate::state::label::Label;
 use crate::state::{self, SessionDir};
-use crate::terminal::Streams;
 use crate::terminal::signals::Signals;
+use crate::terminal::streams::Streams;
 use crate::workspace::agreed;
 use crate::workspace::{self, GUEST_DIR, Imported, Repository};
 use crate::{Error, Result, terminal, user};
@@ -464,7 +465,7 @@ impl Session {
     pub fn set_up(self) -> Result<Self> {
         let server = &self.server.0;
         self.signals.set_up(true);
-        let result = setup::run(&self.setup, &self.exec, server, &self.guest, &self.signals, &self.log);
+        let result = steps::run(&self.setup, &self.exec, server, &self.guest, &self.signals, &self.log);
         self.signals.set_up(false);
         match result {
             Ok(()) => Ok(self),
@@ -535,7 +536,7 @@ impl Session {
                 exec.tty = Some(terminal::size());
                 exec.env.extend(terminal::environment());
             }
-            terminal::attach(&self.guest, &exec, &self.signals, Streams::Ours)?
+            terminal::streams::attach(&self.guest, &exec, &self.signals, Streams::Ours)?
         };
         self.exit = Some(exit);
         Ok(exit)

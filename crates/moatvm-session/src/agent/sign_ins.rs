@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::Provider;
 use crate::agent::secret;
-use crate::{Error, Repository, Result, state};
+use crate::{Error, Repository, Result, files, state};
 
 /// The disk in the VM: the first one after those of the root file system.
 const DISK: &str = "/dev/vdc";
@@ -76,7 +76,7 @@ impl SignIn {
             repository: git.display().to_string(),
             provider,
             // Zero would be no disk.
-            disk: NonZeroU64::MIN.saturating_add(u64::from_ne_bytes(state::random().map_err(failed)?)),
+            disk: NonZeroU64::MIN.saturating_add(u64::from_ne_bytes(files::random().map_err(failed)?)),
         };
         state::write(&file, &sign_in).map_err(failed)?;
         Ok(sign_in)

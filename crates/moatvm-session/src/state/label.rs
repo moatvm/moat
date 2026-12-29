@@ -5,10 +5,13 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::state;
-
 /// How long a name can be.
 const MAX: usize = 40;
+
+/// Whether something is called like a session: six hexadecimal digits.
+pub(crate) fn is_name(name: &str) -> bool {
+    name.len() == 6 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
 
 /// A name from the user. Everywhere else in Moat the name of a session is its digits. This one is safe in a branch, a
 /// path and a terminal, and it is checked again when it is read from a file or a message.
@@ -38,7 +41,7 @@ impl FromStr for Label {
         if text == "prune" {
             return Err("moat log prune is a command".to_owned());
         }
-        if state::is_name(text) {
+        if is_name(text) {
             return Err("this could be the six digits of a session".to_owned());
         }
         Ok(Self(text.to_owned()))

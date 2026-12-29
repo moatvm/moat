@@ -461,7 +461,11 @@ fn old_outputs_are_listed_and_removed() {
     let (_fourth, _log) = state::SessionDir::create(&state.0, None, |_| Ok(false)).expect("session");
     assert!(!left.exists(), "nobody works on it");
     for (name, taken) in [("00000c", false), (alive.name.as_str(), true), ("00000a", false)] {
-        assert_eq!(is_taken(&state.outputs(), name).expect("read"), taken, "{name}");
+        assert_eq!(
+            crate::state::outputs::is_taken(&state.outputs(), name).expect("read"),
+            taken,
+            "{name}"
+        );
     }
 
     // Others could have put something there.

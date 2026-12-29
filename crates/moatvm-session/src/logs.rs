@@ -9,7 +9,8 @@ use std::time::{Duration, SystemTime};
 
 use moatvm_log::{Content, Entry, Line, Reader, Time};
 
-use crate::attach::client::{Choice, choose, files};
+use crate::attach::find::{Choice, choose};
+use crate::state::files;
 use crate::state::label::Label;
 use crate::{Error, Result, state};
 
@@ -53,12 +54,6 @@ pub fn all(state: &Path) -> Vec<Logged> {
     logs.into_iter().map(|(_, log)| log).collect()
 }
 
-/// What the user calls the session with this name, as its log says.
-pub(crate) fn label(state: &Path, name: &str) -> Option<Label> {
-    let path = state::logs(state).join(name).with_extension(LOG);
-    logged(state, name, &path, 0).label
-}
-
 fn logged(state: &Path, name: &str, path: &Path, bytes: u64) -> Logged {
     let first = File::open(path).and_then(|file| Reader::new(file).next_line());
     let (started, label, agent, repository) = match first {
@@ -92,7 +87,7 @@ fn logged(state: &Path, name: &str, path: &Path, bytes: u64) -> Logged {
 /// The name of the session that a file in `sessions/` belongs to, if it has this extension.
 fn session_of<'a>(file: &'a str, extension: &str) -> Option<&'a str> {
     let (name, its) = file.split_once('.')?;
-    (its == extension && state::is_name(name)).then_some(name)
+    (its == extension && state::label::is_name(name)).then_some(name)
 }
 
 fn changed(metadata: &Metadata) -> SystemTime {
