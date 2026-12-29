@@ -9,8 +9,8 @@ use serde::Serialize;
 
 use unicode_width::UnicodeWidthStr;
 
-use crate::keys::Key;
-use crate::label::Names;
+use crate::state::label::Names;
+use crate::terminal::keys::Key;
 
 /// What a key means as an answer to `question`, if it means anything.
 pub(crate) fn answer(question: &Question, key: u8) -> Option<Answer> {

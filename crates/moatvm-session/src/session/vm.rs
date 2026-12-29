@@ -15,7 +15,9 @@ use moatvm_vm::{Disk, Host, HostConfig, VmSpec, kept};
 use moatvm_vmd::client as system;
 
 #[cfg(target_os = "macos")]
-use crate::{Error, sign_ins};
+use crate::Error;
+#[cfg(target_os = "macos")]
+use crate::agent::sign_ins;
 use crate::{Machine, Progress, Result};
 
 #[cfg(target_os = "macos")]

@@ -4,60 +4,47 @@
 //! [`Session::start`] does everything up to the point where the agent could start, [`Session::run`] runs it, and
 //! [`Session::finish`] ends the VM and takes over what is new. Dropping a session ends it without a result. The design
 //! is in `docs/run.md`.
+//!
+//! | Module | What |
+//! |---|---|
+//! | `session` | how a session goes, from its start to its result |
+//! | [`logs`] | the logs of the sessions |
+//! | `attach` | the socket of a session and both of its ends (`docs/attach.md`) |
+//! | [`agent`] | the agents, the setup before them (`docs/setup.md`) and their sign-ins (`docs/sign-ins.md`) |
+//! | `terminal` | the user's terminal, and what of the guest's output gets there |
+//! | `workspace` | the repository on its way into the VM and back |
+//! | [`output`] | files that come back besides the commits (`docs/output.md`) |
+//! | `state` | Moat's own directory |
 
 pub mod agent;
-pub mod agreed;
-pub mod client;
-mod fence;
-mod filter;
-mod keys;
-mod label;
+mod attach;
 pub mod logs;
-mod menu;
-mod modes;
-mod outbox;
 pub mod output;
-#[cfg(test)]
-#[cfg(target_os = "linux")]
-mod pty;
-mod pulse;
-pub mod remote;
-mod screen;
-mod secret;
-mod server;
 mod session;
-pub mod setup;
-pub mod sign_ins;
-mod signals;
 mod state;
-pub mod tell;
 mod terminal;
-mod timezone;
-mod typing;
 pub mod units;
 mod user;
-mod view;
-mod vm;
-mod wire;
 mod workspace;
 
 use std::fmt;
 use std::io;
 use std::path::Path;
 
-pub use agent::Agent;
-pub use filter::Filter;
-pub use keys::{Arrows, Key};
-pub use label::{Label, Names};
+pub use agent::{Agent, setup, sign_ins};
+pub use attach::server::Server;
+pub use attach::view::Viewed;
+pub use attach::wire::{Info, State, Usage};
+pub use attach::{client, remote};
 pub use moatvm_proto::printable;
 pub use moatvm_vm::{NETWORK_PROCESS, network_process};
-pub use server::Server;
 pub use session::{BASE_IMAGE, Machine, Outcome, Progress, Session, Spec};
-pub use terminal::{RawMode, interactive};
+pub use state::label::{Label, Names};
+pub use terminal::filter::Filter;
+pub use terminal::keys::{Arrows, Key};
+pub use terminal::{RawMode, interactive, tell};
 pub use user::{User, dir_from_env, hide_memory};
-pub use view::Viewed;
-pub use wire::{Info, State, Usage};
-pub use workspace::{GUEST_DIR, Imported, Repository};
+pub use workspace::{GUEST_DIR, Imported, Repository, agreed};
 
 /// The result of everything in this crate.
 pub type Result<T> = std::result::Result<T, Error>;

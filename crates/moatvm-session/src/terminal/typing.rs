@@ -6,7 +6,7 @@ use std::fmt::Write;
 use moatvm_proto::WinSize;
 use serde::Deserialize;
 
-use crate::modes::Modes;
+use crate::terminal::modes::Modes;
 
 /// The longest name of a key. The names are those of `KeyboardEvent.key`.
 const MAX_NAME: usize = 32;

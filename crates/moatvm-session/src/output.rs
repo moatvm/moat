@@ -632,5 +632,4 @@ fn is_page(path: &str) -> bool {
 }
 
 #[cfg(test)]
-#[path = "output/tests.rs"]
 mod tests;

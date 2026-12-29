@@ -371,7 +371,12 @@ mod tests {
             let mut process = Command::new("sh")
                 .args(["-c", r#"trap "" HUP; exec "$@""#, "sh"])
                 .arg(std::env::current_exe().expect("this program"))
-                .args(["--exact", "--ignored", "--nocapture", "signals::tests::signals_process"])
+                .args([
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                    "terminal::signals::tests::signals_process",
+                ])
                 .env(PHASE, phase)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())

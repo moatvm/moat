@@ -4,6 +4,8 @@
 //! has no hooks and no configuration from anywhere, and only commits that pass Git's checks move on into the user's
 //! repository. Nothing is ever checked out on the host. See `docs/run.md`.
 
+pub mod agreed;
+
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -16,8 +18,8 @@ use moatvm_proto::host::{Dial, Guest, Limits};
 use moatvm_proto::{Exec, printable};
 use rustix::fs::OFlags;
 
+use crate::attach::wire::Info;
 use crate::user::{self, User};
-use crate::wire::Info;
 use crate::{Error, Result};
 
 /// Where the workspace is in the VM.
@@ -69,7 +71,7 @@ rm -f "$1"
 const STOP: &str = "kill -KILL -1 2>/dev/null; rm -f /.moat-reserve";
 
 /// Packs what is new. What it prints is for [`note`].
-const COLLECT: &str = include_str!("collect.sh");
+const COLLECT: &str = include_str!("workspace/collect.sh");
 
 /// Packs what is new so far, while the agent goes on, and changes nothing in its workspace. Arguments: bundle, base
 /// commit, the most bytes the bundle may have. What it prints is for [`note`].
@@ -690,5 +692,4 @@ pub(crate) fn remove(path: &Path) {
 
 #[cfg(test)]
 #[cfg(target_os = "linux")]
-#[path = "workspace_tests.rs"]
 pub(crate) mod tests;

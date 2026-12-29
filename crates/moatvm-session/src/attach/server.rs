@@ -26,11 +26,11 @@ use rustix::process::{Signal, geteuid, getpid, kill_process, setsid};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::label::Label;
-use crate::outbox::Outbox;
-use crate::screen::{Screen, clamp};
-use crate::signals::{Goodbye, Signals};
-use crate::wire::{self, AnyOpen, Control, Event, Info, Op, Open, Start, State, Usage, VERSION};
+use crate::attach::outbox::Outbox;
+use crate::attach::wire::{self, AnyOpen, Control, Event, Info, Op, Open, Start, State, Usage, VERSION};
+use crate::state::label::Label;
+use crate::terminal::screen::{Screen, clamp};
+use crate::terminal::signals::{Goodbye, Signals};
 use crate::{Error, Result, state};
 
 /// How long a terminal may take nothing before the agent goes on without it.
@@ -963,5 +963,4 @@ fn is_user(_: &UnixStream, _: u32) -> bool {
 
 #[cfg(test)]
 #[cfg(target_os = "linux")]
-#[path = "server_tests.rs"]
 mod tests;

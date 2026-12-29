@@ -16,7 +16,8 @@ use moatvm_proto::seal::{self, Key};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::Provider;
-use crate::{Error, Repository, Result, secret, state};
+use crate::agent::secret;
+use crate::{Error, Repository, Result, state};
 
 /// The disk in the VM: the first one after those of the root file system.
 const DISK: &str = "/dev/vdc";
@@ -286,7 +287,7 @@ mod tests {
             let init = self.0.join("moat-init");
             let this = std::env::current_exe().expect("this program");
             let text = format!(
-                "#!/bin/sh\nMOAT_TEST_SEAL=\"$1\n$2\n$3\" exec '{}' --exact sign_ins::tests::moat_init --nocapture\n",
+                "#!/bin/sh\nMOAT_TEST_SEAL=\"$1\n$2\n$3\" exec '{}' --exact agent::sign_ins::tests::moat_init --nocapture\n",
                 this.display()
             );
             if !init.exists() {

@@ -1,5 +1,7 @@
 //! Moat's own directory in the user's home.
 
+pub(crate) mod label;
+
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Read, Write};
 #[cfg(target_os = "linux")]
@@ -11,7 +13,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
-use crate::label::{Label, Names};
+use crate::state::label::{Label, Names};
 use crate::{Error, Result, output, workspace};
 
 /// What a session has on disk while it runs, and its log, which stays.

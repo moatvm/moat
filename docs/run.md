@@ -208,8 +208,8 @@ not set, `dumb` or `linux`, there are only lines that start with `moat:`, and a 
 nothing changes for scripts. What goes to `sessions/<session>.txt` is the same everywhere.
 
 The session process does not draw. It says what is a step, a remark or an error
-([`wire.rs`](../crates/moatvm-session/src/wire.rs)), and the [view](attach.md#two-processes) draws that
-([`tell.rs`](../crates/moatvm-session/src/tell.rs)). The questions are in
+([`wire.rs`](../crates/moatvm-session/src/attach/wire.rs)), and the [view](attach.md#two-processes) draws that
+([`tell.rs`](../crates/moatvm-session/src/terminal/tell.rs)). The questions are in
 [`ask.rs`](../crates/moatvm/src/ask.rs).
 
 ## Signals and crashes

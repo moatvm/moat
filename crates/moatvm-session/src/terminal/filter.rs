@@ -5,7 +5,7 @@
 //! filter takes every sequence apart and writes only those it knows, whole, so the terminal cannot understand them in
 //! another way than it did.
 
-use crate::modes::Modes;
+use crate::terminal::modes::Modes;
 
 /// The longest control sequence. Those that draw are far shorter.
 const MAX_CSI: usize = 128;

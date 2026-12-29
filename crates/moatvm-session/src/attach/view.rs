@@ -16,15 +16,15 @@ use rustix::event::{PollFd, PollFlags, poll};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
 
-use crate::fence::{Fence, Place, Reply};
-use crate::filter::Filter;
-use crate::keys::{Key, Keys, MenuKeys, Pressed};
-use crate::label::{Label, Names};
-use crate::menu::{self, BACK, Menu};
-use crate::outbox::Outbox;
-use crate::tell::{Style, Teller, plain};
+use crate::attach::outbox::Outbox;
+use crate::attach::wire::{self, Control, Event};
+use crate::state::label::{Label, Names};
+use crate::terminal::fence::{Fence, Place, Reply};
+use crate::terminal::filter::Filter;
+use crate::terminal::keys::{Key, Keys, MenuKeys, Pressed};
+use crate::terminal::menu::{self, BACK, Menu};
+use crate::terminal::tell::{Style, Teller, plain};
 use crate::terminal::{self, INPUT_PAUSE, RawMode, Sink};
-use crate::wire::{self, Control, Event};
 use crate::{Error, Result};
 
 /// How long a question has to be on the screen before a key is an answer to it. What was typed before was not meant for

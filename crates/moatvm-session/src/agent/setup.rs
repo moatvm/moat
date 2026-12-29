@@ -13,8 +13,8 @@ use moatvm_policy::{Decision, HostName, Policy, Preset, Request, RequestPath, So
 use moatvm_proto::host::{Dial, Guest};
 use moatvm_proto::{Exec, Exit, printable};
 
-use crate::server::Server;
-use crate::signals::Signals;
+use crate::attach::server::Server;
+use crate::terminal::signals::Signals;
 use crate::terminal::{self, Streams};
 use crate::workspace;
 use crate::{Error, Result};
