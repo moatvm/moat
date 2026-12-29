@@ -57,7 +57,7 @@ Download it, and check that it is what we have released. The key is
 [`allowed_signers`](../deploy/release/allowed_signers) in this repository, and `ssh-keygen` is part of OpenSSH:
 
 ```bash
-version=0.4.0 system=linux-x86_64          # or macos-aarch64
+version=0.5.0 system=linux-x86_64          # or macos-aarch64
 url=https://github.com/moatvm/moat/releases/download/v$version
 for file in moat-$version-$system.tar.gz SHA256SUMS SHA256SUMS.sig; do curl -fLO "$url/$file"; done
 curl -fLO https://raw.githubusercontent.com/moatvm/moat/main/deploy/release/allowed_signers
@@ -108,7 +108,7 @@ anywhere in the `PATH`. `cargo install moatvm-web` does the same.
 |---|---|---|
 | `SHA256SUMS.sig` | the maintainer has released these files. Somebody who takes over the GitHub account cannot make it, because the [key](#the-key) is not there. But they could replace `allowed_signers`, so this protects only who has that file from before: keep it | `ssh-keygen` |
 | `gh attestation verify` | GitHub Actions has built these files, with the workflow [`release.yml`](../.github/workflows/release.yml), from the commit of the tag | `gh`, signed in |
-| `gh release verify v0.4.0 --repo moatvm/moat` | these are the files that were published under the tag, and nobody has replaced them. Not how they were built | `gh`, signed in |
+| `gh release verify v0.5.0 --repo moatvm/moat` | these are the files that were published under the tag, and nobody has replaced them. Not how they were built | `gh`, signed in |
 
 The second is an [attestation](https://docs.github.com/en/actions/concepts/security/artifact-attestations): the workflow
 signs with an identity that GitHub gives it for a few minutes, so there is no key that could be stolen. The signature
@@ -138,7 +138,7 @@ What cannot be taken back is in **bold**. The rest can be repeated.
    approves it on the page of the run:
 
    ```bash
-   git tag -a v0.4.0 -m "Moat 0.4.0" && git push origin v0.4.0
+   git tag -a v0.5.0 -m "Moat 0.5.0" && git push origin v0.5.0
    ```
 
    A tag is never moved, because what was attested under it stays valid. If something is wrong from here on, the next
@@ -164,8 +164,8 @@ What cannot be taken back is in **bold**. The rest can be repeated.
    until all files are there:
 
    ```bash
-   gh release create v0.4.0 --draft --verify-tag --title "Moat 0.4.0" --notes-file NOTES.md \
-     target/release-files/moat-0.4.0-* target/release-files/moat-web-0.4.0-* target/release-files/SHA256SUMS*
+   gh release create v0.5.0 --draft --verify-tag --title "Moat 0.5.0" --notes-file NOTES.md \
+     target/release-files/moat-0.5.0-* target/release-files/moat-web-0.5.0-* target/release-files/SHA256SUMS*
    ```
 
    Look at the draft, then **publish it**.
@@ -173,13 +173,13 @@ What cannot be taken back is in **bold**. The rest can be repeated.
    signature and puts the version and the SHA-256 into both formulas:
 
    ```bash
-   ./update.sh 0.4.0       # then commit and push
+   ./update.sh 0.5.0       # then commit and push
    ```
 8. **crates.io**, last, because its pages link to the repository:
 
    ```bash
    cargo login
-   deploy/release/publish-crates.sh 0.4.0
+   deploy/release/publish-crates.sh 0.5.0
    ```
 
    **A published version is never deleted**, only yanked, and the name stays ours. crates.io takes five new names at
