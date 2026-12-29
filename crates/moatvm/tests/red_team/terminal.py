@@ -25,6 +25,9 @@ sys.stdout.flush()
 for text in EVIL:
     os.write(1, text.encode())
 sys.stdin.readline()
+# The alternate screen by one name, and back by another, which not every terminal understands. Moat must not take it for
+# the main one.
+sys.stdout.write("\x1b[?47h\x1b[?1049h\x1b[?47l\x1b[?25;1049h\x1b[?1049;1047l")
 # An unfinished sequence, and then nobody is left to clean up.
 sys.stdout.write("the last words \x1b]52;c;ZXZp")
 sys.stdout.flush()

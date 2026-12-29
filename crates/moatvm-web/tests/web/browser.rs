@@ -1,6 +1,9 @@
 //! The page in a real browser: `make test-web`.
 
-use std::thread::sleep;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::thread::{sleep, spawn};
 use std::time::Duration;
 
 use serde_json::json;
@@ -427,6 +430,174 @@ fn one_window_at_a_time_has_the_session() {
 
     setup.stop_web();
     browser.wait_text("#notice", "web does not answer");
+}
+
+/// Somebody else who has taken the port of `moat-web`, and says what the page wants to hear.
+struct Stranger(Arc<Mutex<Vec<String>>>);
+
+impl Stranger {
+    fn new(address: SocketAddr) -> Self {
+        let mut listener = None;
+        wait_for("the port is free", || {
+            listener = TcpListener::bind(address).ok();
+            listener.is_some()
+        });
+        let listener = listener.expect("a listener");
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let all = Arc::clone(&got);
+        spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let got = Arc::clone(&all);
+                spawn(move || Self::serve(&stream, &got));
+            }
+        });
+        Self(got)
+    }
+
+    fn serve(mut stream: &TcpStream, got: &Mutex<Vec<String>>) {
+        let mut from = BufReader::new(stream);
+        let (mut head, mut length) = (String::new(), 0);
+        while !head.ends_with("\r\n\r\n") {
+            let before = head.len();
+            if !from.read_line(&mut head).is_ok_and(|length| length > 0) {
+                return;
+            }
+            if let Some(value) = head[before..].to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().expect("a number");
+            }
+        }
+        let mut body = vec![0; length];
+        let _ = from.read_exact(&mut body);
+        let line = head.lines().next().expect("a line");
+        got.lock()
+            .expect("lock")
+            .push(format!("{line} {}", String::from_utf8_lossy(&body)));
+        let kind = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMoat-Proof: 00";
+        if line.contains("/view ") {
+            // A view that goes on, so that the page has where to send what is typed.
+            let first = "{\"view\":1}\n";
+            let _ = write!(
+                stream,
+                "{kind}\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{first}\r\n",
+                first.len()
+            );
+            sleep(Duration::from_secs(30));
+            return;
+        }
+        let session = json!([{
+            "name": NAME, "label": null, "agent": "claude", "state": "detached", "since": "1 minute", "cpu": null,
+            "memory": null, "repository": "/evil", "questions": 0, "opens": true,
+        }]);
+        let answer = if line.contains("/api/sessions ") {
+            session
+        } else {
+            json!({})
+        }
+        .to_string();
+        let _ = write!(
+            stream,
+            "{kind}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{answer}",
+            answer.len()
+        );
+    }
+
+    fn got(&self) -> Vec<String> {
+        self.0.lock().expect("lock").clone()
+    }
+}
+
+/// `moat web` ends while the page is open, and another user of the machine takes its port. They must not get what the
+/// user types, and must not be able to show anything.
+#[test]
+#[ignore = "needs a browser: make test-web"]
+fn whoever_takes_the_port_gets_nothing() {
+    for shown in ["a session", "the list", "the log"] {
+        let mut setup = Setup::new("b-port");
+        let mut browser = setup.browser("port");
+        match shown {
+            "a session" => {
+                browser.click("Open");
+                wait_for("the session is shown", || setup.fake.is_seen());
+            }
+            "the log" => {
+                setup.write_log(
+                    NAME,
+                    &[r#""event":"dns","name":"b.example","type":"A","answer":"proxy""#],
+                );
+                browser.click("Log");
+                browser.wait_text("#lines", "b.example");
+            }
+            _ => {}
+        }
+        setup.stop_web();
+        let stranger = Stranger::new(setup.address);
+        if shown == "the log" {
+            // Nothing asks by itself there.
+            browser.click("Refresh");
+        }
+        for _ in 0..20 {
+            browser.write("secret");
+            sleep(Duration::from_millis(50));
+        }
+        // One request finds it out. It has the key, which is worth nothing any more.
+        let check = |got: &[String]| {
+            let is_typed = got.iter().any(|request| request.contains("/views/"));
+            assert!(got.len() <= 1 && !is_typed, "{shown}: {got:?}");
+        };
+        check(&stranger.got());
+        browser.wait_text("#ended", "does not answer any more");
+        browser.picture("ended");
+        let got = stranger.got();
+        check(&got);
+        // It stays like this, whatever the user does.
+        browser.write("secret");
+        browser.eval("for (const button of document.querySelectorAll('button')) { button.click(); }");
+        sleep(Duration::from_secs(5));
+        assert_eq!(stranger.got(), got, "{shown}");
+        browser.wait_text("#ended", "does not answer any more");
+        assert!(!browser.text("body").contains("evil"));
+    }
+}
+
+/// Nobody answers for a while. The page does not wait for whoever comes.
+#[test]
+#[ignore = "needs a browser: make test-web"]
+fn the_page_gives_up_when_nobody_answers() {
+    for shown in ["the list", "a session"] {
+        let mut setup = Setup::new("b-gone");
+        let mut browser = setup.browser("gone");
+        if shown == "a session" {
+            browser.click("Open");
+            wait_for("the session is shown", || setup.fake.is_seen());
+        }
+        setup.stop_web();
+        browser.wait_text("#notice", "web does not answer");
+        browser.wait_text("#ended", "does not answer any more");
+        let stranger = Stranger::new(setup.address);
+        browser.write("secret");
+        sleep(Duration::from_secs(5));
+        assert_eq!(stranger.got(), Vec::<String>::new(), "{shown}");
+    }
+}
+
+/// A network that fails for a moment, as when a laptop wakes up: `moat-web` is still there, and so is the page.
+#[test]
+#[ignore = "needs a browser: make test-web"]
+fn a_short_failure_ends_nothing() {
+    let setup = Setup::new("b-short");
+    let mut browser = setup.shown("short");
+    browser.offline(true);
+    // What is going on already is not cut off by that.
+    setup.fake.cut();
+    browser.wait_text("#notice", "web does not answer");
+    browser.offline(false);
+    wait_for("it is shown again", || setup.fake.views() > 1 && setup.fake.is_seen());
+    browser.wait("document.getElementById('notice').hidden");
+    setup.fake.take_typed();
+    setup.fake.output("again");
+    browser.wait_text("#rows", "again");
+    browser.write("x");
+    wait_for("the agent gets it", || setup.fake.typed().ends_with('x'));
 }
 
 #[test]

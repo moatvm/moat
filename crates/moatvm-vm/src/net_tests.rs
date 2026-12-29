@@ -422,7 +422,7 @@ fn without_the_firewall_there_is_still_no_way_out() {
 #[ignore = "needs root: make test-root"]
 fn a_tap_device_gets_the_same_network() {
     let namespace = Temporary::new("tap");
-    namespace.create(430_000).expect("create");
+    namespace.create(2_100_000_000).expect("create");
     let sockets = namespace.sockets().expect("open the sockets");
     assert_eq!(namespace.counters().expect("read the counters"), Counters::default());
     // Somebody still holds the sockets, and the namespace goes away nevertheless.

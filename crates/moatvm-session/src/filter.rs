@@ -15,6 +15,7 @@ const MAX_ASKED: usize = 64;
 const MAX_TITLE: usize = 256;
 
 /// The modes with a question mark that a program may set and reset. [`Filter::reset`] has to undo every one of them.
+/// 47 and 1047 are older ways to the alternate screen, and what the terminal gets is 1049 (see [`written`]).
 /// Not here, among others: 2 (VT52: from then on the terminal reads sequences in another way than this filter), 3 (the
 /// width), 69 (left and right margins), 2048 (reports every new size as if typed).
 const MODES: [&[u8]; 22] = [
@@ -182,11 +183,16 @@ impl Filter {
             let modes: Vec<_> = modes
                 .split(|&b| b == b';')
                 .filter(|mode| known.contains(mode))
+                .map(|mode| [mark, written(mark, mode)].concat())
                 .collect();
-            if modes.is_empty() {
-                return;
+            // Each on its own: some terminals take only the first one of several, and then the reset would be wrong.
+            for mode in modes {
+                self.modes.control(&mode, last);
+                out.extend_from_slice(b"\x1b[");
+                out.extend_from_slice(&mode);
+                out.push(last);
             }
-            self.pending = [mark, &modes.join(&b';')].concat();
+            return;
         } else if !draws(&self.pending, last) {
             return;
         }
@@ -264,6 +270,10 @@ impl Filter {
                 };
                 if known {
                     if self.pending.is_empty() {
+                        if byte == b'c' && self.modes.alternate {
+                            // Not every terminal goes back to the main screen by itself.
+                            out.extend_from_slice(b"\x1b[?1049l");
+                        }
                         self.modes.escape(byte);
                     }
                     out.push(ESC);
@@ -294,6 +304,15 @@ impl Filter {
             }
         }
         self.enter(State::Ground);
+    }
+}
+
+/// How a mode is written for the terminal. There are three for the alternate screen, and not every terminal knows them all
+/// or takes one back with another. With only one of them it is certain which screen is shown.
+fn written<'a>(mark: &[u8], mode: &'a [u8]) -> &'a [u8] {
+    match (mark, mode) {
+        (b"?", b"47" | b"1047") => b"1049",
+        _ => mode,
     }
 }
 
@@ -356,7 +375,12 @@ mod tests {
     #[test]
     fn only_known_modes_can_be_changed_and_a_reset_undoes_them() {
         for (input, want) in [
-            ("\x1b[?25l\x1b[4h\x1b[?1;7l", "\x1b[?25l\x1b[4h\x1b[?1;7l"),
+            ("\x1b[?25l\x1b[4h\x1b[?1;7l", "\x1b[?25l\x1b[4h\x1b[?1l\x1b[?7l"),
+            // The alternate screen has only one name.
+            (
+                "\x1b[?47h\x1b[?25;1047l\x1b[?1047;47h\x1b[47h",
+                "\x1b[?1049h\x1b[?25l\x1b[?1049l\x1b[?1049h\x1b[?1049h",
+            ),
             // VT52, in-band resize, margins, 132 columns, a locked keyboard, saved modes, tab stops.
             (
                 "\x1b[?2l\x1b[?2048h\x1b[?69h\x1b[?3h\x1b[2h\x1b[?1049s\x1b[?1049r\x1b[3g\x1bHx",
@@ -480,6 +504,12 @@ mod tests {
             ("\x1b[?1049h", true),
             ("\x1b[?25;1049h", true),
             ("\x1b[?1049h\x1b[?1049l", false),
+            // By another name, among others, and with a full reset, which some terminals do without going back.
+            ("\x1b[?47h", true),
+            ("\x1b[?7;1047h", true),
+            ("\x1b[?1049h\x1b[?47l\x1b[?1047h", true),
+            ("\x1b[?1049h\x1b[?1047l", false),
+            ("\x1b[?1049h\x1bc", false),
             // Not switched: this has no question mark.
             ("\x1b[1049h", false),
         ] {
@@ -489,6 +519,37 @@ mod tests {
             filter.reset(&mut out);
             let text = String::from_utf8(out).expect("text");
             assert_eq!(text.contains("\x1b[?1049l"), left, "{input:?}");
+        }
+    }
+
+    /// A terminal that knows only 1049, and of several modes in one sequence only the first. Whatever the agent does, it is
+    /// back on the main screen at the end.
+    #[test]
+    fn a_simple_terminal_is_not_left_in_the_alternate_screen() {
+        const PARTS: [&str; 9] = [
+            "\x1b[?1049h",
+            "\x1b[?1049l",
+            "\x1b[?47h",
+            "\x1b[?47l",
+            "\x1b[?1047h",
+            "\x1b[?1047l",
+            "\x1b[?25;1049h",
+            "\x1b[?1049;47l",
+            "\x1bc",
+        ];
+        for number in 0..PARTS.len().pow(4) {
+            let input: String = (0..4)
+                .map(|at| PARTS[number / PARTS.len().pow(at) % PARTS.len()])
+                .collect();
+            let (mut filter, mut out) = (Filter::default(), Vec::new());
+            filter.push(input.as_bytes(), &mut out);
+            filter.reset(&mut out);
+            let out = String::from_utf8(out).expect("text");
+            let modes = out.split("\x1b[?").filter(|part| part.starts_with("1049"));
+            assert!(
+                modes.last().is_none_or(|last| last.starts_with("1049l")),
+                "{input:?}: {out:?}"
+            );
         }
     }
 

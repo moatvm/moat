@@ -10,7 +10,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Limited};
 use hyper::body::{Body, Frame, Incoming};
-use hyper::header::{ALLOW, CONTENT_TYPE, HeaderValue};
+use hyper::header::{ALLOW, CONTENT_TYPE, HeaderName, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
@@ -36,6 +36,9 @@ const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 20 });
 /// How large a request can be. The large one is for what is pasted.
 const MAX_BODY: usize = 4 << 10;
 const MAX_INPUT: usize = 2 << 20;
+
+/// Says with every answer to somebody with a key that it is still this server.
+const PROOF: HeaderName = HeaderName::from_static("moat-proof");
 
 /// Everything the server needs.
 pub struct Web {
@@ -165,11 +168,6 @@ struct Code {
     code: String,
 }
 
-#[derive(Serialize)]
-struct Key {
-    key: String,
-}
-
 #[derive(Deserialize)]
 struct Open {
     size: WinSize,
@@ -205,11 +203,15 @@ struct Done {}
 
 impl Web {
     async fn answer(self: Arc<Self>, request: Request<Incoming>, connection: &Arc<Connection>) -> Answer {
+        let proof = self.access.check_key(request.headers()).ok();
         let mut answer = match self.handle(request, connection).await {
             Ok(answer) => answer,
             Err(Failure(status, error)) => json(status, &Problem { error: &error }),
         };
         page::protect(answer.headers_mut());
+        if let Some(proof) = proof.and_then(|proof| proof.parse().ok()) {
+            answer.headers_mut().insert(PROOF, proof);
+        }
         answer
     }
 
@@ -258,7 +260,7 @@ impl Web {
                 };
                 self.connections.know(connection);
                 (self.signed_in)();
-                Ok(json(StatusCode::OK, &Key { key }))
+                Ok(json(StatusCode::OK, &key))
             }
             ["sessions"] => self.blocking(|web| Ok(sessions::list(&web.state, &web.usages))).await,
             ["sessions", name, "log"] => {

@@ -80,15 +80,27 @@ The agent draws the screen the user looks at, and it chooses what is asked.
 | Attack | Countermeasure |
 |---|---|
 | Draw a question that looks like Moat's | An answer counts only behind the Moat key, which the agent never gets. In a drawn menu `y` is a key for the agent and allows nothing |
-| Bring up a question just when the user types | Questions do not open by themselves. In the menu, a key counts as an answer only after the question has been on the screen for half a second, also if it has just changed or if the terminal was too small for it until now. Enter is only another way to press the key that is selected, and a yes that was selected is not any more when the request changes. Only a no counts whatever request is shown, so that the agent cannot prevent it by changing that all the time |
+| Bring up a question just when the user types | Questions do not open by themselves. In the menu, a key counts as an answer only after the question has been on the screen for half a second, also if it has just changed or if the terminal was too small for it until now. For a yes the time starts when the [terminal says](#what-the-terminal-says) that it has got that far. Enter is only another way to press the key that is selected, and a yes that was selected is not any more when the request changes. Only a no counts whatever request is shown, so that the agent cannot prevent it by changing that all the time |
 | Swap the request between looking and answering | An answer names the question and the request it was shown with; `o` is good for that request only |
 | Hide what is asked | The host is shown whole. The URL is shown as it was sent, in printable ASCII, as long as there is room for it, with the number of characters that are missing. It cannot push the question out of the terminal, and a terminal that is too small for the question, with the host and the start of the path in the URL, takes no yes |
 | Overwhelm the user with questions | One question per destination, 16 open at a time and 128 requests that wait; more is refused. `x` ends it. Changes reach the terminal five times a second at most |
+| Have the terminal press the key | A terminal answers questions of the agent as if somebody typed, and some answers end in `y`. In the menu Moat takes every sequence apart to its end, however late and in whatever pieces it comes, and nothing in one is a key |
 | Hide the hint | While a question is open, the title is Moat's; the agent's comes back afterwards. A faked hint only leads to a menu without a question |
 | Use the question itself as a channel | While it is open nothing has left: no DNS query, no connection |
 
 The user can still be talked into a yes. That one is theirs to judge ([threat-model.md](threat-model.md#limits)). An
 upload limit bounds what it costs, for whoever sets one.
+
+### What the terminal says
+
+On a slow connection, or after a lot of output, the terminal shows the menu long after Moat has written it. So Moat asks
+the terminal where its cursor is, right after the question. Terminals answer in order: with the answer the question is on
+the screen, and the half second begins. The agent can ask the same and cause any number of answers, so Moat puts the
+cursor at four random places in a row and waits for these four. The agent does not get the answers to Moat.
+
+**A terminal that does not answer takes no yes**, and Moat says so when somebody tries. The question to it is `CSI 6 n`,
+as old as the VT100. A no counts in any case. The other ways are `moat attach` in another terminal, `moat web`,
+and a rule in `moat.toml`.
 
 ## Upload limits
 

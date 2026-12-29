@@ -533,13 +533,29 @@ mod tests {
         cells.extend(rows(terminal.primary_screen()));
         let mut colors = String::new();
         let mut hidden = Vec::new();
+        let mut margins = (1, u16::MAX);
         for function in Parser::new().feed(&terminal.dump()) {
             match function {
                 Function::Print(_) | Function::Rep(_) | Function::Cr | Function::Lf => {}
                 Function::Sgr(ops) => colors = format!("{ops:?}"),
                 // A switch to the alternate screen saves the cursor in any case.
-                Function::Decsc => while hidden.pop().is_some_and(|last: String| !last.starts_with("Decrsps")) {},
+                Function::Decsc => {
+                    while hidden
+                        .pop()
+                        .is_some_and(|last: String| !last.contains("CursorPresentation"))
+                    {}
+                }
                 Function::Decset(modes) if modes.as_slice() == [DecMode::AutoWrap] => {}
+                // Outside of the margins although lines count from them: only a switch of the screens gets a cursor
+                // there, and nothing that can be written to a terminal. It is at the margin then.
+                Function::Decrsps(mut cursor) if cursor.origin_mode => {
+                    cursor.row = cursor.row.clamp(margins.0, margins.1);
+                    hidden.push(format!("{cursor:?}"));
+                }
+                Function::Decstbm(first, last) => {
+                    margins = (first, last);
+                    hidden.push(format!("{margins:?}"));
+                }
                 other => hidden.push(format!("{other:?}")),
             }
         }
@@ -589,6 +605,7 @@ mod tests {
             "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8",
             "\x1b[2;4r\x1b[?6h\x1b[2;3Hx\x1b[?25l",
             "\x1b[2;4r\x1b[3;3Hx",
+            "\x1b[?6h\x1b[?1049h\x1b[2;4r\x1b[?1049l",
             "main\x1b[?1049h\x1b[2;2Halternate\x1b[?1003h\x1b[?1006h\x1b[?2004h\x1b[>1u",
             "main\x1b[>1u\x1b[5;5H\x1b[?1049h\x1b[3;5r\x1b[?6h\x1b[4h\x1b[32mx",
             "\x1b(0lqk\x1b(B|\x0elqk\x1b)0lqk",

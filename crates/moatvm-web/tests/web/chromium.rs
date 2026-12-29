@@ -201,6 +201,12 @@ impl Browser {
         self.wait("document.readyState === 'complete'");
     }
 
+    /// Lets nothing through, and ends what is going on.
+    pub fn offline(&mut self, offline: bool) {
+        let how = json!({"offline": offline, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1});
+        self.call("Network.emulateNetworkConditions", &how);
+    }
+
     pub fn size(&mut self, width: u32, height: u32) {
         let size = json!({"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false});
         self.call("Emulation.setDeviceMetricsOverride", &size);

@@ -87,6 +87,16 @@ If a result is refused, the bundle stays next to the log and Moat says where, so
 
 Git runs with a fresh environment, without the credentials that `moat` may have in its own.
 
+**The user looks at the result before using it,** and Moat prints the command for that: `git diff <commit> <branch>`. It
+compares the files, so nothing can hide between the commits; `git log -p` shows of a merge only that there was one. The
+commit is written in full, because a tag that came with the repository can be called like the start of it.
+
+**The repository can be hostile before there is a VM.** Git finds a repository also in a directory that only looks like
+the inside of one (`HEAD`, `objects`, `refs`, `config`), and somebody can have committed such a directory, with a command
+in its settings. `git status` in there runs it. So Moat calls Git in the user's checkout with
+`safe.bareRepository=explicit`, and, because Git before 2.38 ignores that, does not go on in a checkout without a `.git`
+at its top, which cannot be part of a repository.
+
 ## Policy and credentials
 
 The policy is `moat.toml` in the user's checkout, read before the VM starts. If it is new or has changed, `moat run`
@@ -145,7 +155,9 @@ clipboard, answer with text as if the user had typed it, print, save files. So o
 apart and only what drawing needs is written again: text, colors, cursor movement, erasing, modes, the title. Dropped
 are, among others, the clipboard (OSC 52), links that show another address than they open (OSC 8), device control
 strings, window operations and reports, and 8-bit control characters. When the agent has ended, the terminal is reset,
-and answers it has not delivered yet are discarded. Modes get through only if that reset undoes them.
+and answers it has not delivered yet are discarded. Modes get through only if that reset undoes them, each in a sequence
+of its own, and the alternate screen only by one of its three names (1049), so that Moat always knows which screen is
+shown.
 
 If the agent has no terminal but its output goes to one (`echo … | moat run claude -- -p`), only text and colors get
 through: it could not read an answer of the terminal, so the user's shell would. Output that goes to a file or a pipe is

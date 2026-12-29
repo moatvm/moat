@@ -4,6 +4,9 @@
 use std::fmt;
 use std::str::FromStr;
 
+use crate::fence::Place;
+use crate::menu::BACK;
+
 /// The longest sequence that is held back until it is clear what it is.
 const MAX_SEQUENCE: usize = 64;
 const PASTE: &[u8] = b"\x1b[200~";
@@ -86,10 +89,11 @@ impl Keys {
         }
     }
 
-    /// Appends to `out` what is for the agent. Returns true if Moat's key was pressed; what came after it in `input` is
-    /// dropped then. It was not typed as an answer to what the key does.
-    pub fn read(&mut self, input: &[u8], out: &mut Vec<u8>) -> bool {
-        for &byte in input {
+    /// Appends to `out` what is for the agent. If Moat's key was pressed, this returns how much of `input` that took: the
+    /// rest was not typed as an answer to what the key does. Where the cursor is, the terminal says to whoever has asked;
+    /// if that was Moat, `is_ours` says so, and the agent does not get it.
+    pub fn read(&mut self, input: &[u8], out: &mut Vec<u8>, mut is_ours: impl FnMut(Place) -> bool) -> Option<usize> {
+        for (at, &byte) in input.iter().enumerate() {
             self.last.rotate_left(1);
             self.last[PASTE.len() - 1] = byte;
             // Also when it has come in pieces, and the first of them was passed on already.
@@ -101,7 +105,7 @@ impl Keys {
             if self.pending.is_empty() {
                 match byte {
                     0x1b => self.pending.push(byte),
-                    _ if !self.pasting && self.key.byte() == Some(byte) => return true,
+                    _ if !self.pasting && self.key.byte() == Some(byte) => return Some(at + 1),
                     _ => out.push(byte),
                 }
                 continue;
@@ -121,16 +125,17 @@ impl Keys {
                 match self.meaning() {
                     Meaning::Ours => {
                         self.pending.clear();
-                        return true;
+                        return Some(at + 1);
                     }
                     Meaning::Nothing => self.pending.clear(),
+                    Meaning::Other if cursor(&self.pending).is_some_and(&mut is_ours) => self.pending.clear(),
                     Meaning::Other => self.flush(out),
                 }
             } else if self.pending.len() >= MAX_SEQUENCE {
                 self.flush(out);
             }
         }
-        false
+        None
     }
 
     /// Whether something is held back. If nothing follows soon, it was a key of its own, such as Escape.
@@ -179,7 +184,151 @@ impl Keys {
     }
 }
 
-/// Finds the arrows in what is typed into a menu. They can come in pieces, or several at once.
+/// What the control sequence `CSI row ; column R` says.
+fn cursor(sequence: &[u8]) -> Option<Place> {
+    let place = sequence.strip_prefix(b"\x1b[")?.strip_suffix(b"R")?;
+    let (row, col) = std::str::from_utf8(place).ok()?.split_once(';')?;
+    Some((row.parse().ok()?, col.parse().ok()?))
+}
+
+/// What comes from the terminal while Moat's menu is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pressed {
+    Up,
+    Down,
+    Key(u8),
+    /// Nobody has pressed that: the terminal says where the cursor is.
+    Cursor(Place),
+}
+
+/// Finds the keys in what the terminal sends while Moat's menu is shown.
+///
+/// The agent can have asked the terminal something just before, and the answers end in letters that are keys of the
+/// menu. They can come late and in pieces of any size. So this takes every sequence apart as a terminal does with what
+/// it gets, and remembers where it is for as long as it takes: nothing in a sequence is ever a key.
+#[derive(Debug, Default)]
+pub(crate) struct MenuKeys {
+    state: Sequence,
+    /// The control sequence so far.
+    pending: Vec<u8>,
+    /// In a pasted text there are no keys.
+    pasting: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Sequence {
+    #[default]
+    None,
+    /// After `ESC`, which can also be a key of its own.
+    Escape,
+    /// After `ESC` and something that only another byte completes.
+    Longer,
+    /// After `ESC [`.
+    Control,
+    /// In a string, which has any length (DCS, OSC, SOS, PM, APC).
+    Text,
+    /// After `ESC` in a string: a backslash ends it.
+    TextEnd,
+    /// The mouse in its oldest form: so many characters come after the control sequence.
+    Mouse(u8),
+}
+
+impl MenuKeys {
+    /// Several keys at once were not typed, but pasted, and are left out. Only arrows can come faster than they are read.
+    pub fn read(&mut self, input: &[u8]) -> Vec<Pressed> {
+        let mut pressed: Vec<_> = input.iter().filter_map(|&byte| self.byte(byte)).collect();
+        let count = |is: fn(&Pressed) -> bool| pressed.iter().filter(|pressed| is(pressed)).count();
+        let keys = count(|pressed| matches!(pressed, Pressed::Key(_)));
+        let arrows = count(|pressed| matches!(pressed, Pressed::Up | Pressed::Down));
+        if keys > 1 || keys == 1 && arrows > 0 {
+            pressed.retain(|pressed| matches!(pressed, Pressed::Cursor(_)));
+        }
+        pressed
+    }
+
+    /// Nothing more has come for a while. If the last byte was an `ESC`, it was the key. Any other sequence goes on
+    /// whenever the rest of it comes.
+    pub fn pause(&mut self) -> Option<Pressed> {
+        matches!(self.state, Sequence::Escape | Sequence::TextEnd).then(|| {
+            self.state = Sequence::None;
+            Pressed::Key(BACK)
+        })
+    }
+
+    fn byte(&mut self, byte: u8) -> Option<Pressed> {
+        match (self.state, byte) {
+            (Sequence::Text, 0x1b) => self.state = Sequence::TextEnd,
+            (Sequence::TextEnd, b'\\') => self.state = Sequence::None,
+            // It cuts off every other sequence. After one in a string the next byte can also start something new.
+            (_, 0x1b) => self.state = Sequence::Escape,
+            (Sequence::None, _) => return (!self.pasting).then_some(Pressed::Key(byte)),
+            // These end every sequence.
+            (_, 0x18 | 0x1a) => self.state = Sequence::None,
+            (Sequence::Escape | Sequence::TextEnd, _) => {
+                self.pending.clear();
+                self.state = match byte {
+                    b'[' => Sequence::Control,
+                    b']' | b'P' | b'X' | b'^' | b'_' => Sequence::Text,
+                    b'O' | b'N' | 0x20..=0x2f => {
+                        self.pending.push(byte);
+                        Sequence::Longer
+                    }
+                    // A key together with Alt.
+                    _ => Sequence::None,
+                };
+            }
+            (Sequence::Longer, 0x20..=0x2f) => {}
+            (Sequence::Longer, _) => {
+                self.state = Sequence::None;
+                return match (self.pending.as_slice(), byte) {
+                    (b"O", b'A') => Some(Pressed::Up),
+                    (b"O", b'B') => Some(Pressed::Down),
+                    _ => None,
+                };
+            }
+            (Sequence::Control, 0x40..=0x7e) => {
+                self.state = Sequence::None;
+                return self.control(byte);
+            }
+            (Sequence::Control, _) => {
+                // What is longer means nothing here, but goes on to its end.
+                if self.pending.len() < MAX_SEQUENCE {
+                    self.pending.push(byte);
+                }
+            }
+            (Sequence::Text, 0x07) => self.state = Sequence::None,
+            (Sequence::Text, _) => {}
+            // The rest of a character.
+            (Sequence::Mouse(_), 0x80..=0xbf) => {}
+            (Sequence::Mouse(left), _) => {
+                self.state = match left {
+                    0 | 1 => Sequence::None,
+                    _ => Sequence::Mouse(left - 1),
+                };
+            }
+        }
+        None
+    }
+
+    /// A control sequence is complete.
+    fn control(&mut self, last: u8) -> Option<Pressed> {
+        match (self.pending.as_slice(), last) {
+            (b"", b'A') => return Some(Pressed::Up),
+            (b"", b'B') => return Some(Pressed::Down),
+            (b"", b'M') => self.state = Sequence::Mouse(3),
+            (b"200", b'~') => self.pasting = true,
+            (b"201", b'~') => self.pasting = false,
+            (_, b'R') => {
+                let sequence = [b"\x1b[", self.pending.as_slice(), b"R"].concat();
+                return cursor(&sequence).map(Pressed::Cursor);
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+/// Finds the arrows in what is typed into a menu before there is an agent. They can come in pieces, or several at once.
 #[derive(Debug, Default)]
 pub struct Arrows(Vec<u8>);
 
@@ -228,14 +377,14 @@ mod tests {
     fn read(key: &str, input: &str) -> String {
         let (key, mut whole) = (key.parse().expect("a key"), Vec::new());
         let mut keys = Keys::new(key);
-        if keys.read(input.as_bytes(), &mut whole) {
+        if keys.read(input.as_bytes(), &mut whole, |_| false).is_some() {
             whole.push(b'!');
         }
         keys.flush(&mut whole);
         // It makes no difference how it is cut into pieces.
         let (mut keys, mut pieces) = (Keys::new(key), Vec::new());
         for byte in input.bytes() {
-            if keys.read(&[byte], &mut pieces) {
+            if keys.read(&[byte], &mut pieces, |_| false).is_some() {
                 pieces.push(b'!');
                 break;
             }
@@ -298,10 +447,11 @@ mod tests {
             let (mut keys, mut out) = (Keys::new(Key::default()), Vec::new());
             for marker in [PASTE, PASTE_END] {
                 for part in [&marker[..cut], &marker[cut..]] {
-                    assert!(!keys.read(part, &mut out));
+                    assert_eq!(keys.read(part, &mut out, |_| false), None);
                     keys.flush(&mut out);
                 }
-                assert_eq!(keys.read(b"\x11", &mut out), marker == PASTE_END, "cut at {cut}");
+                let ours = keys.read(b"\x11", &mut out, |_| false).is_some();
+                assert_eq!(ours, marker == PASTE_END, "cut at {cut}");
             }
             assert_eq!(out, [PASTE, b"\x11", PASTE_END].concat());
         }
@@ -317,6 +467,108 @@ mod tests {
             "", "q", "ctrl-", "ctrl-qq", "ctrl-ä", "ctrl-1", "ctrl-m", "ctrl-[", "ctrl-_", "ctrl-^", "alt-q",
         ] {
             assert!(name.parse::<Key>().is_err(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn the_agent_does_not_get_what_the_terminal_says_to_moat() {
+        let (mut keys, mut out) = (Keys::new(Key::default()), Vec::new());
+        let input = b"\x1b[3;7R\x1b[5;9R\x1b[?3;7R\x11\x1b[?2026;2$";
+        assert_eq!(keys.read(input, &mut out, |place| place == (3, 7)), Some(20));
+        assert_eq!(out, b"\x1b[5;9R\x1b[?3;7R");
+    }
+
+    /// Everything that a terminal answers to what [`crate::Filter`] lets through, and what else is not a key.
+    const NO_KEYS: [&[u8]; 16] = [
+        b"\x1b[?2026;2$y",
+        b"\x1b[4;2$y",
+        b"\x1b[0n",
+        b"\x1b[?1;2c",
+        b"\x1b[>0;276;0c",
+        b"\x1b[=0;1x",
+        b"\x1b[?5u",
+        b"\x1b[?13n",
+        b"\x1bP>|xterm(390)y\x1b\\",
+        b"\x1bP!|00000000\x1b\\",
+        b"\x1b]11;rgb:0000/yyyy\x07",
+        b"\x1b]11;rgb:0000/yyyy\x1b\\",
+        b"\x1b[<35;1;2M",
+        // The oldest form of the mouse, in column and row 89, and in the one with larger characters.
+        b"\x1b[M yy",
+        b"\x1b[M \xc3\xb9y",
+        b"\x1b[200~y\x1b[201~",
+    ];
+
+    /// The attack: replies come while the menu is shown, on a slow connection in pieces, with pauses between them.
+    #[test]
+    fn nothing_that_the_terminal_says_is_a_key_however_it_is_cut() {
+        for reply in NO_KEYS {
+            for first in 1..reply.len() {
+                for second in first..reply.len() {
+                    // A pause there is no different from the key Esc, which only closes the menu.
+                    let is_escape = |cut: usize| reply[cut - 1] == 0x1b;
+                    let mut keys = MenuKeys::default();
+                    for part in [&reply[..first], &reply[first..second], &reply[second..]] {
+                        assert_eq!(keys.read(part), [], "{}", reply.escape_ascii());
+                        if !is_escape(first) && !is_escape(second) {
+                            assert_eq!(keys.pause(), None, "{}", reply.escape_ascii());
+                        }
+                    }
+                    // Right after it the user's key counts.
+                    assert_eq!(keys.read(b"y"), [Pressed::Key(b'y')], "{}", reply.escape_ascii());
+                }
+            }
+        }
+        let mut keys = MenuKeys::default();
+        let all = NO_KEYS.concat();
+        for part in all.repeat(3).chunks(7) {
+            assert_eq!(keys.read(part), []);
+        }
+        // Far longer than anything that is kept.
+        let mut keys = MenuKeys::default();
+        for _ in 0..1000 {
+            assert_eq!(keys.read(b"\x1b[1;1"), []);
+            for _ in 0..100 {
+                assert_eq!(keys.read(b";1"), []);
+            }
+            assert_eq!(keys.read(b"y"), []);
+        }
+        assert!(keys.pending.len() <= MAX_SEQUENCE);
+    }
+
+    #[test]
+    fn keys_of_the_menu() {
+        use Pressed::{Cursor, Down, Up};
+        // What is read, what comes of it, and what is left when nothing follows.
+        type Case = (&'static [&'static str], &'static [Pressed], bool);
+        const Y: Pressed = Pressed::Key(b'y');
+        let cases: [Case; 16] = [
+            (&["y"], &[Y], false),
+            (&["y", "y"], &[Y, Y], false),
+            (&["\x1b[A"], &[Up], false),
+            (&["\x1b", "[A"], &[Up], false),
+            (&["\x1b", "O", "B"], &[Down], false),
+            (&["\x1b[A\x1b[A\x1b", "[B"], &[Up, Up, Down], false),
+            (&["\x1b"], &[], true),
+            (&["\x1b\x1b"], &[], true),
+            // Pasted, or with Alt.
+            (&["yy"], &[], false),
+            (&["\x1b[Ay\r"], &[], false),
+            (&["\x1b", "y"], &[], false),
+            (&["\x1b[200~", "y", "\x1b[201~", "y"], &[Y], false),
+            // Something that is not finished takes the next key with it, and is over then.
+            (&["\x1b[12", "y", "y"], &[Y], false),
+            (&["\x1b]12", "y", "\x1b"], &[], true),
+            // Other arrows.
+            (&["\x1b[1;5A\x1b[C"], &[], false),
+            (&["\x1b[12;40Ry"], &[Cursor((12, 40)), Y], false),
+        ];
+        for (typed, want, escape) in cases {
+            let mut keys = MenuKeys::default();
+            let pressed: Vec<_> = typed.iter().flat_map(|typed| keys.read(typed.as_bytes())).collect();
+            assert_eq!(pressed, want, "{typed:?}");
+            assert_eq!(keys.pause(), escape.then_some(Pressed::Key(BACK)), "{typed:?}");
+            assert_eq!(keys.pause(), None, "{typed:?}");
         }
     }
 

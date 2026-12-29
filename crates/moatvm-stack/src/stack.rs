@@ -19,8 +19,13 @@ use crate::filter::{Flow, Service, Verdict, judge};
 use crate::limit::Limiter;
 use crate::link::{Link, MAX_FRAME};
 
-/// For each direction of a connection.
+/// For DNS over UDP, and for what goes to the guest on a connection.
 const BUFFER: usize = 64 << 10;
+/// For what comes from the guest on a connection, and so the most that it may send before there is an answer. Not a byte
+/// more: from 64 KiB on smoltcp scales the window, but the one in its SYN|ACK never is, and smoltcp 0.14 remembers it as
+/// if it were. Up to its next answer it would take twice as much as it has room for, and panic. A guest gets there with
+/// one connection and 45 full segments at once.
+const WINDOW: usize = u16::MAX as usize;
 /// Frames of the guest between two looks at everything else.
 const FRAMES: usize = 64;
 /// How long a connection may take to be established.
@@ -158,6 +163,12 @@ impl Stack {
 
     /// Does everything that can be done now, and then waits until there is something again.
     fn turn(&mut self) -> io::Result<()> {
+        let busy = self.work()?;
+        self.wait(busy)
+    }
+
+    /// Returns whether there may be more to do.
+    fn work(&mut self) -> io::Result<bool> {
         let mut busy = self.take_frames()?;
         self.take_grants()?;
         self.take_answers()?;
@@ -165,7 +176,7 @@ impl Stack {
         self.send();
         self.clean();
         self.sweep();
-        self.wait(busy)
+        Ok(busy)
     }
 
     fn now(&self) -> smoltcp::time::Instant {
@@ -221,8 +232,8 @@ impl Stack {
 
     /// Makes the socket that takes the connection which the next packet opens.
     fn open(&mut self, service: Service, flow: Flow) {
-        let buffer = || tcp::SocketBuffer::new(vec![0; BUFFER]);
-        let mut socket = tcp::Socket::new(buffer(), buffer());
+        let buffer = |size| tcp::SocketBuffer::new(vec![0; size]);
+        let mut socket = tcp::Socket::new(buffer(WINDOW), buffer(BUFFER));
         socket.set_nagle_enabled(false);
         socket.set_ack_delay(None);
         socket.set_timeout(Some(SILENCE.into()));
@@ -553,6 +564,12 @@ impl Stack {
         self.pump().expect("the session process is there");
         self.send();
         self.clean();
+    }
+
+    /// One turn with the frames that the VM has sent, without waiting for more.
+    pub fn turn_once(&mut self) {
+        self.work().expect("the session process and the VM are there");
+        self.wait(true).expect("the session process and the VM are there");
     }
 
     pub fn connections(&self) -> usize {

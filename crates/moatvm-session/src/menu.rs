@@ -45,7 +45,12 @@ pub(crate) struct Menu {
     pub takes_yes: bool,
     /// The keys that are offered, from top to bottom. The last one only closes the menu.
     pub keys: Vec<u8>,
+    /// The row below it, where the cursor is.
+    pub end: usize,
 }
+
+/// Stands below the menu when a yes comes before the terminal has shown the question.
+pub(crate) const TOO_SOON: &str = "The terminal has not shown this yet. Wait a moment, then answer";
 
 /// Goes back to the agent.
 pub(crate) const BACK: u8 = 0x1b;
@@ -81,12 +86,14 @@ pub(crate) fn draw(session: Names<'_>, key: Key, questions: &[Question], selecte
     let lay_out = |url, yes| {
         let (text, keys) = lay_out(session, key, questions, selected, Room { url, yes });
         // After the last line the cursor needs one, too.
-        let too_many = height(&text, cols).saturating_sub(rows);
+        let end = height(&text, cols);
+        let too_many = end.saturating_sub(rows);
         (
             Menu {
                 text,
                 takes_yes: yes,
                 keys,
+                end: end.min(rows),
             },
             too_many,
         )

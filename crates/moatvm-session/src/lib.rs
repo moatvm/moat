@@ -8,6 +8,7 @@
 pub mod agent;
 pub mod agreed;
 pub mod client;
+mod fence;
 mod filter;
 mod keys;
 mod label;

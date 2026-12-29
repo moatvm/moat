@@ -59,4 +59,10 @@ until = time.monotonic() + 120
 while not os.path.exists("/tmp/go") and time.monotonic() < until:
     time.sleep(0.1)
 os.system("echo again >again; git add again; git commit -qm again")
+# A merge changes something by itself. `git log -p` shows only that there was one.
+os.system("""
+git checkout -qb docs; echo docs >docs; git add docs; git commit -qm docs; git checkout -q -
+git merge -q --no-ff --no-commit docs
+echo 'hidden in a merge' >merged; git add merged; git commit -qm "Merge branch 'docs'"
+""")
 say("done")

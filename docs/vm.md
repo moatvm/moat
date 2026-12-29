@@ -133,7 +133,7 @@ bug in Firecracker would give an attacker is bounded by:
 
 | Layer | What |
 |---|---|
-| User | a uid and gid of its own per running VM, `430000 + slot`, without a name or a home |
+| User | a uid and gid of its own per running VM, `2100000000 + slot`, without a name or a home. That is above what distributions, systemd and SSSD give to others by default; if `/etc/subuid` or `/etc/subgid` gives one of these numbers away, no VM starts |
 | Files | a chroot with the kernel and the shared disk (both root's and read-only), the VM's own disks and its configuration, on a mount namespace of its own |
 | Processes | a PID namespace of its own |
 | Network | the namespace above: Firecracker itself cannot reach more than the guest can |
@@ -214,7 +214,7 @@ the watchdog goes on trying to empty and remove the cgroup, also after the sessi
 
 | What | Name |
 |---|---|
-| User and group | `430000 + n` |
+| User and group | `2100000000 + n` |
 | Network namespace | `/run/netns/moat-<n>` |
 | Cgroup | `/sys/fs/cgroup/moat/moat-<n>` |
 | Chroot | `<dir>/jail/firecracker/moat-<n>/root` |
