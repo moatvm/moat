@@ -3,6 +3,37 @@
 What changes for somebody who uses Moat. The version is that of all crates and programs in this repository; before 1.0 a
 new minor version may break things, and says so here.
 
+## 0.5.0 (2026-12-29)
+
+**This version closes security holes: please update from every earlier one.** A security review of 0.4.0 found them, and
+the attacks are public with the fixes. End your sessions first. On Linux `moat` and `moat-vmd` have to be from the same
+version again: run `sudo make install` or `install.sh` with the update.
+
+What was possible, and is not any more:
+
+- An agent could make the terminal itself press `y` in Moat's menu, and so allow its own request
+  ([docs/ask.md](docs/ask.md#what-the-terminal-says)).
+- A repository with a directory that Git takes for a repository could run a command on the host when `moat run` was
+  started in there ([docs/run.md](docs/run.md#workspace)).
+- What a merge had changed by itself was not in the output of the command that Moat prints for the review. That is now
+  `git diff` with the whole commit.
+- On Linux the users of the VMs could have the numbers of somebody's containers. They now start at 2,100,000,000, and no
+  VM starts if `/etc/subuid` or `/etc/subgid` gives one of these away ([docs/vm.md](docs/vm.md#the-jail)).
+- On macOS a VM could end its own network process by sending more than it may.
+- With a second `Content-Encoding`, or `_` instead of `-` in the name of a header, a request got past some checks of the
+  proxy ([docs/proxy.md](docs/proxy.md)).
+- Names from the VM, from an image or from a registry could make up a line of `moat log` or of Moat itself, and error
+  messages about images could command the terminal. The agent could leave the terminal in the alternate screen.
+- What an agent tried right before its end could be missing in the log. It was stopped and counted.
+- A page of `moat web` that was still open after its end went on with whoever took the port. It now stops
+  ([docs/web.md](docs/web.md#when-it-ends)).
+
+What you may notice:
+
+- **A terminal that does not say where its cursor is takes no yes.** All common ones do. A no still counts, and
+  `moat attach` in another terminal, `moat web` or a rule in `moat.toml` work.
+- **`moat run` refuses a checkout without a `.git` at its top**, such as a bare repository.
+
 ## 0.4.0 (2026-12-28)
 
 - `moat run` shows what it does while a session starts, with the time each step takes. Its questions are small menus: a
