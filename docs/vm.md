@@ -117,11 +117,11 @@ host.
 
 ### Denials
 
-Every rule that denies something counts, and denied packets go to the session as events through the kernel's packet
-log (NFLOG): protocol, destination address and port. The guest decides how many packets it sends, so events are
-limited to 20 per second with a burst of 100; the counters see all of them, and the session can log the difference at
-its end. IPv6 packets leave no trace: the kernel discards them before the firewall, and every guest
-sends some by itself.
+Every rule that denies something counts, and denied packets go to the session as events through the kernel's packet log
+(NFLOG): protocol, destination address and port. The guest decides how many packets it sends, so events are limited to
+20 per second with a burst of 100; the counters see all of them, and the session can log the difference at its end. The
+kernel holds events back for up to 0.1 seconds, so the session waits for the last ones after its end. IPv6 packets leave
+no trace: the kernel discards them before the firewall, and every guest sends some by itself.
 
 The crate returns denials and counters, and what the [session log](log.md) says about each (`event()`). Writing them
 into the log is up to the caller.
