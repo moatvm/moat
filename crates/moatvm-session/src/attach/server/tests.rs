@@ -240,7 +240,7 @@ fn proxy(server: &Arc<Server>, runtime: &tokio::runtime::Runtime, state: &Path) 
     let root = state.to_owned();
     let remember = move |rule: &_| workspace::add_rule(&root, rule, "From a test").map(drop);
     server.ask(Arc::clone(&questions), Arc::new(remember));
-    runtime.spawn(crate::session::show_questions(
+    runtime.spawn(crate::session::start::show_questions(
         Arc::clone(&questions),
         Arc::clone(server),
     ));

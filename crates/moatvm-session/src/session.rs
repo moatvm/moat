@@ -1,95 +1,47 @@
 //! Puts the parts together, in the order in which they depend on each other.
 
+mod denials;
+mod environment;
 mod pulse;
+pub(crate) mod start;
 pub(crate) mod steps;
 mod timezone;
 mod vm;
 
-use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, PipeReader};
+use std::io;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use moatvm_dns::Resolver;
 use moatvm_log::{Event, Log};
-use moatvm_policy::{Mode, Policy};
+use moatvm_policy::Policy;
 use moatvm_proto::host::{Dial, Guest};
-use moatvm_proto::{DEFAULT_PATH, Exec, Exit, PORT};
-use moatvm_proxy::{Proxy, Questions};
-use moatvm_rootfs::{Image, Reference, Store, StoreConfig};
-use moatvm_vm::{Counters, Denial, Denials, HOST_ADDRESS};
-use rustix::process::{Resource, getrlimit, setrlimit};
-use tokio::net::unix::pipe;
+use moatvm_proto::{Exec, Exit};
+use moatvm_rootfs::{Image, Reference};
+use moatvm_vm::Counters;
 use tokio::runtime::Runtime;
 
+use self::denials::DenialLog;
 #[cfg(target_os = "macos")]
 use self::pulse::Pulse;
-use self::timezone::TimeZone;
-use self::vm::{Kept, MEMORY_MIB, NewVm, Source, Vm};
+use self::vm::{Kept, Vm};
 use crate::agent::Agent;
-use crate::agent::setup::{Install, Origin, Script, Step};
+use crate::agent::setup::{Script, Step};
 use crate::agent::sign_ins::{Keeper, SignIn};
-use crate::attach::server::{About, Server};
+use crate::attach::server::Server;
 use crate::output::{self, Fetched, Target, Unpacked, Wanted};
+use crate::state::SessionDir;
 use crate::state::label::Label;
-use crate::state::{self, SessionDir};
 use crate::terminal::signals::Signals;
 use crate::terminal::streams::Streams;
-use crate::workspace::agreed;
 use crate::workspace::{self, GUEST_DIR, Imported, Repository};
 use crate::{Error, Result, terminal, user};
 
-/// The log takes this much. After that the session lets nothing through any more.
-const MAX_LOG: u64 = 1 << 30;
-/// How long the guest may take to boot.
-const BOOT: Duration = Duration::from_secs(30);
-/// How often the user's terminal is told that the open questions have changed. The guest decides how often they do.
-const QUESTIONS_PAUSE: Duration = Duration::from_millis(200);
-/// How often the thread that logs denials looks whether the session has ended.
-const DENIALS_PAUSE: Duration = Duration::from_millis(200);
 /// How long a command that uses the VM right now can hold up its end. Requests to the guest take at most 10 s.
 const LAST_USE: Duration = Duration::from_secs(15);
-/// Every connection of the guest is two files here, and there can be some thousands.
-const OPEN_FILES: u64 = 65_536;
-
-/// Where Debian and Alpine keep the certificate authorities, and what we tell every tool to use.
-const CA_FILE: &str = "/etc/ssl/certs/ca-certificates.crt";
-/// Where a system keeps certificate authorities of its own. When a package makes `update-ca-certificates` write
-/// [`CA_FILE`] anew, ours is still in it.
-const OWN_CA_FILE: &str = "/usr/local/share/ca-certificates/moat.crt";
-/// Java has a list of its own, which no variable replaces without a message from every program. The places are those of
-/// Debian's and Alpine's packages and of the usual images; more than one can be the same file. A Java that does not
-/// take the certificate cannot connect, and that is no reason to stop the session. Arguments: the certificate, and the
-/// root directory, which is empty in the guest.
-///
-/// A Java that a package brings during the session makes its list from the links in `/etc/ssl/certs`, so ours gets one,
-/// as `update-ca-certificates` would make it.
-const TRUST_IN_JAVA: &str = r#"
-ln -sf "$1" "$2/etc/ssl/certs/moat.pem"
-for store in "$JAVA_HOME"/lib/security/cacerts "$JAVA_HOME"/jre/lib/security/cacerts \
-    "$2"/usr/lib/jvm/*/lib/security/cacerts "$2"/usr/lib/jvm/*/jre/lib/security/cacerts \
-    "$2"/opt/*/lib/security/cacerts "$2"/opt/*/*/lib/security/cacerts; do
-    [ -f "$store" ] || continue
-    "${store%/lib/security/cacerts}/bin/keytool" -importcert -noprompt -alias moat -file "$1" -keystore "$store" \
-        -storepass changeit </dev/null >/dev/null 2>&1 || :
-done"#;
-/// The variables with which tools are told so.
-const CA_VARIABLES: [&str; 8] = [
-    "CARGO_HTTP_CAINFO",
-    "CURL_CA_BUNDLE",
-    "GIT_SSL_CAINFO",
-    "NODE_EXTRA_CA_CERTS",
-    "PIP_CERT",
-    "REQUESTS_CA_BUNDLE",
-    "SSL_CERT_FILE",
-    "UV_SSL_CERT_FILE",
-];
 
 /// The image of every session that names no other one: Debian with Git, Node, Python and a C compiler, and without an agent
 /// (`images/Dockerfile`), for x86_64 and arm64. Its digest is part of the program, so whoever has the registry can only
@@ -203,253 +155,6 @@ pub enum Progress<'a> {
 }
 
 impl Session {
-    /// Starts the VM, puts a clone of the repository into it and prepares the agent. `progress` is told what takes time.
-    /// `server` lets others in as soon as the session has a name.
-    pub fn start(machine: &Machine, spec: Spec, server: &Arc<Server>, progress: &dyn Fn(Progress<'_>)) -> Result<Self> {
-        let Spec {
-            label,
-            image,
-            agent,
-            mut policy,
-            repository,
-            scripts,
-            sign_in,
-            outputs,
-        } = spec;
-        // Before anything that takes time.
-        state::prepare(&machine.state)?;
-        let source = Source::open(machine, progress)?;
-        let part = |name: &str| machine.parts.join(name);
-        raise_open_files();
-        for script in &scripts {
-            if let Origin::Project(path) = &script.origin {
-                repository.check_script(path)?;
-            }
-        }
-
-        let (dir, log) = SessionDir::create(&machine.state, label, |name| repository.has_result_of(name))?;
-        let log = Arc::new(Log::new(log, MAX_LOG));
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .map_err(|e| Error::io("start the runtime", e))?;
-        let signals = Signals::start(runtime.handle(), &[&dir.socket, &dir.work], Some(server.goodbye()))?;
-        let about = About {
-            name: dir.name.clone(),
-            label: dir.label.clone(),
-            agent: agent.name.clone(),
-            repository: repository.root().to_owned(),
-            base: repository.base().to_owned(),
-            object_format: repository.object_format().to_owned(),
-            exec: Exec::default(),
-        };
-        server.open(&dir.socket, dir.words()?, about)?;
-
-        progress(Progress::Step(
-            "preparing the image (the first time, this can take some minutes)",
-        ));
-        let config = StoreConfig::new(machine.state.join("images"), part("moat-init"), part("mke2fs"))
-            .looking_for(&Install::programs(), DEFAULT_PATH);
-        let store = Store::open(config)?;
-        let image = store.get(&image)?;
-        clean_up(&store, server, progress);
-
-        // Before there is a VM: nothing in it has a say in what the policy allows.
-        let mut setup = Vec::new();
-        if let Some(install) = agent.install.clone() {
-            if image.has(install.program) {
-                if let Some(notice) = install.is_in_the_image()? {
-                    server.say(&notice);
-                }
-            } else {
-                let opens = install.open(|program| image.has(program), &mut policy, server.has_terminal())?;
-                setup.push(Step::Install { install, opens });
-            }
-        }
-        setup.extend(scripts.into_iter().map(Step::Script));
-
-        let presets: Vec<_> = policy.presets.iter().map(|preset| preset.name()).collect();
-        log.record(&Event::Session {
-            name: &dir.name,
-            label: dir.label.as_ref().map(Label::as_str),
-            image: &image.digest.to_string(),
-            base: repository.base(),
-            mode: match policy.mode {
-                Mode::Deny => "deny",
-                Mode::Ask => "ask",
-                Mode::Allow => "allow",
-            },
-            presets: &presets,
-            rules: policy.rules.len(),
-            agent: &agent.name,
-            repository: &repository.root().to_string_lossy(),
-        })
-        .map_err(|e| Error::io("write the session log", e))?;
-
-        let ask = || {
-            progress(Progress::Note(
-                "macOS asks on the screen of this Mac whether moat may use its key for the sign-in that is \
-                 kept (\"Always Allow\" is good until the next update)",
-            ));
-            progress(Progress::Step("waiting for you"));
-        };
-        // Not if a script has started it: nobody would answer, and it would wait for ever.
-        let ask = server.is_watched().then_some(&ask as &dyn Fn());
-        // Before the VM: without the key it needs no disk, and what is there stays as it is.
-        let sign_in = sign_in.and_then(|sign_in| match Keeper::new(&sign_in, &machine.state, ask) {
-            Ok(keeper) => Some((sign_in, keeper)),
-            Err(e) => {
-                server.say(&format!("this session goes on without the sign-in that is kept: {e}"));
-                None
-            }
-        });
-        progress(Progress::Step("starting the VM"));
-        let NewVm {
-            vm,
-            sockets,
-            denials,
-            usage,
-            notice,
-            kept,
-        } = source.prepare(
-            dir.number(),
-            &image.open()?,
-            sign_in.as_ref().map(|(sign_in, _)| sign_in.number()),
-            &|files| signals.also_remove(files.to_owned()),
-        )?;
-        // The image can have taken minutes. Not before the VM has the disk: whoever forgets the sign-in from now on finds
-        // the disk and removes it.
-        let sign_in = sign_in.filter(|(sign_in, _)| sign_in.is_wanted(&repository, &machine.state));
-        if sign_in.is_some() {
-            server.say(if kept.is_some() {
-                "the sign-in is kept for this repository. moat sign-ins forget removes it"
-            } else {
-                "another session has the sign-in that is kept for this repository. This one needs its own, and that is \
-                 not kept"
-            });
-        }
-        // Everything the guest can reach is there before the guest is.
-        let policy = Arc::new(policy);
-        // Somebody can only be asked where Moat has a menu.
-        let questions = server
-            .has_terminal()
-            .then(|| Arc::new(Questions::new(Arc::clone(&log))));
-        if let Some(questions) = &questions {
-            let (repository, state) = (repository.clone(), machine.state.clone());
-            let comment = format!("Allowed in session {}", dir.name);
-            let remember = move |rule: &_| {
-                let (before, after) = workspace::add_rule(repository.root(), rule, &comment)?;
-                // If this fails, the rule is there all the same, and the next session asks about it.
-                let _ = agreed::carry_over(&repository, &state, &before, &after);
-                Ok(())
-            };
-            server.ask(Arc::clone(questions), Arc::new(remember));
-            runtime.spawn(show_questions(Arc::clone(questions), Arc::clone(server)));
-        }
-        let proxy = Proxy::new(Arc::clone(&policy), Arc::clone(&log), agent.secrets, questions)?;
-        let ca = proxy.ca_pem().to_owned();
-        let resolver = Resolver::new(policy, Arc::clone(&log), HOST_ADDRESS);
-        {
-            let _entered = runtime.enter();
-            let failed = |e| Error::io("serve the VM", e);
-            let services = sockets.into_services().map_err(failed)?;
-            runtime.spawn(proxy.serve(services.web));
-            runtime.spawn(resolver.serve(services.dns_udp, services.dns_tcp));
-        }
-        let denials = DenialLog::start(denials, Arc::clone(&log));
-
-        let vm = Arc::new(vm.boot()?);
-        if let Some(usage) = usage {
-            server.measure(usage, u64::from(MEMORY_MIB) << 20);
-        }
-        let guest = Arc::new(Guest::new(Dialer(Arc::clone(&vm))));
-        #[cfg_attr(not(target_os = "macos"), allow(unused_mut, reason = "the pulse comes later"))]
-        let mut session = Self {
-            #[cfg(target_os = "macos")]
-            pulse: None,
-            exec: Exec {
-                args: agent.command,
-                env: environment(&image.config.env, agent.env),
-                cwd: GUEST_DIR.to_owned(),
-                user: image.config.user.clone(),
-                tty: None,
-            },
-            setup,
-            keeper: sign_in.filter(|_| kept.is_some()).map(|(_, keeper)| keeper),
-            handed_over: false,
-            outputs,
-            state: machine.state.clone(),
-            guest,
-            vm,
-            _kept: kept,
-            denials,
-            signals,
-            runtime,
-            log,
-            dir,
-            image,
-            server: Door(Arc::clone(server)),
-            repository,
-            exit: None,
-        };
-        if let Some(notice) = notice {
-            session.runtime.spawn(follow(notice, Arc::clone(server)));
-        }
-        let failed = |e| Error::Guest(format!("start the VM: {e}"));
-        #[cfg_attr(not(target_os = "macos"), allow(unused_variables, reason = "for the pulse"))]
-        let boot = session.guest.wait_ready(BOOT).map_err(failed)?;
-        #[cfg(target_os = "macos")]
-        {
-            let (vm, server) = (Arc::clone(&session.vm), Arc::clone(server));
-            let restarted = move || {
-                server.say("the VM has restarted by itself, so the agent is gone. The session ends");
-                let _ = vm.stop();
-            };
-            session.pulse = Some(Pulse::start(Arc::clone(&session.guest), boot, pulse::EVERY, restarted));
-        }
-        for file in [CA_FILE, OWN_CA_FILE] {
-            session
-                .guest
-                .put_file(file, 0o644, "0:0", ca.as_bytes(), BOOT)
-                .map_err(failed)?;
-        }
-        // An image that has a time zone of its own keeps it.
-        if let Some(zone) = TimeZone::of_user().filter(|_| !session.exec.env.contains_key("TZ")) {
-            let file = format!("{}/{}", timezone::DIRECTORY, zone.name);
-            // In an image where this does not work, the agent has UTC.
-            let put = session.guest.put_file(&file, 0o644, "0:0", &*zone.rules, BOOT);
-            if put.is_ok() {
-                session.exec.env.insert("TZ".to_owned(), zone.name);
-            }
-        }
-        let root = Exec {
-            env: session.exec.env.clone(),
-            ..Exec::default()
-        };
-        workspace::prepare(&session.guest, &root, TRUST_IN_JAVA, &[OWN_CA_FILE, ""])?;
-        for (path, content) in &agent.files {
-            session
-                .guest
-                .put_file(path, 0o644, "0:0", content.as_bytes(), BOOT)
-                .map_err(failed)?;
-        }
-        for (path, content) in &agent.defaults {
-            workspace::write_default(&session.guest, &Exec::default(), path, content)?;
-        }
-        workspace::make_dir(&session.guest, &session.exec)?;
-        session
-            .repository
-            .send(&*session.guest, &session.exec, &session.branch())?;
-        if let Some((script, args)) = &agent.settings {
-            let args: Vec<_> = args.iter().map(String::as_str).collect();
-            workspace::prepare(&session.guest, &session.exec, script, &args)?;
-        }
-        let vm = Arc::clone(&session.vm);
-        server.connect(&session.exec, Arc::new(move || vm.connect(PORT)));
-        Ok(session)
-    }
-
     /// The branch for the result, in the VM as well as in the user's repository.
     pub fn branch(&self) -> String {
         self.dir.names().branch()
@@ -703,44 +408,6 @@ fn end_vm(guest: Arc<Guest<Dialer>>, vm: Arc<Vm>, denials: DenialLog) -> (io::Re
     (counters, ended)
 }
 
-/// Removes images that nobody needs any more. The session can go on without that.
-fn clean_up(store: &Store, server: &Server, progress: &dyn Fn(Progress<'_>)) {
-    let failed = match store.images().remove_old() {
-        Ok(result) => {
-            match result.removed.len() {
-                0 => {}
-                1 => progress(Progress::Note("removed an image that was not used for a long time")),
-                more => progress(Progress::Note(&format!(
-                    "removed {more} images that were not used for a long time"
-                ))),
-            }
-            result.failed
-        }
-        Err(e) => vec![e],
-    };
-    for error in failed {
-        server.say(&format!("an old image is still there: {error}"));
-    }
-}
-
-/// Ends the session when `moat-vmd` has to end, as long as the agent's work can still be fetched.
-async fn follow(notice: PipeReader, server: Arc<Server>) {
-    if let Ok(notice) = pipe::Receiver::from_owned_fd(notice.into())
-        && notice.readable().await.is_ok()
-    {
-        server.stop("the service moat-vmd ends, and the VM with it, so the session ends too");
-    }
-}
-
-/// Tells the user's terminal when the open questions change.
-pub(crate) async fn show_questions(questions: Arc<Questions>, server: Arc<Server>) {
-    let mut changes = questions.changes();
-    while changes.changed().await.is_ok() {
-        server.show_questions();
-        tokio::time::sleep(QUESTIONS_PAUSE).await;
-    }
-}
-
 /// Waits until nobody else uses this any more. Then it is dropped here and not somewhere else at some time.
 fn last<T>(mut shared: Arc<T>) -> Option<T> {
     let until = Instant::now() + LAST_USE;
@@ -754,128 +421,9 @@ fn last<T>(mut shared: Arc<T>) -> Option<T> {
     }
 }
 
-/// Writes what the firewall stops into the session log.
-struct DenialLog {
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl DenialLog {
-    fn start(mut denials: Denials, log: Arc<Log>) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopped = Arc::clone(&stop);
-        let thread = std::thread::spawn(move || {
-            follow_denials(
-                || denials.next(DENIALS_PAUSE),
-                || stopped.load(Ordering::Relaxed),
-                |denial| {
-                    let _ = log.record(&denial.event());
-                },
-            );
-        });
-        Self {
-            stop,
-            thread: Some(thread),
-        }
-    }
-
-    fn stop(mut self) {
-        self.end();
-    }
-
-    fn end(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
-impl Drop for DenialLog {
-    fn drop(&mut self) {
-        self.end();
-    }
-}
-
-/// Passes on what the firewall stops, until nothing has come for a whole wait after the end. The kernel holds packets back
-/// for up to 0.1 seconds, so a wait that began before the end can be over before the last ones are there.
-fn follow_denials(
-    mut next: impl FnMut() -> io::Result<Vec<Denial>>,
-    has_ended: impl Fn() -> bool,
-    mut record: impl FnMut(&Denial),
-) {
-    loop {
-        let is_last = has_ended();
-        // After an error the counters still have everything. The packets are stopped in any case.
-        let Ok(denials) = next() else { return };
-        denials.iter().for_each(&mut record);
-        if denials.is_empty() && is_last {
-            return;
-        }
-    }
-}
-
-/// The agent's environment: the image's, then ours, then the agent's own.
-fn environment(image: &[String], agent: BTreeMap<String, String>) -> BTreeMap<String, String> {
-    let mut env: BTreeMap<_, _> = image
-        .iter()
-        .filter_map(|entry| entry.split_once('='))
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect();
-    let mut set = |name: &str, value: &str| env.insert(name.to_owned(), value.to_owned());
-    for name in CA_VARIABLES {
-        set(name, CA_FILE);
-    }
-    // Connections end at the proxy without this as well. But a tool that knows about it gets told why a host is denied,
-    // instead of an unknown name.
-    let proxy = format!("http://{HOST_ADDRESS}:3128");
-    for name in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
-        set(name, &proxy);
-    }
-    for name in ["NO_PROXY", "no_proxy"] {
-        set(name, "localhost,127.0.0.1,::1");
-    }
-    env.extend(agent);
-    env
-}
-
-/// The limit for open files is low for a process that starts from a shell. The user can raise it, up to a point.
-fn raise_open_files() {
-    let mut limit = getrlimit(Resource::Nofile);
-    let wanted = limit.maximum.map_or(OPEN_FILES, |maximum| maximum.min(OPEN_FILES));
-    if limit.current.is_some_and(|current| current < wanted) {
-        limit.current = Some(wanted);
-        let _ = setrlimit(Resource::Nofile, limit);
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
-
-    /// An agent could otherwise try something right before its end, and only the number of packets would say so.
-    #[test]
-    fn what_is_stopped_right_before_the_end_is_in_the_log() {
-        let denial = Denial {
-            reason: moatvm_log::PacketReason::Denied,
-            protocol: 6,
-            source: HOST_ADDRESS,
-            destination: HOST_ADDRESS,
-            port: Some(22),
-        };
-        let ended = std::cell::Cell::new(false);
-        // The session ends during the first wait, and the kernel brings the packet only after it.
-        let mut waits = [vec![], vec![denial], vec![]].into_iter();
-        let next = || {
-            ended.set(true);
-            Ok(waits.next().expect("it goes on after the end"))
-        };
-        let mut recorded = Vec::new();
-        follow_denials(next, || ended.get(), |denial| recorded.push(*denial));
-        assert_eq!(recorded, [denial]);
-    }
 
     /// Without a digest it would be whatever the registry has at that moment.
     #[test]
@@ -885,62 +433,5 @@ mod tests {
             matches!(&image, Reference::Registry { registry, digest: Some(_), .. } if registry == "ghcr.io"),
             "{image:?}"
         );
-    }
-
-    #[test]
-    fn the_environment_of_the_agent() {
-        let image = ["PATH=/opt/bin", "LANG=C.UTF-8", "SSL_CERT_FILE=/other", "broken"].map(str::to_owned);
-        let agent = [("LANG".to_owned(), "de".to_owned())].into();
-        let env = environment(&image, agent);
-        for (name, value) in [
-            ("PATH", "/opt/bin"),
-            ("LANG", "de"),
-            ("SSL_CERT_FILE", CA_FILE),
-            ("https_proxy", "http://198.18.0.1:3128"),
-        ] {
-            assert_eq!(env[name], value);
-        }
-        assert!(!env.contains_key("broken"));
-    }
-
-    /// Every connection of the guest takes two, and macOS starts programs with 256.
-    #[test]
-    fn many_files_can_be_open() {
-        raise_open_files();
-        let limit = getrlimit(Resource::Nofile);
-        let wanted = limit.maximum.map_or(OPEN_FILES, |maximum| maximum.min(OPEN_FILES));
-        assert!(limit.current.is_none_or(|current| current >= wanted), "{limit:?}");
-    }
-
-    /// Every Java gets the certificate, and one that refuses it does not keep the others from it.
-    #[test]
-    fn java_is_told_about_the_certificate() {
-        let dir = std::env::temp_dir().join(format!("moat-java-{}", std::process::id()));
-        fs::create_dir_all(dir.join("etc/ssl/certs")).expect("create");
-        let homes = ["home", "usr/lib/jvm/8/jre", "usr/lib/jvm/21", "opt/java/openjdk"].map(|home| dir.join(home));
-        for home in &homes {
-            fs::create_dir_all(home.join("lib/security")).expect("create");
-            fs::create_dir_all(home.join("bin")).expect("create");
-            fs::write(home.join("lib/security/cacerts"), "").expect("write");
-            let keytool = home.join("bin/keytool");
-            fs::write(&keytool, "#!/bin/sh\necho \"$@\" >\"$0.args\"; exit 1\n").expect("write");
-            fs::set_permissions(&keytool, fs::Permissions::from_mode(0o755)).expect("chmod");
-        }
-        let status = std::process::Command::new("sh")
-            .args(["-c", TRUST_IN_JAVA, "moat", "/the/certificate"])
-            .arg(&dir)
-            .env("JAVA_HOME", &homes[0])
-            .status()
-            .expect("sh");
-        assert!(status.success());
-        let link = fs::read_link(dir.join("etc/ssl/certs/moat.pem")).expect("a link");
-        assert_eq!(link, Path::new("/the/certificate"));
-        for home in &homes {
-            let args = fs::read_to_string(home.join("bin/keytool.args")).expect("keytool was called");
-            let store = home.join("lib/security/cacerts");
-            let want = format!("-file /the/certificate -keystore {}", store.display());
-            assert!(args.contains(&want), "{args}");
-        }
-        fs::remove_dir_all(&dir).expect("remove");
     }
 }

@@ -5,21 +5,24 @@
 //! repository. Nothing is ever checked out on the host. See `docs/run.md`.
 
 pub mod agreed;
+mod policy_file;
+mod scripts;
 
 use std::fs::File;
-use std::io::{self, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use moatvm_policy::{Rule, with_rule};
 use moatvm_proto::host::{Dial, Guest, Limits};
 use moatvm_proto::{Exec, printable};
-use rustix::fs::OFlags;
 
+use self::scripts::run;
 use crate::user::{self, User};
 use crate::{Error, Result};
+
+pub(crate) use self::policy_file::add_rule;
+pub(crate) use self::scripts::{make_dir, prepare, stop, write_default};
 
 /// Where the workspace is in the VM.
 pub const GUEST_DIR: &str = "/work";
@@ -32,27 +35,13 @@ const MAX_RESULT: u64 = 1 << 30;
 const LONG: Duration = Duration::from_secs(600);
 /// How long Git may take for a question.
 const SHORT: Duration = Duration::from_secs(30);
-/// The largest policy file. With escapes it still has to fit into a frame, together with the arguments.
-const MAX_POLICY: u64 = 256 << 10;
 /// Address space in KiB of a Git process that reads what the guest wrote. A pack of a few kilobytes can describe an
 /// object of many gigabytes.
 const MEMORY_KIB: u64 = 4 << 20;
 
-/// How long the guest may take to kill its processes. A guest that is out of memory needs some seconds.
-const STOP_TIME: Duration = Duration::from_secs(60);
-/// How much of what a script in the guest prints is accepted.
-const MAX_SAID: u64 = 1 << 20;
 /// How many of the things that stayed behind are named, and how long each may be.
 const MAX_NOTES: usize = 20;
 const MAX_NOTE: usize = 300;
-
-/// Exit code of [`COLLECT`] if there is nothing new.
-const NOTHING_NEW: u8 = 3;
-
-/// Makes the workspace directory, as root in the guest. Arguments: directory, user. The reserve is space that the agent
-/// cannot use up, because packing its work needs some.
-const MAKE_DIR: &str =
-    r#"mkdir -p "$1" && chown "${2:-0}" "$1" && { fallocate -l 256M /.moat-reserve 2>/dev/null || true; }"#;
 
 /// Unpacks the workspace, as the agent's user. Arguments: bundle, branch, object format, user name, email.
 const UNPACK: &str = r#"set -eu
@@ -63,11 +52,6 @@ git fetch -q "$1" HEAD
 git reset -q --hard FETCH_HEAD
 rm -f "$1"
 "#;
-
-/// Ends what the agent left running, so that nothing changes the files any more. As root: a user with too many processes
-/// could not even start this. `kill -1` leaves out the shell itself, and the kernel leaves out PID 1. Then it frees the
-/// space from [`MAKE_DIR`].
-const STOP: &str = "kill -KILL -1 2>/dev/null; rm -f /.moat-reserve";
 
 /// Packs what is new. What it prints is for [`note`].
 const COLLECT: &str = include_str!("workspace/collect.sh");
@@ -243,7 +227,7 @@ impl Repository {
     /// The text of `moat.toml` in the user's checkout, if there is one. It is read before the VM starts and never from
     /// the VM.
     pub fn policy_file(&self) -> Result<Option<String>> {
-        read_policy(&self.root)
+        policy_file::read(&self.root)
     }
 
     /// Whether the guest can run the file `path` of the commit the agent starts from.
@@ -529,51 +513,6 @@ impl Repository {
     }
 }
 
-/// The policy file in the user's checkout.
-const POLICY: &str = "moat.toml";
-
-/// The text of the policy file, if there is one.
-fn read_policy(root: &Path) -> Result<Option<String>> {
-    let path = root.join(POLICY);
-    let failed = |e| Error::io(&path.display().to_string(), e);
-    // The file came with the repository, and we are root: a link could make us quote some other file in an error.
-    let flags = (OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed();
-    let file = match File::options().read(true).custom_flags(flags).open(&path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        other => other.map_err(failed)?,
-    };
-    let metadata = file.metadata().map_err(failed)?;
-    if !metadata.is_file() || metadata.len() > MAX_POLICY {
-        return Err(Error::Workspace(format!(
-            "{} is not a regular file of at most 256 KiB",
-            path.display()
-        )));
-    }
-    let mut text = String::new();
-    file.take(MAX_POLICY).read_to_string(&mut text).map_err(failed)?;
-    Ok(Some(text))
-}
-
-/// Adds `rule` to the end of the user's `moat.toml`, with a comment. What is there already stays as it is.
-/// Returns the texts before and after.
-pub(crate) fn add_rule(root: &Path, rule: &Rule, comment: &str) -> Result<(String, String)> {
-    let path = root.join(POLICY);
-    let failed = |e| Error::io(&path.display().to_string(), e);
-    let before = read_policy(root)?;
-    let is_new = before.is_none();
-    let before = before.unwrap_or_default();
-    let after = with_rule(&before, rule, comment).map_err(|e| Error::Workspace(format!("{POLICY}: {e}")))?;
-    let mut options = File::options();
-    if is_new {
-        options.write(true).create_new(true);
-    } else {
-        options.append(true).custom_flags(OFlags::NOFOLLOW.bits().cast_signed());
-    }
-    let mut file = options.open(&path).map_err(failed)?;
-    file.write_all(&after.as_bytes()[before.len()..]).map_err(failed)?;
-    Ok((before, after))
-}
-
 /// For Git in the user's checkout: a directory in it that looks like the inside of a repository is not one, whatever
 /// settings it has. It can have come with a clone.
 const NO_EMBEDDED: &str = "safe.bareRepository=explicit";
@@ -608,78 +547,9 @@ fn note(line: &str) -> Option<String> {
     })
 }
 
-/// What a script in the guest has done.
-struct Done {
-    /// False if it says that there is nothing new.
-    any: bool,
-    /// What it has printed, as the guest sent it.
-    said: String,
-}
-
-/// Runs a shell script in the guest, with the user and the environment of `like`.
-fn run<D: Dial>(
-    guest: &Guest<D>,
-    like: &Exec,
-    cwd: &str,
-    script: &str,
-    args: &[&str],
-    time: Duration,
-) -> std::result::Result<Done, String> {
-    let mut words = vec!["sh", "-c", script, "moat"];
-    words.extend(args);
-    let exec = Exec {
-        args: words.into_iter().map(str::to_owned).collect(),
-        cwd: cwd.to_owned(),
-        tty: None,
-        ..like.clone()
-    };
-    let limits = Limits { bytes: MAX_SAID, time };
-    let done = guest.run(&exec, limits).map_err(|e| e.to_string())?;
-    match done.exit.code {
-        code @ (0 | NOTHING_NEW) => Ok(Done {
-            any: code == 0,
-            said: String::from_utf8_lossy(&done.stdout).into_owned(),
-        }),
-        code => {
-            let said = String::from_utf8_lossy(&done.stderr);
-            let what = match code {
-                // What a shell says about a command that it does not find.
-                127 => "the image lacks a program that Moat needs (docs/agents.md)".to_owned(),
-                _ => format!("exit code {code} in the guest"),
-            };
-            Err(format!("{what}: {}", printable(said.trim())))
-        }
-    }
-}
-
 /// Several commands can do this at the same time.
 fn so_far() -> String {
     format!("so-far-{}", std::process::id())
-}
-
-/// Makes the directory for the workspace, for the user of `agent`.
-pub(crate) fn make_dir<D: Dial>(guest: &Guest<D>, agent: &Exec) -> Result<()> {
-    prepare(guest, &Exec::default(), MAKE_DIR, &[GUEST_DIR, &agent.user])
-}
-
-/// Writes a file that everybody can read, as the user of `like`, unless the image has one there.
-pub(crate) fn write_default<D: Dial>(guest: &Guest<D>, like: &Exec, path: &str, content: &str) -> Result<()> {
-    let script = r#"if [ ! -e "$1" ]; then mkdir -p "${1%/*}"; printf '%s' "$2" >"$1"; chmod 644 "$1"; fi"#;
-    prepare(guest, like, script, &[path, content])
-}
-
-/// Kills everything in the guest but `moat-init`.
-pub(crate) fn stop<D: Dial>(guest: &Guest<D>) -> Result<()> {
-    run(guest, &Exec::default(), "/", STOP, &[], STOP_TIME)
-        .map(drop)
-        .map_err(|e| Error::Guest(format!("stop what runs in the guest: {e}")))
-}
-
-/// Runs a shell script in the guest that prepares something for the agent.
-pub(crate) fn prepare<D: Dial>(guest: &Guest<D>, agent: &Exec, script: &str, args: &[&str]) -> Result<()> {
-    run(guest, agent, "/", script, args, LONG)
-        .map(drop)
-        .map_err(|e| Error::Guest(format!("prepare the guest: {e}")))
 }
 
 #[cfg(test)]
