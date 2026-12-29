@@ -10,7 +10,7 @@ use serde::Serialize;
 use unicode_width::UnicodeWidthStr;
 
 use crate::state::label::Names;
-use crate::terminal::keys::Key;
+use crate::terminal::keys::{BACK, Key};
 
 /// What a key means as an answer to `question`, if it means anything.
 pub(crate) fn answer(question: &Question, key: u8) -> Option<Answer> {
@@ -51,9 +51,6 @@ pub(crate) struct Menu {
 
 /// Stands below the menu when a yes comes before the terminal has shown the question.
 pub(crate) const TOO_SOON: &str = "The terminal has not shown this yet. Wait a moment, then answer";
-
-/// Goes back to the agent.
-pub(crate) const BACK: u8 = 0x1b;
 
 impl Menu {
     /// The key above or below `selected`.

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use moatvm_proto::seal::Key;
 use sha2::{Digest, Sha256};
 
+use crate::files;
 use crate::state;
 
 /// The key for one disk, so that a VM does not learn those of others. The secret is made if there is none yet.
@@ -23,7 +24,7 @@ pub(crate) fn for_disk(state: &Path, disk: u64, ask: Option<&dyn Fn()>) -> io::R
             match place::read(state, ask)? {
                 Some(secret) => secret,
                 None => {
-                    let secret = state::random()?;
+                    let secret = files::random()?;
                     place::write(state, &secret, ask)?;
                     secret
                 }
@@ -98,7 +99,6 @@ mod place {
     use security_framework::passwords::{get_generic_password, set_generic_password};
 
     use super::{file, read_file, remove_file, write_file};
-    use crate::state;
 
     /// What it is called in Keychain Access.
     const SERVICE: &str = "Moat sign-ins";
@@ -120,7 +120,11 @@ mod place {
     }
 
     pub fn write(state: &Path, secret: &Key, ask: Option<&dyn Fn()>) -> io::Result<()> {
-        let name = format!("{} {:016x}", state.display(), u64::from_ne_bytes(state::random()?));
+        let name = format!(
+            "{} {:016x}",
+            state.display(),
+            u64::from_ne_bytes(crate::files::random()?)
+        );
         quietly_first(ask, || set_generic_password(SERVICE, &name, secret)).map_err(|e| failed(&e))?;
         write_file(&file(state, NAME)?, name.as_bytes())
     }

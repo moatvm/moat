@@ -1,6 +1,7 @@
 //! Moat's own directory in the user's home.
 
 pub(crate) mod label;
+pub(crate) mod outputs;
 
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Read, Write};
@@ -14,7 +15,7 @@ use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
 use crate::state::label::{Label, Names};
-use crate::{Error, Result, output, workspace};
+use crate::{Error, Result, files};
 
 /// What a session has on disk while it runs, and its log, which stays.
 ///
@@ -188,11 +189,6 @@ pub(crate) fn logs(state: &Path) -> PathBuf {
     state.join("sessions")
 }
 
-/// Whether something is called like a session: six hexadecimal digits.
-pub(crate) fn is_name(name: &str) -> bool {
-    name.len() == 6 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 /// What the user calls the session with this name, as long as it runs.
 pub(crate) fn label(state: &Path, name: &str) -> Option<Label> {
     read_label(&state.join("work").join(name))
@@ -200,6 +196,17 @@ pub(crate) fn label(state: &Path, name: &str) -> Option<Label> {
 
 fn read_label(work: &Path) -> Option<Label> {
     read(&work.join(LABEL)).ok().flatten()
+}
+
+/// The files in a directory below `state`, and their names. None if somebody else could have put them there.
+pub(crate) fn files(state: &Path, dir: &Path) -> Vec<(String, PathBuf)> {
+    if !is_ours(state) || !is_ours(dir) {
+        return Vec::new();
+    }
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    entries
+        .filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.path())))
+        .collect()
 }
 
 /// Whether the session with this name lives, in this process or in another one.
@@ -252,7 +259,7 @@ impl SessionDir {
         let _all = lock_all(state).map_err(failed)?;
         sweep(&work, &sockets(state)).map_err(failed)?;
         let outputs = outputs_in(state);
-        output::sweep(&outputs, |name| is_dead(&work.join(name))).map_err(failed)?;
+        self::outputs::sweep(&outputs, |name| is_dead(&work.join(name))).map_err(failed)?;
         // Those that are left live, and nobody else starts one now.
         if let Some(label) = &label
             && let Some(other) = who_has(&work, label).map_err(failed)?
@@ -268,7 +275,7 @@ impl SessionDir {
             let is_there = |extension| fs::symlink_metadata(log.with_extension(extension)).is_ok();
             if is_there("txt")
                 || is_there("bundle")
-                || output::is_taken(&outputs, &name).map_err(failed)?
+                || self::outputs::is_taken(&outputs, &name).map_err(failed)?
                 || taken(&name)?
             {
                 continue;
@@ -323,7 +330,7 @@ impl SessionDir {
 impl Drop for SessionDir {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.socket);
-        workspace::remove(&self.work);
+        files::remove(&self.work);
     }
 }
 
@@ -345,7 +352,7 @@ fn sweep(work: &Path, sockets: &Path) -> io::Result<()> {
             continue;
         }
         if is_dead(&path) {
-            workspace::remove(&path);
+            files::remove(&path);
         }
     }
     for entry in fs::read_dir(sockets)? {
@@ -363,13 +370,7 @@ fn sweep(work: &Path, sockets: &Path) -> io::Result<()> {
 
 /// Six hexadecimal digits. Whether they are taken already shows when the log is made.
 pub(crate) fn random_name() -> io::Result<String> {
-    random::<3>().map(|bytes| hex(&bytes))
-}
-
-pub(crate) fn random<const N: usize>() -> io::Result<[u8; N]> {
-    let mut bytes = [0; N];
-    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    Ok(bytes)
+    files::random::<3>().map(|bytes| hex(&bytes))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -450,7 +451,7 @@ mod tests {
         prepare(&state).expect("prepare");
         let asked = RefCell::new(Vec::new());
         let taken = |name: &str| {
-            assert!(is_name(name), "{name}");
+            assert!(label::is_name(name), "{name}");
             asked.borrow_mut().push(name.to_owned());
             let count = asked.borrow().len();
             if count == 3 {

@@ -15,9 +15,14 @@
 //! | `workspace` | the repository on its way into the VM and back |
 //! | [`output`] | files that come back besides the commits (`docs/output.md`) |
 //! | `state` | Moat's own directory |
+//!
+//! A module uses only those below it: `session` and [`logs`] use `attach`, that uses [`agent`], then come `terminal`,
+//! `workspace` and [`output`], which know nothing of each other, and `state`. At the bottom are `user`, `files` and
+//! [`units`], which use none.
 
 pub mod agent;
 mod attach;
+mod files;
 pub mod logs;
 pub mod output;
 mod session;

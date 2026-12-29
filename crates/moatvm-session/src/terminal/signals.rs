@@ -13,7 +13,7 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep_until};
 
-use crate::{Error, Result, terminal, user, workspace};
+use crate::{Error, Result, files, terminal, user};
 
 /// How long the agent may take to end after it was asked to.
 const GRACE: Duration = Duration::from_secs(10);
@@ -298,7 +298,7 @@ impl Shared {
         for path in &*cleanup {
             // Another thread may be putting files into a directory. Under another name it does not find it any more.
             let gone = path.with_extension("gone");
-            workspace::remove(if std::fs::rename(path, &gone).is_ok() {
+            files::remove(if std::fs::rename(path, &gone).is_ok() {
                 &gone
             } else {
                 path

@@ -21,10 +21,10 @@ use crate::attach::wire::{self, Control, Event};
 use crate::state::label::{Label, Names};
 use crate::terminal::fence::{Fence, Place, Reply};
 use crate::terminal::filter::Filter;
-use crate::terminal::keys::{Key, Keys, MenuKeys, Pressed};
-use crate::terminal::menu::{self, BACK, Menu};
+use crate::terminal::keys::{BACK, Key, Keys, MenuKeys, Pressed};
+use crate::terminal::menu::{self, Menu};
 use crate::terminal::tell::{Style, Teller, plain};
-use crate::terminal::{self, INPUT_PAUSE, RawMode, Sink};
+use crate::terminal::{self, INPUT_PAUSE, RawMode, streams::Sink};
 use crate::{Error, Result};
 
 /// How long a question has to be on the screen before a key is an answer to it. What was typed before was not meant for

@@ -5,18 +5,10 @@
 //! there is a VM that could have a say in it.
 
 use std::fmt;
-use std::sync::Arc;
-use std::time::Duration;
 
-use moatvm_log::{Event, Log};
 use moatvm_policy::{Decision, HostName, Policy, Preset, Request, RequestPath, Source, is_agent_version};
-use moatvm_proto::host::{Dial, Guest};
-use moatvm_proto::{Exec, Exit, printable};
+use moatvm_proto::{Exec, printable};
 
-use crate::attach::server::Server;
-use crate::terminal::signals::Signals;
-use crate::terminal::{self, Streams};
-use crate::workspace;
 use crate::{Error, Result};
 
 /// What installs the agents.
@@ -40,19 +32,11 @@ exec "$1" --version"#;
 const RUN: &str = r#"exec "$1""#;
 
 /// Where the user's script is in the VM while it runs, and the directory for it.
-const USERS_SCRIPT: &str = "/run/moat-setup/script";
-const USERS_DIR: &str = "/run/moat-setup";
-/// Removes a directory. Arguments: the path.
-const REMOVE: &str = r#"rm -rf "$1""#;
-
-/// Gives the workspace back to the agent after a script of somebody else. What Git has written there as root would keep the
-/// agent from committing. Symlinks are not followed. Arguments: the directory, the user of the image.
-const GIVE_BACK: &str = r#"chown -hR "${2:-0}" "$1""#;
+pub(crate) const USERS_SCRIPT: &str = "/run/moat-setup/script";
+pub(crate) const USERS_DIR: &str = "/run/moat-setup";
 
 /// The processor of the VM, which is that of this machine, as npm calls it.
 const PROCESSOR: &str = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
-/// How long it may take to get there.
-const COPY: Duration = Duration::from_secs(60);
 
 /// Which version of an agent is installed, and who says so. The text is one that [`is_agent_version`] takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,7 +145,7 @@ impl Install {
     }
 
     /// What shows whether the agent works, as its user.
-    fn check(&self, agent: &Exec) -> Exec {
+    pub(crate) fn check(&self, agent: &Exec) -> Exec {
         Exec {
             args: ["sh", "-c", STARTS, "moat", self.program].map(str::to_owned).to_vec(),
             cwd: "/".to_owned(),
@@ -299,7 +283,7 @@ impl fmt::Display for Step {
 
 impl Step {
     /// What the user has to know before it runs.
-    fn announcement(&self) -> String {
+    pub(crate) fn announcement(&self) -> String {
         match self {
             Self::Install { install, opens } => {
                 let mut text = format!(
@@ -323,7 +307,7 @@ impl Step {
     }
 
     /// The program for the VM. `agent` is how the agent runs there: in the workspace.
-    fn exec(&self, agent: &Exec) -> Exec {
+    pub(crate) fn exec(&self, agent: &Exec) -> Exec {
         let shell = |script: &str, args: Vec<String>| {
             let words = ["sh", "-c", script, "moat"].into_iter().map(str::to_owned);
             words.chain(args).collect()
@@ -353,92 +337,6 @@ impl Step {
         exec
     }
 }
-
-/// Runs the steps one after the other. If this fails the agent must not start.
-pub(crate) fn run<D: Dial + Send + Sync + 'static>(
-    steps: &[Step],
-    agent: &Exec,
-    server: &Server,
-    guest: &Arc<Guest<D>>,
-    signals: &Signals,
-    log: &Log,
-) -> Result<()> {
-    // Runs a program of the step, and fails if the session was stopped meanwhile, whatever has become of the program.
-    let run = |step: &Step, exec: &Exec, last: bool| {
-        let result = if server.has_terminal() {
-            server.run_step(guest, exec, signals)
-        } else {
-            server.runs();
-            terminal::attach(guest, exec, signals, Streams::Aside)
-        };
-        let stopped = signals.pause();
-        let code = result.as_ref().ok().map(|exit| exit.code);
-        if last || stopped || code != Some(0) {
-            // As at the end of a session: what has happened does not change if this cannot be written.
-            let _ = log.record(&Event::Setup {
-                step: &step.to_string(),
-                exit: code,
-            });
-        }
-        if stopped {
-            return Err(Error::Guest(format!(
-                "the session was stopped during its setup ({step}), so the agent was not started"
-            )));
-        }
-        match result.map_err(|e| Error::Guest(format!("setup: {step}: {e}")))? {
-            Exit { code: INTERRUPTED, .. } => Err(Error::Guest(format!(
-                "setup: {step} was interrupted, so the session ends and the agent was not started"
-            ))),
-            Exit { code, .. } => Ok(code),
-        }
-    };
-    for step in steps {
-        server.announce(&step.announcement());
-        let exec = step.exec(agent);
-        let failed = |code| {
-            Err(Error::Guest(format!(
-                "setup: {step} has failed with exit code {code}, so the session ends and the agent was not started"
-            )))
-        };
-        match step {
-            Step::Install { install, .. } => {
-                match run(step, &exec, false)? {
-                    0 => {}
-                    code => return failed(code),
-                }
-                // On the terminal as well, so that the user can end it if it hangs.
-                if run(step, &install.check(agent), true)? != 0 {
-                    return Err(Error::Guest(format!(
-                        "npm has installed {install}, but {} does not start in this image, so the session ends",
-                        install.program
-                    )));
-                }
-            }
-            Step::Script(Script { origin, user }) => {
-                if let Origin::Host { content, .. } = origin {
-                    guest
-                        .put_file(USERS_SCRIPT, 0o700, &exec.user, content.as_slice(), COPY)
-                        .map_err(|e| Error::Guest(format!("copy the script of {step} into the VM: {e}")))?;
-                }
-                match run(step, &exec, true)? {
-                    0 => {}
-                    code => return failed(code),
-                }
-                if matches!(origin, Origin::Host { .. }) {
-                    // It is nothing for the agent to read.
-                    workspace::prepare(guest, &Exec::default(), REMOVE, &[USERS_DIR])?;
-                }
-                if user.is_some() {
-                    workspace::prepare(guest, &Exec::default(), GIVE_BACK, &[&agent.cwd, &agent.user])?;
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-/// What a shell exits with when it was ended with Ctrl-C.
-const INTERRUPTED: u8 = 130;
 
 #[cfg(test)]
 mod tests {

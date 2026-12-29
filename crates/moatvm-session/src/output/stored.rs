@@ -1,12 +1,11 @@
 //! What sessions have brought and nobody has removed yet, in `outputs/` in the state directory.
 
-use std::fs::{self, File, Metadata, TryLockError};
-use std::io;
+use std::fs::{self, Metadata};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::attach::client;
-use crate::{Error, Result, state, workspace};
+use crate::state::outputs::session_of;
+use crate::{Error, Result, state};
 
 /// A directory of the outputs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,50 +25,10 @@ pub struct Pruned {
     pub bytes: u64,
 }
 
-/// The name of the session that an output is from.
-fn session_of(name: &str) -> Option<&str> {
-    let (session, number) = match name.split_once('-') {
-        Some((session, number)) => (session, Some(number)),
-        None => (name, None),
-    };
-    let is_number = |number: &str| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
-    (state::is_name(session) && number.is_none_or(is_number)).then_some(session)
-}
-
-/// Whether there is an output of a session with this name, also an unfinished one.
-pub(crate) fn is_taken(dirs: &Path, session: &str) -> io::Result<bool> {
-    for entry in fs::read_dir(dirs)? {
-        let name = entry?.file_name();
-        let name = name.to_string_lossy();
-        if session_of(name.strip_prefix('.').unwrap_or(&name)) == Some(session) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// Removes what was never finished, because the process has died. `is_dead` says so of a session. A `moat get` can go on
-/// after its session, so it has a lock of its own.
-pub(crate) fn sweep(dirs: &Path, is_dead: impl Fn(&str) -> bool) -> io::Result<()> {
-    for entry in fs::read_dir(dirs)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let session = name.to_str().and_then(|name| session_of(name.strip_prefix('.')?));
-        let is_locked = || {
-            let lock = File::open(entry.path()).map(|dir| dir.try_lock());
-            matches!(lock, Ok(Err(TryLockError::WouldBlock)))
-        };
-        if session.is_some_and(&is_dead) && !is_locked() {
-            workspace::remove(&entry.path());
-        }
-    }
-    Ok(())
-}
-
 /// All of them, the newest first.
 pub fn all(state: &Path) -> Vec<Stored> {
     let now = SystemTime::now();
-    let mut all: Vec<_> = client::files(state, &state::outputs_in(state))
+    let mut all: Vec<_> = state::files(state, &state::outputs_in(state))
         .into_iter()
         .filter(|(name, _)| session_of(name).is_some())
         .filter_map(|(name, dir)| {

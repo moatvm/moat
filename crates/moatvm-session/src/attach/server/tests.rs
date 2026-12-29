@@ -11,15 +11,16 @@ use moatvm_proxy::Proxy;
 use rustix::process::{getegid, geteuid};
 
 use super::*;
-use crate::agent::setup::{self, Origin, Script, Step};
+use crate::agent::setup::{Origin, Script, Step};
 use crate::attach::client::{self, Found, Running};
 use crate::attach::remote::{End, Look, Remote, Typed};
 use crate::attach::view::Viewed;
+use crate::session::steps;
 use crate::state::{self, SessionDir};
 use crate::terminal::keys::Key;
 use crate::terminal::menu;
 use crate::terminal::pty::Pty;
-use crate::terminal::{self, Streams};
+use crate::terminal::{self, streams::Streams};
 use crate::workspace::{
     self,
     tests::{guest, guest_socket},
@@ -188,7 +189,7 @@ fn session_process() {
         ..Exec::default()
     };
     server.connect(&exec, Arc::new(|| UnixStream::connect(guest_socket())));
-    let set_up = setup::run(&steps, &exec, &server, &guest, &signals, &log);
+    let set_up = steps::run(&steps, &exec, &server, &guest, &signals, &log);
     let code = if let Err(e) = set_up {
         server.end_terminal();
         server.disconnect();
@@ -223,11 +224,11 @@ fn foreground_process() {
     };
     let (guest, log) = (Arc::new(guest()), Log::new(io::sink(), u64::MAX));
     signals.set_up(true);
-    if let Err(e) = setup::run(&steps, &exec, &server, &guest, &signals, &log) {
+    if let Err(e) = steps::run(&steps, &exec, &server, &guest, &signals, &log) {
         return server.say(&e.to_string());
     }
     signals.set_up(false);
-    let exit = terminal::attach(&guest, &exec, &signals, Streams::Ours).expect("attach");
+    let exit = terminal::streams::attach(&guest, &exec, &signals, Streams::Ours).expect("attach");
     assert_eq!(exit.code, 0);
 }
 
